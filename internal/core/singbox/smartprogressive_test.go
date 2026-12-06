@@ -234,8 +234,8 @@ func TestSmartProbeConverges(t *testing.T) {
 }
 
 // Probes are rate limited: at most two per destination per window, only
-// destinations in use lately, only ports 443 and 80 with a name, never
-// with probing switched off.
+// destinations in use lately, only TLS ports and 80, never with probing
+// switched off.
 func TestSmartProbeLimits(t *testing.T) {
 	a := newDestMember("A", fast)
 	b := newDestMember("B", fast)
@@ -249,7 +249,7 @@ func TestSmartProbeLimits(t *testing.T) {
 	defer g.mu.Unlock()
 	set("ssh.example", 22, "ssh.example", g.clock)
 	set("stale.example", 443, "www.stale.example", g.clock.Add(-smartProbeActive-time.Minute))
-	set("ip.example", 443, "", g.clock)
+	set("other.example", 8080, "www.other.example", g.clock)
 	set("site.example", 443, "www.site.example", g.clock)
 	count := func() (n int) {
 		for _, j := range g.probeJobsLocked(g.clock) {
@@ -306,5 +306,18 @@ func TestSmartBigSlowRound(t *testing.T) {
 			t.Fatal("the round's dead members held the decision")
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// An IP destination (no name) on a TLS port is probed too.
+func TestSmartProbesIPDestinations(t *testing.T) {
+	g := newTestSmart(t, newDestMember("A", fast), newDestMember("B", fast))
+	g.seed(5, 30)
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	d := g.dests.get("203.0.113.0/24")
+	d.cur, d.switched, d.used, d.addr = 0, g.clock, g.clock, M.ParseSocksaddrHostPort("203.0.113.7", 443)
+	if jobs := g.probeJobsLocked(g.clock); len(jobs) != 1 || jobs[0].challenger != 1 {
+		t.Fatalf("jobs: %+v", jobs)
 	}
 }

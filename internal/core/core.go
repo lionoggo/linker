@@ -241,3 +241,49 @@ type DNSRecord struct {
 	TTL  uint32 `json:"ttl"`
 	Data string `json:"data"`
 }
+
+// GroupProber is a Core that can probe one destination through every
+// member of a smart group (linker group probe).
+type GroupProber interface {
+	// ProbeGroup times reaching dest (host:port) through each member of
+	// smart group group, and says which member the group uses for it
+	// now. With dryRun nothing is dialed.
+	ProbeGroup(ctx context.Context, group, dest string, dryRun bool) (GroupProbe, error)
+}
+
+// ErrNotSmart is returned by ProbeGroup for a group that is not smart.
+var ErrNotSmart = errors.New("not a smart group")
+
+// GroupProbe is the result of ProbeGroup.
+type GroupProbe struct {
+	Group string `json:"group"`
+	Dest  string `json:"dest"`
+	// Key is what the group scores the destination by: a registrable
+	// domain, a full name (wildcard DNS such as sslip.io) or an IP prefix.
+	Key string `json:"key"`
+	// Kind is what was timed: "tls" (a handshake, the certificate checked
+	// when dest has a name) or "http" (port 80: the first byte of a HEAD
+	// answer).
+	Kind string `json:"kind"`
+	// Pick is the member the group uses for the destination now, and
+	// PickReason why ("" when the group has no member yet).
+	Pick       string `json:"pick,omitempty"`
+	PickReason string `json:"pick_reason,omitempty"`
+	// Fastest is the member with the shortest time ("" in a dry run or
+	// when every member failed).
+	Fastest string             `json:"fastest,omitempty"`
+	Members []GroupProbeMember `json:"members"`
+	DryRun  bool               `json:"dry_run,omitempty"`
+}
+
+// GroupProbeMember is one member's result, fastest first; failed after.
+type GroupProbeMember struct {
+	Member string `json:"member"`
+	MS     int    `json:"ms,omitempty"`
+	Error  string `json:"error,omitempty"`
+	// Score is the member's score for the destination (its own results
+	// there when it has enough, else the group's), and Down whether it is
+	// down for it.
+	Score int  `json:"score"`
+	Down  bool `json:"down,omitempty"`
+}

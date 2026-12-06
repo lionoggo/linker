@@ -264,6 +264,7 @@ func init() {
 				{Name: "helper-label", Kind: KindString, Default: defaultHelperLabel(), Usage: "the Linker Helper to use for enhanced mode"},
 				{Name: "no-updates", Kind: KindBool, Usage: "never look for Linker releases (a package manager updates this Linker, as on OpenWrt)"},
 				{Name: "web-addr", Kind: KindString, Usage: "also serve the web UI here for browsers on the LAN, behind `linker web password`: address:port, or interface:port for that interface's address (a router: br-lan:9099)"},
+				{Name: "server", Kind: KindBool, Usage: "runs as a server's service without a desktop (set by `linker server install`): the web UI hides the system proxy, launch at login and the menu bar"},
 			},
 			Run: func(ctx context.Context, e *Env) (any, error) {
 				if NewCore == nil {
@@ -274,7 +275,7 @@ func init() {
 					noUpdates = "this Linker is updated by its package manager"
 				}
 				s, err := daemon.New(daemon.Config{Home: e.Home, Core: DaemonCore(NewCore(), e.Str("helper-label")),
-					HelperSetup: helperSetup(e.Str("helper-label")), InstallHelper: helperInstaller(e.Str("helper-label")), NoUpdates: noUpdates})
+					HelperSetup: helperSetup(e.Str("helper-label")), InstallHelper: helperInstaller(e.Str("helper-label")), NoUpdates: noUpdates, Server: e.Bool("server")})
 				if err != nil {
 					return nil, err
 				}
@@ -432,6 +433,32 @@ func init() {
 			Flags:   []FlagSpec{{Name: "clear", Kind: KindBool, Usage: "remove the password: nobody can sign in"}},
 			Example: "linker web password",
 			Run:     webPassword, Human: humanWebPassword,
+		},
+		{
+			Noun: "server", Verb: "install", Local: true, DryRun: true,
+			Summary: "install Linker as a systemd service on a Linux server without a desktop, managed from a browser (needs root); run it again from a newer release to upgrade",
+			Flags: []FlagSpec{
+				{Name: "web-addr", Kind: KindString, Usage: "web UI address:port (default 0.0.0.0:9099, or the installed one); beyond loopback it needs a password; 127.0.0.1:9099 for a server on the internet (SSH tunnel or reverse proxy)"},
+				{Name: "home-dir", Kind: KindString, Usage: "the service's data folder (default /var/lib/linker, or the installed one)"},
+				{Name: "user", Kind: KindString, Usage: "the system user it runs as, created when missing (default linker)"},
+				{Name: "bin", Kind: KindString, Usage: "where the binary is installed (default /usr/local/bin/linker)"},
+				{Name: "password-stdin", Kind: KindBool, Usage: "read the web password from the first line of stdin (otherwise asked on a terminal when none is set)"},
+			},
+			Example:  "sudo linker server install",
+			Examples: []string{"printf '%s\\n' \"$PW\" | sudo linker server install --password-stdin", "sudo linker server install --web-addr 127.0.0.1:9099", "linker server install --dry-run"},
+			Run:      serverInstall, Human: humanServerResult,
+		},
+		{
+			Noun: "server", Verb: "uninstall", Local: true, DryRun: true,
+			Summary: "remove the systemd service `linker server install` made (needs root); keeps the data unless --purge",
+			Flags:   []FlagSpec{{Name: "purge", Kind: KindBool, Usage: "also remove the data folder (profile, subscriptions, web password) and the user"}},
+			Example: "sudo linker server uninstall",
+			Run:     serverUninstall, Human: humanServerResult,
+		},
+		{
+			Noun: "server", Verb: "status", Local: true,
+			Summary: "show the Linker service on this server: running or not, web UI address, password, version",
+			Run:     serverStatus, Human: humanServerStatus,
 		},
 		{
 			Noun: "version", Summary: "print the Linker version", Local: true,
@@ -1591,6 +1618,20 @@ func init() {
 			Human: humanChange,
 		},
 		{
+			Noun: "group", Verb: "probe", DryRun: true,
+			Summary: "for one site, time a TLS handshake through every member of a smart (Auto) group, next to the member Auto uses for it now and why; records nothing",
+			Flags: []FlagSpec{
+				{Name: "group", Kind: KindString, Required: true, Usage: "a smart group"},
+				{Name: "dest", Kind: KindString, Required: true, Usage: "host:port (port 80: an HTTP HEAD answer is timed instead)"},
+			},
+			Example:  "linker group probe --group Auto --dest example.com:443",
+			Examples: []string{"linker group probe --group Auto --dest example.com:443 --dry-run"},
+			Run: func(ctx context.Context, e *Env) (any, error) {
+				return do[api.GroupProbe](ctx, e, http.MethodPost, "/v1/groups/probe", api.GroupProbeRequest{Group: e.Str("group"), Dest: e.Str("dest"), DryRun: dry(e)})
+			},
+			Human: humanGroupProbe,
+		},
+		{
 			Noun: "group", Verb: "remove", DryRun: true,
 			Summary: "remove a policy group; refused, listing them, while other groups, chains, rules or network policies still use it",
 			Flags:   []FlagSpec{{Name: "name", Kind: KindString, Required: true, Usage: "group name"}},
@@ -2624,6 +2665,47 @@ func humanScore(sc core.MemberScore, ok bool) string {
 		parts = append(parts, fmt.Sprintf("%d ms", sc.LatencyMS))
 	}
 	return fmt.Sprintf("%d (%s)", sc.Score, strings.Join(parts, ", "))
+}
+
+func humanGroupProbe(w io.Writer, v any) {
+	p := v.(api.GroupProbe)
+	prefix := ""
+	if p.DryRun {
+		prefix = "[dry-run] "
+	}
+	fmt.Fprintf(w, "%s%s through %s (%s, scored as %s)\n", prefix, p.Dest, p.Group, p.Kind, p.Key)
+	if p.Pick != "" {
+		fmt.Fprintf(w, "Auto uses %s: %s\n", p.Pick, p.PickReason)
+	} else {
+		fmt.Fprintf(w, "Auto has no member for it yet: %s\n", p.PickReason)
+	}
+	switch {
+	case p.DryRun:
+	case p.Fastest == "":
+		fmt.Fprintln(w, "every member failed")
+	case p.Fastest == p.Pick:
+		fmt.Fprintf(w, "fastest: %s (Auto agrees)\n", p.Fastest)
+	default:
+		fmt.Fprintf(w, "fastest: %s (Auto uses %s)\n", p.Fastest, p.Pick)
+	}
+	for _, m := range p.Members {
+		mark := " "
+		if m.Member == p.Pick {
+			mark = "*"
+		}
+		state := ""
+		if m.Down {
+			state = "  down for it"
+		}
+		switch {
+		case p.DryRun:
+			fmt.Fprintf(w, "%s %-28s  score %3d%s\n", mark, m.Member, m.Score, state)
+		case m.Error != "":
+			fmt.Fprintf(w, "%s %-28s  ✗ %s  (score %d%s)\n", mark, m.Member, m.Error, m.Score, state)
+		default:
+			fmt.Fprintf(w, "%s %-28s %5d ms  (score %d%s)\n", mark, m.Member, m.MS, m.Score, state)
+		}
+	}
 }
 
 func humanTest(w io.Writer, v any) {

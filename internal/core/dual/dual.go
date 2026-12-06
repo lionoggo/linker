@@ -163,6 +163,14 @@ func (d *Core) URLTestAlive(tag string) (alive, known bool) {
 }
 func (d *Core) Select(group, member string) error { return d.cur().Select(group, member) }
 
+// ProbeGroup implements core.GroupProber when the core in use does.
+func (d *Core) ProbeGroup(ctx context.Context, group, dest string, dryRun bool) (core.GroupProbe, error) {
+	if p, ok := d.cur().(core.GroupProber); ok {
+		return p.ProbeGroup(ctx, group, dest, dryRun)
+	}
+	return core.GroupProbe{}, errors.New("this core cannot probe groups")
+}
+
 func (d *Core) Test(ctx context.Context, names []string, url string, timeout time.Duration) ([]core.Delay, error) {
 	return d.cur().Test(ctx, names, url, timeout)
 }

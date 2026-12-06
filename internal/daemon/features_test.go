@@ -22,7 +22,14 @@ func TestAppRouteOutsideTheApp(t *testing.T) {
 	s, _ := newBackupService(t)
 	rec := httptest.NewRecorder()
 	InProcessHandler(s).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/app", nil))
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"app":false`) {
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"app":false`) || strings.Contains(rec.Body.String(), "server") {
 		t.Fatalf("GET /v1/app = %d %s", rec.Code, rec.Body.String())
+	}
+	// As a server's service (`linker server install`), it says that too.
+	s.server = true
+	rec = httptest.NewRecorder()
+	InProcessHandler(s).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/app", nil))
+	if !strings.Contains(rec.Body.String(), `"server":true`) {
+		t.Fatalf("server: GET /v1/app = %s", rec.Body.String())
 	}
 }

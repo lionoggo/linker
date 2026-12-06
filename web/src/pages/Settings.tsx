@@ -168,8 +168,14 @@ export default function Settings() {
   }, []);
   const dark = theme === "dark" || (theme === "system" && systemDark);
   const [web, setWeb] = useState(false); // the LAN web UI, signed in with a password
+  // A server's service (`linker server install`): no desktop, so no system
+  // proxy, launch at login, menu bar or enhanced mode.
+  const [server, setServer] = useState(false);
   useEffect(() => {
-    api.appInfo().then((v) => setWeb(!!v?.web));
+    api.appInfo().then((v) => {
+      setWeb(!!v?.web);
+      setServer(!!v?.server);
+    });
   }, []);
   // clash:// links: the desktop app answers; elsewhere the row is hidden.
   const [clash, setClashState] = useState<{ supported: boolean; on: boolean } | null>(null);
@@ -242,7 +248,7 @@ export default function Settings() {
       <div className="flex-1 space-y-4 overflow-y-auto px-10 pb-10">
         {web && (
           <section className="card overflow-hidden">
-            <Row title={t("web.session")} hint={t("web.session.hint")}>
+            <Row title={t(server ? "web.session.server" : "web.session")} hint={t(server ? "web.session.serverHint" : "web.session.hint")}>
               <button
                 className="btn-ghost"
                 onClick={() =>
@@ -319,14 +325,22 @@ export default function Settings() {
               ))}
             </div>
           </Row>
-          <Row title={t("set.login")} hint={s.launch_at_login_supported ? t("set.login.hint") : t("set.login.na")}>
-            <Switch
-              label={t("set.login")}
-              on={!!s.launch_at_login}
-              disabled={!s.launch_at_login_supported || busy}
-              onChange={(v) => save({ launch_at_login: v })}
-            />
-          </Row>
+          {server ? (
+            <Row title={t("srv.title")} hint={<span data-server-note>{t("srv.hint")}</span>}>
+              <button className="btn-ghost" onClick={() => goTo("devices")}>
+                {t("devices.open")}
+              </button>
+            </Row>
+          ) : (
+            <Row title={t("set.login")} hint={s.launch_at_login_supported ? t("set.login.hint") : t("set.login.na")}>
+              <Switch
+                label={t("set.login")}
+                on={!!s.launch_at_login}
+                disabled={!s.launch_at_login_supported || busy}
+                onChange={(v) => save({ launch_at_login: v })}
+              />
+            </Row>
+          )}
           {s.launch_silently !== undefined && (
             <Row title={t("set.silent")} hint={t("set.silent.hint")}>
               <Switch label={t("set.silent")} on={s.launch_silently} disabled={busy} onChange={(v) => save({ launch_silently: v })} />
@@ -337,7 +351,7 @@ export default function Settings() {
               <Switch label={t("set.light")} on={s.lightweight_window} disabled={busy} onChange={(v) => save({ lightweight_window: v })} />
             </Row>
           )}
-          {s.menu_bar_speed !== undefined && (
+          {s.menu_bar_speed !== undefined && !server && (
             <Row title={t("set.menuSpeed")} hint={t("set.menuSpeed.hint")}>
               <Switch label={t("set.menuSpeed")} on={s.menu_bar_speed} disabled={busy} onChange={(v) => save({ menu_bar_speed: v })} />
             </Row>
@@ -369,27 +383,31 @@ export default function Settings() {
               )}
             </Row>
           )}
-          <Row
-            title={t("tun.title")}
-            hint={
-              <>
-                {t(status?.helper_setup ? "tun.hintManual" : "tun.hint")}
-                <span className="mt-1 block">
-                  <EnhancedState />
-                </span>
-              </>
-            }
-          >
-            <EnhancedSwitch />
-          </Row>
-          {status?.features?.network_audit !== false && (
-            <Row title={t("audit.title")} hint={t("audit.subtitle")}>
-              <button className="btn-ghost" onClick={() => goTo("audit")}>{t("audit.open")}</button>
+          {!server && (
+            <>
+            <Row
+              title={t("tun.title")}
+              hint={
+                <>
+                  {t(status?.helper_setup ? "tun.hintManual" : "tun.hint")}
+                  <span className="mt-1 block">
+                    <EnhancedState />
+                  </span>
+                </>
+              }
+            >
+              <EnhancedSwitch />
             </Row>
+            {status?.features?.network_audit !== false && (
+              <Row title={t("audit.title")} hint={t("audit.subtitle")}>
+                <button className="btn-ghost" onClick={() => goTo("audit")}>{t("audit.open")}</button>
+              </Row>
+            )}
+            <Row title={t("audit.bypass")} hint={t("audit.bypassHint")}>
+              <Switch label={t("audit.bypass")} on={!!s.tun_preserve_tailscale} disabled={busy} onChange={v => save({tun_preserve_tailscale: v})} />
+            </Row>
+            </>
           )}
-          <Row title={t("audit.bypass")} hint={t("audit.bypassHint")}>
-            <Switch label={t("audit.bypass")} on={!!s.tun_preserve_tailscale} disabled={busy} onChange={v => save({tun_preserve_tailscale: v})} />
-          </Row>
           <Row
             title={t("set.lan")}
             hint={
@@ -449,29 +467,33 @@ export default function Settings() {
           <Row title={t("set.ipv6")} hint={t("set.ipv6.hint")}>
             <Switch label={t("set.ipv6")} on={s.ipv6 !== false} disabled={busy} onChange={(v) => save({ ipv6: v })} />
           </Row>
-          <div className="label border-y border-line px-5 py-2" data-advanced-tun>
-            {t("set.tunGroup")}
-          </div>
-          <Row title={t("set.tunStack")} hint={t("set.tunStack.hint")}>
-            <select className="field h-8 w-40 py-0" value={s.tun_stack ?? "mixed"} disabled={busy} aria-label={t("set.tunStack")} onChange={(e) => save({ tun_stack: e.target.value })}>
-              <option value="mixed">{t("set.tunStack.mixed")}</option>
-              <option value="system">{t("set.tunStack.system")}</option>
-              <option value="gvisor">gVisor</option>
-            </select>
-          </Row>
-          <Row title={t("set.tunMTU")} hint={t("set.tunMTU.hint")}>
-            <Field
-              value={s.tun_mtu ? String(s.tun_mtu) : ""}
-              label={t("set.tunMTU")}
-              width="w-28"
-              // Empty: the core's default; anything that is not a whole number is
-              // sent as -1 so the daemon says what is allowed.
-              onCommit={(v) => save({ tun_mtu: v === "" ? 0 : /^\d+$/.test(v) ? Number(v) : -1 })}
-            />
-          </Row>
-          <Row title={t("set.tunStrict")} hint={s.tun_strict_route === false ? <span className="text-warn">{t("set.tunStrict.off")}</span> : t("set.tunStrict.hint")}>
-            <Switch label={t("set.tunStrict")} on={s.tun_strict_route !== false} disabled={busy} onChange={(v) => save({ tun_strict_route: v })} />
-          </Row>
+          {!server && (
+            <>
+            <div className="label border-y border-line px-5 py-2" data-advanced-tun>
+              {t("set.tunGroup")}
+            </div>
+            <Row title={t("set.tunStack")} hint={t("set.tunStack.hint")}>
+              <select className="field h-8 w-40 py-0" value={s.tun_stack ?? "mixed"} disabled={busy} aria-label={t("set.tunStack")} onChange={(e) => save({ tun_stack: e.target.value })}>
+                <option value="mixed">{t("set.tunStack.mixed")}</option>
+                <option value="system">{t("set.tunStack.system")}</option>
+                <option value="gvisor">gVisor</option>
+              </select>
+            </Row>
+            <Row title={t("set.tunMTU")} hint={t("set.tunMTU.hint")}>
+              <Field
+                value={s.tun_mtu ? String(s.tun_mtu) : ""}
+                label={t("set.tunMTU")}
+                width="w-28"
+                // Empty: the core's default; anything that is not a whole number is
+                // sent as -1 so the daemon says what is allowed.
+                onCommit={(v) => save({ tun_mtu: v === "" ? 0 : /^\d+$/.test(v) ? Number(v) : -1 })}
+              />
+            </Row>
+            <Row title={t("set.tunStrict")} hint={s.tun_strict_route === false ? <span className="text-warn">{t("set.tunStrict.off")}</span> : t("set.tunStrict.hint")}>
+              <Switch label={t("set.tunStrict")} on={s.tun_strict_route !== false} disabled={busy} onChange={(v) => save({ tun_strict_route: v })} />
+            </Row>
+            </>
+          )}
         </details>
       </div>
     </>

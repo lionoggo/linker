@@ -39,6 +39,13 @@ const (
 // smartProbing turns probing on (an internal switch, for debugging).
 var smartProbing = true
 
+// smartProbePort says a destination port can be probed: TLS (a handshake)
+// or 80 (an HTTP HEAD). Other protocols are not probed: many proxies send
+// nothing to the site until the app writes, and writing to an unknown
+// service is not safe; their connections still report failures
+// (smartfeedback.go).
+func smartProbePort(port uint16) bool { return smartTLSPort(port) || port == 80 }
+
 // smartProbeJob compares member cur and a challenger for one destination.
 type smartProbeJob struct {
 	d               *smartDest
@@ -66,7 +73,7 @@ func (s *smart) probeJobsLocked(now time.Time) []smartProbeJob {
 		if now.Sub(d.used) > smartProbeActive {
 			break // the list is most recent first
 		}
-		if d.cur < 0 || d.host == "" || d.addr.Port != 443 && d.addr.Port != 80 {
+		if d.cur < 0 || !smartProbePort(d.addr.Port) {
 			continue
 		}
 		d.probes = slices.DeleteFunc(d.probes, func(t time.Time) bool { return now.Sub(t) >= smartProbeWindow })
@@ -163,12 +170,19 @@ func (s *smart) runProbe(ctx context.Context, j smartProbeJob) {
 	}
 	note(j.cur, cur)
 	note(j.challenger, ch)
+	show := func(r res) string {
+		if r.err != nil {
+			return "failed"
+		}
+		return r.took.Round(time.Millisecond).String()
+	}
+	s.debugf(ctx, "probe %s: %s %s, %s %s", d.key, s.tags[j.cur], show(cur), s.tags[j.challenger], show(ch))
 	if d.cur != j.cur {
 		return // the destination moved meanwhile
 	}
 	if cur.err != nil && ch.err == nil {
 		d.history(j.cur).add(smartResult{at: now}) // down for this destination
-		s.moveDestLocked(d, j.challenger, now)
+		s.moveDestLocked(ctx, d, j.challenger, now, "the probe failed through its member and got through the other")
 		return
 	}
 	// Compare on probe results only: handshake times, not dial times.
@@ -177,19 +191,63 @@ func (s *smart) runProbe(ctx context.Context, j smartProbeJob) {
 		scores[i] = h.score(now)
 	}
 	if next, move := smartDecide(d.cur, scores, now, d.switched); move == smartBetter && next == j.challenger {
-		s.moveDestLocked(d, next, now)
+		s.moveDestLocked(ctx, d, next, now, "the probe found the other clearly faster")
 	}
 }
 
-// moveDestLocked moves destination d to member i, counting the move.
-func (s *smart) moveDestLocked(d *smartDest, i int, now time.Time) {
+// moveDestLocked moves destination d to member i (why says why, for the
+// debug line), counting the move.
+func (s *smart) moveDestLocked(ctx context.Context, d *smartDest, i int, now time.Time, why string) {
 	if d.cur == i {
 		return
 	}
 	if d.cur >= 0 {
 		s.siteMoves = append(s.siteMoves, now)
+		s.debugf(ctx, "destination %s moved from %s to %s: %s", d.key, s.tags[d.cur], s.tags[i], why)
 	}
 	d.cur, d.switched = i, now
+}
+
+// probeNow probes destination d at once after a connection through member
+// failed failed there: failed against the best other member that tested
+// good, within the per-destination limit.
+func (s *smart) probeNow(d *smartDest, failed int) {
+	if !smartProbing {
+		return
+	}
+	s.mu.Lock()
+	ctx := s.runCtx
+	now := s.now()
+	if ctx == nil || s.probes >= smartProbeParallel || d.cur != failed || !smartProbePort(d.addr.Port) {
+		s.mu.Unlock()
+		return
+	}
+	d.probes = slices.DeleteFunc(d.probes, func(t time.Time) bool { return now.Sub(t) >= smartProbeWindow })
+	if len(d.probes) >= smartProbePerDest {
+		s.mu.Unlock()
+		return
+	}
+	scores := s.scoresLocked(now)
+	challenger := -1
+	for i, sc := range scores {
+		if i != failed && sc.Known && !sc.Down && s.carries(i, N.NetworkTCP) && (challenger < 0 || sc.Score > scores[challenger].Score) {
+			challenger = i
+		}
+	}
+	if challenger < 0 {
+		s.mu.Unlock()
+		return
+	}
+	d.probes = append(d.probes, now)
+	s.probes++
+	j := smartProbeJob{d: d, addr: d.addr, host: d.host, cur: failed, challenger: challenger}
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		s.probes--
+		s.mu.Unlock()
+	}()
+	s.runProbe(ctx, j)
 }
 
 // siteMovesLocked is how many destinations moved to another member over
@@ -214,12 +272,22 @@ func (s *smart) measureHandshake(ctx context.Context, i int, addr M.Socksaddr, h
 	if dl, ok := ctx.Deadline(); ok {
 		_ = conn.SetDeadline(dl)
 	}
-	if addr.Port == 443 {
-		tc := tls.Client(conn, &tls.Config{ServerName: host, NextProtos: []string{"h2", "http/1.1"}})
+	if smartTLSPort(addr.Port) {
+		cfg := &tls.Config{ServerName: host, NextProtos: []string{"h2", "http/1.1"}}
+		if host == "" || net.ParseIP(host) != nil {
+			// An IP destination has no name to check the certificate
+			// against; the handshake is only timed, and nothing is sent
+			// over it.
+			cfg.ServerName, cfg.InsecureSkipVerify = "", true
+		}
+		tc := tls.Client(conn, cfg)
 		if err := tc.HandshakeContext(ctx); err != nil {
 			return 0, err
 		}
 		return time.Since(start), nil
+	}
+	if host == "" {
+		host = addr.AddrString()
 	}
 	if _, err := io.WriteString(conn, "HEAD / HTTP/1.1\r\nHost: "+host+"\r\nUser-Agent: Mozilla/5.0\r\nConnection: close\r\n\r\n"); err != nil {
 		return 0, err

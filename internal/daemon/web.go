@@ -118,6 +118,21 @@ type webServer struct {
 // the API behind a session cookie.
 func WebHandler(s *Service) http.Handler { return newWebServer(s) }
 
+// appInfo is GET /v1/app from the daemon: no app around it; web says the
+// browser signed in with the web password, server that the daemon runs as
+// a server's service (no desktop: no system proxy, launch at login or
+// menu bar).
+func appInfo(s *Service, web bool) map[string]bool {
+	m := map[string]bool{"app": false, "restart": false}
+	if web {
+		m["web"] = true
+	}
+	if s.server {
+		m["server"] = true
+	}
+	return m
+}
+
 func newWebServer(s *Service) *webServer {
 	return &webServer{s: s, api: routes(s), ui: webui.Handler(), now: time.Now,
 		sessions: map[string]*webSession{}, fails: map[string]*webFails{}}
@@ -171,7 +186,7 @@ func (w *webServer) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.URL.Path == "/v1/app":
 		// The UI asks what it runs in: here, a browser on the LAN.
-		writeJSON(rw, http.StatusOK, map[string]bool{"app": false, "restart": false, "web": true})
+		writeJSON(rw, http.StatusOK, appInfo(w.s, true))
 	case strings.HasPrefix(r.URL.Path, "/v1/"):
 		w.api.ServeHTTP(rw, r)
 	default:

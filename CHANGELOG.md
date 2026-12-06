@@ -1,5 +1,47 @@
 # Changelog
 
+## v0.3.15
+
+**Downloads.** `Linker_v0.3.15_macos.dmg` is the Mac app for Apple silicon and Intel (also zipped as `_macos_universal.zip`, `_macos_arm64.zip` and `_macos_amd64.zip`). `Linker_v0.3.15_windows_amd64.exe` and `_windows_arm64.exe` are the Windows app. `Linker_v0.3.15_linux_amd64.deb` / `_arm64.deb`, `.rpm` and `.AppImage` are the Linux app (Ubuntu 24.04, Debian 13, Fedora 39 or newer). `linker_v0.3.15_openwrt_arm64.ipk`, `_armv7.ipk` and `_amd64.ipk` are Linker for OpenWrt routers (pick your router's CPU). The `linker_v0.3.15_<os>_<arch>` archives hold the command-line tool alone, and the Linux ones can run Linker as a server (see below). `SHA256SUMS` lists checksums.
+
+This release fixes Automatic (fastest) sending a site through a line that cannot reach it, and adds Linker as a headless Linux server managed from a browser.
+
+- **Automatic notices lines that connect but never answer:** with many line types (Shadowsocks, VMess, VLESS, Trojan…) a connection "opens" as soon as the line's server accepts it, before the site is reached. Automatic now counts a connection that gets no reply after the app sends data, or no first byte of a secure connection within a few seconds, as a failure for that site. The site's next connection goes to other lines, and the site is checked again at once. The line stays in use for other sites; failures at three different sites take it out everywhere.
+- **Sites keep the line that really works for them:** a site that a handshake check moved to a faster line is no longer pulled back to the line whose server merely answers fastest. Each `sslip.io`/`nip.io`-style name counts as its own site, long-lived connections and sites reached by IP address are checked too.
+- **See which line is fastest for a site:** `linker group probe --group <group> --dest host:443` times a secure handshake with the site through every line of an automatic group, fastest first, and shows the line Automatic uses for it and why. Also `POST /v1/groups/probe` and the AI tool `probe_group`. With the log level at debug, the Logs page shows Automatic's choices, races, failures, checks and moves for each site (on this computer only).
+- **Linux server with a web UI:** `sudo linker server install` runs Linker as a systemd service on a Linux server without a desktop (its own user, hardened, restarted on failure, started at boot), and you manage it in a browser at `http://<server>:9099/`. Installing asks for a web password and refuses without one; plain HTTP belongs on a trusted network, so for a server on the internet use `--web-addr 127.0.0.1:9099` behind an SSH tunnel or an HTTPS reverse proxy. Running install again upgrades in place; `linker server status` and `linker server uninstall [--purge]` do the rest. Desktop-only settings are hidden on a server. Tested on a real systemd machine for every change. See [Linux server](docs/linux-server.md).
+
+**中文**
+
+**下载。** `Linker_v0.3.15_macos.dmg` 是 Mac 版，Apple 芯片和 Intel 都能用（也有 `_macos_universal.zip`、`_macos_arm64.zip`、`_macos_amd64.zip`）。`Linker_v0.3.15_windows_amd64.exe` 和 `_windows_arm64.exe` 是 Windows 版。`Linker_v0.3.15_linux_amd64.deb` / `_arm64.deb`、`.rpm` 和 `.AppImage` 是 Linux 版（Ubuntu 24.04、Debian 13、Fedora 39 及更新的版本）。`linker_v0.3.15_openwrt_arm64.ipk`、`_armv7.ipk`、`_amd64.ipk` 是 OpenWrt 路由器版（按路由器的 CPU 选）。`linker_v0.3.15_<系统>_<架构>` 压缩包里只有命令行工具，Linux 的可以把 Linker 装成服务器（见下文）。`SHA256SUMS` 是校验和。
+
+这一版修复「自动（最快）」把网站交给连不上它的线路的问题，并新增 Linux 无界面服务端，用浏览器管理。
+
+- **「自动」能发现连上了却没回应的线路：** 很多线路类型（Shadowsocks、VMess、VLESS、Trojan 等）只要线路服务器接受，连接就算「打开」，这时还没到达网站。现在应用发出数据后收不到回复、或安全连接几秒内收不到第一个字节，都算这条线对该网站失败：这个网站的下一个连接改走别的线路，并马上重新检测。这条线对其他网站照常使用；在三个不同网站都失败才会全局停用。
+- **网站留在真正能用的线路上：** 网站经握手检测换到更快的线路后，不会再被拉回「服务器响应最快」的那条线。每个 `sslip.io`/`nip.io` 这类域名都算独立的网站，长连接和用 IP 访问的网站也会检测。
+- **看某个网站走哪条线最快：** `linker group probe --group <分组> --dest host:443` 通过自动分组里的每条线路和网站做一次安全握手并计时，快的在前，并显示「自动」给它用的线路和原因。也有 `POST /v1/groups/probe` 和 AI 工具 `probe_group`。日志级别设为 debug 时，日志页会显示「自动」对每个网站的选线、竞速、失败、检测和换线（只保存在本机）。
+- **Linux 服务端，网页管理：** `sudo linker server install` 把 Linker 装成没有桌面的 Linux 服务器上的 systemd 服务（独立用户、加固、出错自动重启、开机启动），在浏览器打开 `http://<服务器>:9099/` 管理。安装时要求设置网页密码，没有密码就不装；明文 HTTP 只适合可信网络，公网服务器请用 `--web-addr 127.0.0.1:9099` 配合 SSH 隧道或 HTTPS 反向代理。再次运行 install 即原地升级；`linker server status`、`linker server uninstall [--purge]` 查看和卸载。服务器上会隐藏只适用于桌面的设置。每次改动都在真实 systemd 机器上测试。见 [Linux 服务端](docs/linux-server.md)。
+
+## v0.3.14
+
+**Downloads.** `Linker_v0.3.14_macos.dmg` is the Mac app for Apple silicon and Intel (also zipped as `_macos_universal.zip`, `_macos_arm64.zip` and `_macos_amd64.zip`). `Linker_v0.3.14_windows_amd64.exe` and `_windows_arm64.exe` are the Windows app. `Linker_v0.3.14_linux_amd64.deb` / `_arm64.deb`, `.rpm` and `.AppImage` are the Linux app (Ubuntu 24.04, Debian 13, Fedora 39 or newer). `linker_v0.3.14_openwrt_arm64.ipk`, `_armv7.ipk` and `_amd64.ipk` are Linker for OpenWrt routers (pick your router's CPU). The `linker_v0.3.14_<os>_<arch>` archives hold the command-line tool alone. `SHA256SUMS` lists checksums.
+
+This release makes Automatic (fastest) find a working, fast line from the first connection.
+
+- **Automatic never starts on a line nobody tested:** right after Linker starts, Automatic uses the first line whose check succeeds instead of waiting for every line to be checked, and it never sends traffic through an untested line while a tested one works. Until one has answered, Home shows "Automatic" with no line named.
+- **Up to four lines tried at once:** when a site is new, or its line is slow to connect or fails, Linker tries up to four lines a moment apart and uses the first that connects; a line that fails brings in the next one straight away. An app sees an error only when all four fail.
+- **Each site finds its own fastest line:** for sites in use, Linker now and then compares the site's line with one other line, timing a secure handshake with that site through each, and keeps the faster. Over a few rounds every site settles on the line that is fastest for it, not the one that is fastest overall. At most two comparisons per site every five minutes, four at a time, none while you are not using the network; no app data is sent. The site sees these handshakes come from other lines' addresses. Diagnostics count how many sites moved, never which ones.
+
+**中文**
+
+**下载。** `Linker_v0.3.14_macos.dmg` 是 Mac 版，Apple 芯片和 Intel 都能用（也有 `_macos_universal.zip`、`_macos_arm64.zip`、`_macos_amd64.zip`）。`Linker_v0.3.14_windows_amd64.exe` 和 `_windows_arm64.exe` 是 Windows 版。`Linker_v0.3.14_linux_amd64.deb` / `_arm64.deb`、`.rpm` 和 `.AppImage` 是 Linux 版（Ubuntu 24.04、Debian 13、Fedora 39 及更新的版本）。`linker_v0.3.14_openwrt_arm64.ipk`、`_armv7.ipk`、`_amd64.ipk` 是 OpenWrt 路由器版（按路由器的 CPU 选）。`linker_v0.3.14_<系统>_<架构>` 压缩包里只有命令行工具。`SHA256SUMS` 是校验和。
+
+这一版让「自动（最快）」从第一个连接起就用上能连通、而且快的线路。
+
+- **「自动」不再先用没测过的线路：** Linker 刚启动时，「自动」先用最早测通的线路，不再等所有线路测完；只要有测通的线路，就不会把流量交给没测过的线路。在有线路测通之前，主页显示「自动」但不写线路名。
+- **最多同时试四条线路：** 访问新网站，或当前线路连得慢、连不上时，Linker 每隔一小会儿多试一条，最多四条，谁先连上就用谁；有一条失败就马上补下一条。四条都失败时应用才会看到错误。
+- **每个网站找到自己最快的线路：** 对正在访问的网站，Linker 会不时拿它当前的线路和另一条线路比较，分别通过两条线路和这个网站做一次安全握手并计时，留下更快的那条。几轮之后，每个网站都会停在对它最快的线路上，而不是总体最快的那条。每个网站每五分钟最多比较两次，同时最多四个，不上网时不比较，也不发送任何应用数据。网站会看到这些握手来自其他线路的地址。诊断信息只统计有多少网站换了线路，不记录是哪些网站。
+
 ## v0.3.13
 
 **Downloads.** `Linker_v0.3.13_macos.dmg` is the Mac app for Apple silicon and Intel (also zipped as `_macos_universal.zip`, `_macos_arm64.zip` and `_macos_amd64.zip`). `Linker_v0.3.13_windows_amd64.exe` and `_windows_arm64.exe` are the Windows app. `Linker_v0.3.13_linux_amd64.deb` / `_arm64.deb` and `.AppImage` are the Linux app (Ubuntu 24.04, Debian 13, Fedora 39 or newer); new in this release, `Linker_v0.3.13_linux_amd64.rpm` / `_arm64.rpm` are the same app packaged for Fedora. `linker_v0.3.13_openwrt_arm64.ipk`, `_armv7.ipk` and `_amd64.ipk` are Linker for OpenWrt routers (pick your router's CPU). The `linker_v0.3.13_<os>_<arch>` archives hold the command-line tool alone. `SHA256SUMS` lists checksums.

@@ -87,6 +87,7 @@ jobs:
             name="linker_${ver}_${os}_${arch}"
             mkdir -p "pkg/$name"
             cp "$f" "pkg/$name/"; cp LICENSE README.md "pkg/$name/"
+            if [ "$os" = linux ]; then cp docs/linux-server.md "pkg/$name/"; fi
             if [ "$os" = windows ]; then
               (cd pkg && zip -qr "../dist/$name.zip" "$name")
             else

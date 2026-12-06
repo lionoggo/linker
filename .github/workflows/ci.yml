@@ -306,6 +306,31 @@ jobs:
             ${{ runner.temp }}/gateway-e2e/*.txt
           if-no-files-found: ignore
 
+  linux-server-e2e:
+    # `linker server install` on a real systemd machine: the hardened
+    # service, its web UI behind the password, upgrade by reinstalling and
+    # uninstall --purge (scripts/server-e2e).
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Linux server end to end
+        run: make server-e2e SERVER_E2E_DIR="$RUNNER_TEMP/server-e2e"
+      - name: Make logs readable
+        if: failure()
+        run: sudo chmod -R a+rX "$RUNNER_TEMP/server-e2e" || true
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: linux-server-e2e-logs
+          path: |
+            ${{ runner.temp }}/server-e2e/*.log
+            ${{ runner.temp }}/server-e2e/*.json
+            ${{ runner.temp }}/server-e2e/*.txt
+          if-no-files-found: ignore
+
   mac-app:
     runs-on: macos-latest
     steps:

@@ -2,6 +2,7 @@ package singbox
 
 import (
 	"container/list"
+	"strconv"
 	"strings"
 	"time"
 
@@ -59,10 +60,13 @@ func smartDestKey(meta *adapter.InboundContext, dest M.Socksaddr) string {
 	}
 	if name != "" {
 		name = strings.TrimSuffix(strings.ToLower(name), ".")
-		if d, err := publicsuffix.EffectiveTLDPlusOne(name); err == nil {
-			return d
+		d, err := publicsuffix.EffectiveTLDPlusOne(name)
+		if err != nil || smartWildcardDNS[d] || smartEmbedsIP(strings.TrimSuffix(name, d)) {
+			// Each name under a wildcard DNS service is its own site (the
+			// service is not on the public suffix list).
+			return name
 		}
-		return name
+		return d
 	}
 	if !dest.Addr.IsValid() {
 		return ""
@@ -94,6 +98,27 @@ type smartDest struct {
 	next     int                   // where the next challenger is looked for
 }
 
+// smartWildcardDNS are domains whose names stand for an IP address
+// (1-2-3-4.sslip.io is 1.2.3.4): each name is a different server.
+var smartWildcardDNS = map[string]bool{"sslip.io": true, "nip.io": true, "xip.io": true, "traefik.me": true}
+
+// smartEmbedsIP says the labels in front of a registrable domain spell an
+// IPv4 address (1-2-3-4. or 1.2.3.4.), as wildcard DNS services do.
+func smartEmbedsIP(prefix string) bool {
+	parts := strings.FieldsFunc(prefix, func(r rune) bool { return r == '.' || r == '-' })
+	run := 0
+	for _, p := range parts {
+		if n, err := strconv.Atoi(p); err == nil && n >= 0 && n <= 255 && len(p) <= 3 {
+			if run++; run == 4 {
+				return true
+			}
+			continue
+		}
+		run = 0
+	}
+	return false
+}
+
 func (d *smartDest) history(i int) *smartHistory {
 	h := d.hist[i]
 	if h == nil {
@@ -101,6 +126,16 @@ func (d *smartDest) history(i int) *smartHistory {
 		d.hist[i] = h
 	}
 	return h
+}
+
+// probed says the destination has probe results.
+func (d *smartDest) probed() bool {
+	for _, h := range d.probe {
+		if len(h.results) > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // hasResults says the destination has results of its own.

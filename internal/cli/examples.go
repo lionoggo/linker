@@ -64,7 +64,7 @@ var helpGroups = []struct {
 	{"Where traffic goes", []string{"mode", "site", "rule", "rulelist", "ruleset", "route", "temp", "module", "netpolicy", "dns"}},
 	{"Turn things on and off", []string{"core", "tun", "sysproxy", "gateway", "settings", "notification", "update"}},
 	{"The configuration", []string{"profile", "autobackup", "webdav"}},
-	{"For agents and setup", []string{"schema", "skill", "mcp", "version", "daemon", "helper", "web"}},
+	{"For agents and setup", []string{"schema", "skill", "mcp", "version", "daemon", "helper", "web", "server"}},
 }
 
 func addExamples() {

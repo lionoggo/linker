@@ -46,6 +46,7 @@ Linker 讓桌面操作和 Agent 自動化共用同一個代理引擎。你可以
 | **macOS · Apple 晶片與 Intel** | `Linker_<version>_macos.dmg` | 開啟磁碟映像檔，將 Linker 拖入「應用程式」。亦提供通用版與各晶片版本的 ZIP。 |
 | **Windows · x64** | `Linker_<version>_windows_amd64.exe` | 執行桌面 App，需要 Microsoft WebView2。 |
 | **Windows · ARM64** | `Linker_<version>_windows_arm64.exe` | ARM Windows 裝置使用此版本，需要 WebView2。 |
+| **Linux 伺服器（無桌面）· x64 / ARM64** | `linker_<version>_linux_<arch>.tar.gz` | `sudo ./linker-linux-<arch> server install`：安裝為 systemd 服務，用瀏覽器管理。見 [在 Linux 伺服器上執行 Linker](docs/linux-server.md)（英文）。 |
 | **命令列 · macOS / Windows / Linux** | `linker_<version>_<os>_<arch>` 壓縮檔 | 解壓縮程式，將其所在目錄加入 `PATH`。 |
 
 部分 macOS 建置使用 ad-hoc 簽章，部分 Windows 建置尚未簽章。安裝前請查看版本說明、核對校驗碼，並仔細閱讀作業系統的安全提示。Linker 提供用戶端軟體，節點或訂閱需由你自行合法取得。

@@ -879,7 +879,7 @@ export const api = {
   status: () => call<Status>("GET", "/v1/status", undefined, 5000),
   // The desktop app answers these itself (not the daemon): null outside it.
   // web: the LAN web UI of `linker daemon run --web-addr` (a router).
-  appInfo: () => call<{ app: boolean; restart: boolean; notifications?: boolean; web?: boolean }>("GET", "/v1/app", undefined, 3000).catch(() => null),
+  appInfo: () => call<{ app: boolean; restart: boolean; notifications?: boolean; web?: boolean; server?: boolean }>("GET", "/v1/app", undefined, 3000).catch(() => null),
   webLogout: () => call<{ signed_in: boolean }>("POST", "/v1/web/logout"),
   // The desktop app only (null elsewhere): whether clash:// links (providers'
   // one-click import) open Linker; docs/links.md.

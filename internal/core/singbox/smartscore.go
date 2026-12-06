@@ -50,6 +50,10 @@ type smartResult struct {
 	ok   bool
 	ms   int  // how long it took, when ok
 	test bool // a health check, not a real connection
+	// dialed: a TCP connection that opened, before anything came back.
+	// Many protocols open before the far end is reached, so it does not
+	// end a run of failures; the first byte back does (smart.confirm).
+	dialed bool
 }
 
 // smartRate is a download speed seen on a long connection.
@@ -89,6 +93,8 @@ func (h *smartHistory) add(r smartResult) {
 		h.results = append(h.results[:0:0], h.results[len(h.results)-limit:]...)
 	}
 	switch {
+	case r.ok && r.dialed:
+		h.testFailed = false
 	case r.ok:
 		h.failures, h.testFailed, h.failDests = 0, false, nil
 	case r.test:

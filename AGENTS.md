@@ -36,6 +36,7 @@ make test     # go test -race with sing-box build tags
 make check    # vet + test (what CI runs on Linux, macOS and Windows)
 make cross    # release binaries for darwin/windows/linux
 make tun-e2e  # Linux, root or sudo: enhanced mode end to end in a private netns (scripts/tun-e2e)
+make server-e2e # Linux with systemd, root, throwaway machine: `linker server install` for real (scripts/server-e2e)
 make ui-smoke # every page of the built UI against a real daemon in Chromium (scripts/ui-smoke; needs Playwright)
 make ios-archive TEAM=<id> # Mac: signed iOS Release archive, no upload (ios/scripts/testflight.sh uploads)
 ```

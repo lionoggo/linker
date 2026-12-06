@@ -2317,6 +2317,28 @@ async function languageAndKeys(browser, base, api, shots) {
       await page.getByRole("switch").first().waitFor();
       if (await page.getByRole("switch", { name: "Open clash:// links" }).count()) throw new Error("the switch shows without the app");
     });
+    await step(page, problems, shots, "a server's service (linker server install): desktop-only items give way to a note", async () => {
+      await page.route("**/v1/app", (r) => r.fulfill({ json: { app: false, restart: false, server: true } }));
+      await page.goto(`${base}/#overview`);
+      await page.reload();
+      await page.locator("[data-server-proxy]").waitFor({ timeout: 8000 });
+      if (await page.getByRole("switch", { name: "System proxy" }).count()) throw new Error("the system proxy switch shows on a server");
+      await page.locator("[data-server-proxy]").click();
+      await until(async () => page.url().includes("#devices"), "Devices opened");
+      await page.goto(`${base}/#settings`);
+      await page.reload();
+      await page.locator("[data-server-note]").waitFor({ timeout: 8000 });
+      for (const name of ["Open at login", "Enhanced mode"]) {
+        if (await page.getByRole("switch", { name, exact: true }).count()) throw new Error(`${name} shows on a server`);
+      }
+      if (await page.locator("[data-advanced-tun]").count()) throw new Error("the TUN settings show on a server");
+      await page.locator("[data-server-note]").scrollIntoViewIfNeeded();
+      await page.screenshot({ path: path.join(shots, "settings-server.png") });
+      await page.unroute("**/v1/app");
+      // Not a server: the switches are back.
+      await page.reload();
+      await page.getByRole("switch", { name: "Open at login" }).waitFor({ timeout: 8000 });
+    });
 
     await step(page, problems, shots, "dialogs: focus moves in, Tab stays inside, Esc closes and gives focus back", async () => {
       await page.goto(`${base}/#locations`);

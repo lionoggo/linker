@@ -1,5 +1,5 @@
 import { changeText } from "../errors";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { ArrowDown, ArrowRight, ArrowUp, ClipboardPaste, Globe2, Loader2, Power, Rss, Search, Zap } from "lucide-react";
 import { api, type Change, type Explanation, type Traffic } from "../api";
 import { goTo, useApp } from "../state";
@@ -15,6 +15,11 @@ export default function Overview() {
   const { t } = useT();
   const [busy, setBusy] = useState(false);
   const [dialog, setDialog] = useState<"import" | "sub">();
+  // On a server's service there is no system proxy: other devices use Linker.
+  const [server, setServer] = useState(false);
+  useEffect(() => {
+    api.appInfo().then((v) => setServer(!!v?.server));
+  }, []);
   const [subURL, setSubURL] = useState("");
   if (!status) return null;
   const sp = status.system_proxy;
@@ -92,11 +97,17 @@ export default function Overview() {
                 <Segmented value={status.mode} options={modes} onChange={(m) => act(() => api.setMode(m))} />
                 <span className="hidden text-[12px] text-muted xl:inline">{t(`ov.mode.${status.mode}.hint`)}</span>
               </div>
-              <label className="flex items-center gap-2.5" title={spUnsupported ? undefined : t("ov.sysproxy.hint")}>
-                <span className="text-[13px]">{t("ov.sysproxy")}</span>
-                {spUnsupported && <span className="max-w-[260px] text-[11.5px] leading-snug text-muted">{t("ov.sysproxyNA", { addr: status.listen })}</span>}
-                <Switch label={t("ov.sysproxy")} on={!!sp?.enabled && status.running} disabled={spUnsupported} onChange={(v) => act(() => api.systemProxy(v))} />
-              </label>
+              {server ? (
+                <button className="max-w-[300px] text-right text-[12px] leading-snug text-muted hover:text-fg" onClick={() => goTo("devices")} data-server-proxy>
+                  {t("ov.server")}
+                </button>
+              ) : (
+                <label className="flex items-center gap-2.5" title={spUnsupported ? undefined : t("ov.sysproxy.hint")}>
+                  <span className="text-[13px]">{t("ov.sysproxy")}</span>
+                  {spUnsupported && <span className="max-w-[260px] text-[11.5px] leading-snug text-muted">{t("ov.sysproxyNA", { addr: status.listen })}</span>}
+                  <Switch label={t("ov.sysproxy")} on={!!sp?.enabled && status.running} disabled={spUnsupported} onChange={(v) => act(() => api.systemProxy(v))} />
+                </label>
+              )}
             </div>
           </section>
 

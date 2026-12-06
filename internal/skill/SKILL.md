@@ -89,6 +89,9 @@ changes and restores save one by themselves; Linker keeps the latest ten). To un
   `linker group select --group Proxy --member <fastest>` / `select_node`.
 - Real download speed (better, ~1 MB per node): `linker node speed` / `pick_fastest` moves the
   automatic groups to the fastest line.
+- One site slow or unreachable through Auto: `linker group probe --group Auto --dest host:443` /
+  `probe_group {group, dest}` times a TLS handshake to that site through every member and shows
+  the member Auto uses for it now, and why. Nothing is recorded.
 
 **Home Wi-Fi direct, the office through one line.** On that network:
 `linker netpolicy set --name Home --here --mode direct` / `set_network_policy {name, here: true,
@@ -166,6 +169,7 @@ A Clash Verge Rev override file (rules/proxies/proxy-groups sequence or Merge): 
 | The sing-box config the profile compiles to (contains secrets: never print it) | `linker profile compile` | — |
 | Print or install this skill | `linker skill show` / `skill install` | — |
 | Password of the LAN web UI on a router (a person chooses it; pipe it in, never on the command line) | `linker web password` | — |
+| Install, upgrade or remove Linker as a systemd service on a Linux server without a desktop, managed from a browser (needs root; plan it first with `--dry-run`) | `linker server install --password-stdin` · `linker server uninstall` · `linker server status` | — |
 | Add / edit / preview / update / remove a subscription | `linker sub add/set/preview/update/remove` | `add_subscription` / `set_subscription` / `preview_subscription` / `update_subscriptions` / `remove_subscription` |
 | Switch by network | `linker netpolicy set/remove` | `set_network_policy` / `remove_network_policy` |
 | Mode: rule, global, direct | `linker mode set --mode rule` | `set_mode` |

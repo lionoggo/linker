@@ -304,6 +304,18 @@ type TestRequest struct {
 	TimeoutMS int      `json:"timeout_ms,omitempty"`
 }
 
+// GroupProbeRequest is POST /v1/groups/probe: time reaching Dest
+// (host:port) through every member of smart group Group, next to the
+// member the group uses for it now. With DryRun nothing is dialed.
+type GroupProbeRequest struct {
+	Group  string `json:"group"`
+	Dest   string `json:"dest"`
+	DryRun bool   `json:"dry_run,omitempty"`
+}
+
+// GroupProbe is the answer to POST /v1/groups/probe.
+type GroupProbe = core.GroupProbe
+
 // TestResult is the answer to POST /v1/test, fastest first.
 type TestResult struct {
 	URL     string       `json:"url"`

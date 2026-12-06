@@ -31,6 +31,10 @@ type (
 		URL       string
 		TimeoutMS int64
 	}
+	groupProbeReq struct {
+		Group, Dest string
+		DryRun      bool
+	}
 	closeReq   struct{ ID string }
 	dnsReq     struct{ Name, Type string }
 	closedReq  struct{ Since uint64 }
@@ -155,6 +159,17 @@ func Handler(c core.Core) http.Handler {
 			return nil, err
 		}
 		return c.Test(r.Context(), q.Names, q.URL, time.Duration(q.TimeoutMS)*time.Millisecond)
+	})
+	h("/group-probe", func(r *http.Request) (any, error) {
+		var q groupProbeReq
+		if err := dec(r, &q); err != nil {
+			return nil, err
+		}
+		p, ok := c.(core.GroupProber)
+		if !ok {
+			return nil, errors.New("core cannot probe groups")
+		}
+		return p.ProbeGroup(r.Context(), q.Group, q.Dest, q.DryRun)
 	})
 	h("/totals", func(*http.Request) (any, error) {
 		s, err := stats()
@@ -411,6 +426,17 @@ func (c *Client) Select(group, member string) error {
 func (c *Client) Test(ctx context.Context, names []string, url string, timeout time.Duration) ([]core.Delay, error) {
 	var d []core.Delay
 	return d, c.call(ctx, "/test", testReq{Names: names, URL: url, TimeoutMS: timeout.Milliseconds()}, &d)
+}
+
+// ProbeGroup implements core.GroupProber. A helper too old to probe says
+// so.
+func (c *Client) ProbeGroup(ctx context.Context, group, dest string, dryRun bool) (core.GroupProbe, error) {
+	var p core.GroupProbe
+	err := c.call(ctx, "/group-probe", groupProbeReq{Group: group, Dest: dest, DryRun: dryRun}, &p)
+	if errors.Is(err, errNoPath) {
+		return p, errors.New("the Linker Helper is too old to probe groups: update it (the app offers to)")
+	}
+	return p, err
 }
 
 func (c *Client) Totals() (int64, int64, error) {

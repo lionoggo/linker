@@ -19,7 +19,7 @@ LDFLAGS := -s -w \
 # Everything except the desktop app, which needs cgo + WebKit (macOS) to build.
 PKGS = $(shell go list ./... | grep -v /cmd/linker-app)
 
-.PHONY: build vet test check cross clean web app preview-app windows-app windows-resource-check linux-app linux-package openwrt tun-e2e gateway-e2e ui-smoke ios-framework ios-project ios-build ios-archive android-aar
+.PHONY: build vet test check cross clean web app preview-app windows-app windows-resource-check linux-app linux-package openwrt tun-e2e gateway-e2e server-e2e ui-smoke ios-framework ios-project ios-build ios-archive android-aar
 
 build:
 	go build -tags "$(TAGS)" -trimpath -ldflags "$(LDFLAGS)" -o bin/linker ./cmd/linker
@@ -87,6 +87,13 @@ gateway-e2e: build
 # npx playwright install chromium. See scripts/ui-smoke/README.md.
 ui-smoke: build
 	node scripts/ui-smoke/smoke.cjs
+
+# `linker server install` for real: systemd service, web UI password, upgrade,
+# uninstall --purge (scripts/server-e2e). Linux with systemd, root; it
+# installs into /usr/local/bin and /var/lib/linker, so throwaway machines only.
+SERVER_E2E_DIR ?=
+server-e2e: build
+	$(SUDO) env SERVER_E2E_DIR="$(SERVER_E2E_DIR)" sh scripts/server-e2e/run.sh
 
 CROSS_TARGETS ?= darwin/arm64 darwin/amd64 windows/amd64 windows/arm64 linux/amd64 linux/arm64
 

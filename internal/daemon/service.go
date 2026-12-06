@@ -90,6 +90,9 @@ type Config struct {
 	// NoUpdates, when set, says why this build does not look for updates
 	// (a preview build).
 	NoUpdates string
+	// Server: the daemon runs as a service on a server without a desktop
+	// (`linker server install`); the web UI hides what needs one.
+	Server bool
 	// UpdateAPI overrides update.DefaultAPI (tests).
 	UpdateAPI string
 	// Platform is "" on a desktop, or PlatformIOS / PlatformAndroid when
@@ -213,6 +216,7 @@ type Service struct {
 	// (usage sampling): LAN devices then arrive through the TUN inbound.
 	gatewayOn atomic.Bool
 	noUpdates string
+	server    bool // runs as a server's service (Config.Server)
 	updateAPI string
 	update    updateState
 	core      core.Core
@@ -377,7 +381,7 @@ func New(cfg Config) (*Service, error) {
 		return nil, errors.New("daemon: no core")
 	}
 	s := &Service{collectNetwork: cfg.NetworkAudit, home: cfg.Home, appExe: cfg.AppExe, installHelper: cfg.InstallHelper, helperSetup: cfg.HelperSetup, installUpdate: cfg.InstallUpdate,
-		noUpdates: cfg.NoUpdates, updateAPI: cfg.UpdateAPI, core: cfg.Core, sys: cfg.SystemProxy, http: cfg.HTTPClient, subs: map[string]*subCache{}, logs: newLogRing(),
+		noUpdates: cfg.NoUpdates, server: cfg.Server, updateAPI: cfg.UpdateAPI, core: cfg.Core, sys: cfg.SystemProxy, http: cfg.HTTPClient, subs: map[string]*subCache{}, logs: newLogRing(),
 		secrets: cfg.Secrets}
 	s.platform, s.netRead = cfg.Platform, cfg.ReadNetwork
 	s.netChanged = make(chan struct{}, 1)
@@ -1790,6 +1794,40 @@ func (s *Service) Test(ctx context.Context, req api.TestRequest) (api.TestResult
 	}
 	s.delays.record(delays, time.Now(), known)
 	return api.TestResult{URL: testURL, Results: delays}, nil
+}
+
+// ProbeGroup times reaching a destination through every member of a
+// smart group (linker group probe). It records nothing.
+func (s *Service) ProbeGroup(ctx context.Context, req api.GroupProbeRequest) (api.GroupProbe, error) {
+	s.mu.Lock()
+	r, err := s.resolve(s.prof)
+	s.mu.Unlock()
+	if err != nil {
+		return api.GroupProbe{}, errorf(api.CodeInvalid, "", "%v", err)
+	}
+	g, ok := r.Group(req.Group)
+	if !ok {
+		return api.GroupProbe{}, errorf(api.CodeNotFound, "linker group list", "no group %q", req.Group)
+	}
+	if g.Type != profile.GroupSmart {
+		return api.GroupProbe{}, errorf(api.CodeBadRequest, "pick a smart (Auto) group: linker group list", "group %q is %s, not smart", req.Group, g.Type)
+	}
+	host, port, err := net.SplitHostPort(strings.TrimSpace(req.Dest))
+	if n, perr := strconv.Atoi(port); err != nil || host == "" || perr != nil || n < 1 || n > 65535 {
+		return api.GroupProbe{}, errorf(api.CodeBadRequest, "e.g. --dest example.com:443", "dest %q: want host:port", req.Dest)
+	}
+	if !s.core.Running() {
+		return api.GroupProbe{}, actFirst(errorf(api.CodeUnavailable, "run `linker core start` first", "core is not running"))
+	}
+	p, ok := s.core.(core.GroupProber)
+	if !ok {
+		return api.GroupProbe{}, errorf(api.CodeUnsupported, "", "this core cannot probe groups")
+	}
+	out, err := p.ProbeGroup(ctx, req.Group, net.JoinHostPort(host, port), req.DryRun)
+	if err != nil {
+		return api.GroupProbe{}, errorf(api.CodeUnavailable, "", "%v", err)
+	}
+	return out, nil
 }
 
 // AddRule inserts a rule.

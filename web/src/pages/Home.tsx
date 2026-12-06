@@ -26,6 +26,11 @@ export default function Home() {
   const [dialog, setDialog] = useState<"import" | "sub" | "migration">();
   const [subURL, setSubURL] = useState("");
   const [, setGuideTick] = useState(0);
+  // A server's service (`linker server install`) has no enhanced mode.
+  const [server, setServer] = useState(false);
+  useEffect(() => {
+    api.appInfo().then((v) => setServer(!!v?.server));
+  }, []);
   // The mode to return to after a pause (smart or everything).
   const [lastMode, setLastMode] = useState(() => {
     try {
@@ -269,7 +274,7 @@ export default function Home() {
                 {t("home.byNetwork", { name: status.network_policy })}
               </button>
             )}
-            {status.helper !== "" && status.helper !== undefined && (
+            {!server && status.helper !== "" && status.helper !== undefined && (
               <div className="mt-2.5 flex items-center justify-between gap-3 border-t border-line/70 pt-2.5" title={t(status.helper_setup ? "tun.hintManual" : "tun.hint")}>
                 <div className="min-w-0">
                   <div className="text-[12.5px] font-medium">{t("tun.title")}</div>
