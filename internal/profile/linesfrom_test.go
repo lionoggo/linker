@@ -2,6 +2,7 @@ package profile
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/chenhg5/linker/internal/node"
@@ -133,5 +134,58 @@ func TestImportLocalKeepsLinesFrom(t *testing.T) {
 	got, _ := ImportLocal(cur, imp, nil)
 	if got.LinesFrom != "subscription:tapnow" {
 		t.Fatalf("lines_from %q", got.LinesFrom)
+	}
+}
+
+// lines_off leaves sources out of the main group and its automatic group;
+// lines_from, when set, wins over it; unknown sources change nothing.
+func TestLinesOff(t *testing.T) {
+	resolve := func(from string, off ...string) *Resolved {
+		t.Helper()
+		p, err := Parse([]byte(linesFromYAML))
+		if err != nil {
+			t.Fatal(err)
+		}
+		p.LinesFrom, p.LinesOff = from, off
+		r, err := p.Resolve(linesFromSubs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	r := resolve("", "subscription:other")
+	if got := members(t, r, "Proxy"); !slices.Equal(got, []string{"Auto", "JP", "home", "DIRECT", "tap-1", "tap-2"}) {
+		t.Errorf("Proxy: %v", got)
+	}
+	if got := members(t, r, "Auto"); !slices.Equal(got, []string{"home", "tap-1", "tap-2"}) {
+		t.Errorf("Auto: %v", got)
+	}
+	if got := members(t, r, "JP"); !slices.Equal(got, []string{"other-1", "tap-1"}) {
+		t.Errorf("JP: %v", got)
+	}
+	if got := members(t, resolve("", LinesFromProfile, "subscription:tapnow"), "Auto"); !slices.Equal(got, []string{"other-1"}) {
+		t.Errorf("two off: %v", got)
+	}
+	if got := members(t, resolve("subscription:other", "subscription:other"), "Auto"); !slices.Equal(got, []string{"other-1"}) {
+		t.Errorf("lines_from wins: %v", got)
+	}
+	if got := members(t, resolve("", "subscription:gone"), "Proxy"); len(got) != 7 {
+		t.Errorf("unknown source: %v", got)
+	}
+}
+
+// A smart group in the main group (Linker's own Auto) is limited too.
+func TestLinesOffSmartAuto(t *testing.T) {
+	p, err := Parse([]byte(strings.Replace(linesFromYAML, "{name: Auto, type: url-test, include_all: true}", "{name: Auto, type: smart, include_all: true}", 1)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.LinesOff = []string{"subscription:tapnow"}
+	r, err := p.Resolve(linesFromSubs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := members(t, r, "Auto"); !slices.Equal(got, []string{"home", "other-1"}) {
+		t.Fatalf("smart Auto: %v", got)
 	}
 }

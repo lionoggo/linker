@@ -70,7 +70,7 @@ func (s *Service) Diagnostics() api.Diagnostics {
 		LogLevel: s.logLevel(),
 	}
 	prof := api.DiagProfile{
-		LinesFrom: p.LinesFrom, Nodes: []api.DiagNode{}, Groups: []api.DiagGroup{}, Subscriptions: []api.DiagSubscription{},
+		LinesFrom: p.LinesFrom, LinesOff: p.LinesOff, Nodes: []api.DiagNode{}, Groups: []api.DiagGroup{}, Subscriptions: []api.DiagSubscription{},
 		RuleSets: []string{}, Modules: []api.DiagModule{}, Rules: len(p.Rules),
 	}
 	for _, e := range p.Proxies {

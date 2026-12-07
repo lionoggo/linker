@@ -1618,7 +1618,15 @@ func (s *Service) RemoveNodes(req api.NamesRequest) (api.Change, error) {
 		rules = append(rules, line)
 	}
 	p.Rules = rules
-	return s.apply(p, req.DryRun, sum(api.SumNodesRemoved, "removed %d node(s)", "count", removed))
+	s.noSourceLeft(p)
+	ch, err := s.apply(p, req.DryRun, sum(api.SumNodesRemoved, "removed %d node(s)", "count", removed))
+	if err == nil && !req.DryRun {
+		if sel := s.keepMainLine(); sel != nil {
+			ch.Selected = sel
+			ch.Summary += fmt.Sprintf("; %s now uses %s", sel.Group, sel.Member)
+		}
+	}
+	return ch, err
 }
 
 func (s *Service) groupsLocked() ([]core.GroupState, error) {
@@ -1636,6 +1644,7 @@ func (s *Service) groupsLocked() ([]core.GroupState, error) {
 				}
 			}
 		}
+		s.describeGroups(live)
 		return live, nil
 	}
 	r, err := s.resolve(s.prof)
@@ -1657,7 +1666,28 @@ func (s *Service) groupsLocked() ([]core.GroupState, error) {
 		}
 		out = append(out, gs)
 	}
+	s.describeGroups(out)
 	return out, nil
+}
+
+// describeGroups adds what the profile says of each group: its country
+// and whether its members are listed by hand.
+func (s *Service) describeGroups(gs []core.GroupState) {
+	for i := range gs {
+		for _, g := range s.prof.Groups {
+			if g.Name == gs[i].Name {
+				gs[i].Country = g.Country
+				// Picked: members listed by hand and nothing else set, so a
+				// client can rewrite it as {name, type, proxies} losing nothing.
+				gs[i].Picked = g.Country == "" && !g.IncludeAll && len(g.Use) == 0 && g.Filter == "" &&
+					g.Pick == "" && g.Strategy == "" && g.URL == "" && g.Interval == "" && g.Tolerance == 0 && g.Timeout == 0
+				if gs[i].Picked {
+					gs[i].Proxies = slices.Clone(g.Proxies)
+				}
+				break
+			}
+		}
+	}
 }
 
 func contains(list []string, v string) bool {
@@ -2120,6 +2150,9 @@ func (s *Service) RemoveSubscription(req api.NamesRequest) (api.Change, error) {
 	if drop[strings.TrimPrefix(p.LinesFrom, profile.LinesFromSubscription)] && strings.HasPrefix(p.LinesFrom, profile.LinesFromSubscription) {
 		p.LinesFrom = "" // the current subscription is gone: every line again
 	}
+	p.LinesOff = slices.DeleteFunc(p.LinesOff, func(src string) bool {
+		return strings.HasPrefix(src, profile.LinesFromSubscription) && drop[strings.TrimPrefix(src, profile.LinesFromSubscription)]
+	})
 	for i := range p.Groups {
 		var use []string
 		for _, u := range p.Groups[i].Use {
@@ -2129,11 +2162,16 @@ func (s *Service) RemoveSubscription(req api.NamesRequest) (api.Change, error) {
 		}
 		p.Groups[i].Use = use
 	}
+	s.noSourceLeft(p) // after the groups stop using the subscriptions
 	ch, err := s.apply(p, req.DryRun, sum(api.SumSubsRemoved, "removed subscription(s) %s", "names", strings.Join(req.Names, ", ")))
 	if err == nil && !req.DryRun {
 		for n := range drop {
 			_ = os.Remove(s.subPath(n))
 			delete(s.subs, n)
+		}
+		if sel := s.keepMainLine(); sel != nil {
+			ch.Selected = sel
+			ch.Summary += fmt.Sprintf("; %s now uses %s", sel.Group, sel.Member)
 		}
 	}
 	return ch, err

@@ -18,8 +18,14 @@
 "chg.lines.all" = "已改回使用全部線路";
 "chg.lines.manual" = "只用手動新增的線路";
 "chg.lines.manual_moved" = "只用手動新增的線路，已切換到 {node}";
+"chg.lines.manual_off" = "手動新增的線路不再參與選線";
+"chg.lines.manual_off_moved" = "手動新增的線路不再參與選線，已切換到 {node}";
+"chg.lines.manual_on" = "手動新增的線路重新參與選線";
 "chg.lines.sub" = "只用 {name} 的線路";
 "chg.lines.sub_moved" = "只用 {name} 的線路，已切換到 {node}";
+"chg.lines.sub_off" = "{name} 的線路不再參與選線";
+"chg.lines.sub_off_moved" = "{name} 的線路不再參與選線，已切換到 {node}";
+"chg.lines.sub_on" = "{name} 的線路重新參與選線";
 "chg.mode.set" = "模式已改為 {mode}";
 "chg.module.added" = "已新增模組「{name}」（{rules} 條規則）";
 "chg.module.disabled" = "已停用模組「{name}」";

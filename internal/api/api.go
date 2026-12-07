@@ -65,8 +65,9 @@ type Status struct {
 	Nodes       int              `json:"nodes"`
 	// LinesFrom is the current subscription: the source the main group and
 	// its automatic group take lines from ("profile" for the lines added
-	// by hand, "subscription:<name>"), empty for every line. Sources lists
-	// the sources to choose from.
+	// by hand, "subscription:<name>"), empty otherwise. Sources lists the
+	// sources and whether each is in use (several can be: see
+	// LinesFromRequest.Enabled).
 	LinesFrom string            `json:"lines_from,omitempty"`
 	Sources   []LineSource      `json:"sources,omitempty"`
 	Groups    []core.GroupState `json:"groups,omitempty"`
@@ -1267,19 +1268,25 @@ type UpdateInfo struct {
 }
 
 // LineSource is a source of lines: the lines added by hand (id "profile")
-// or a subscription (id "subscription:<name>", Name its name).
+// or a subscription (id "subscription:<name>", Name its name). Enabled
+// says whether its lines are in the main group and its automatic group.
 type LineSource struct {
-	ID    string `json:"id"`
-	Name  string `json:"name,omitempty"`
-	Lines int    `json:"lines"`
+	ID      string `json:"id"`
+	Name    string `json:"name,omitempty"`
+	Lines   int    `json:"lines"`
+	Enabled bool   `json:"enabled"`
 }
 
-// LinesFromRequest is POST /v1/lines/from: use only the lines of Source
-// ("profile", "subscription:<name>") in the main group and its automatic
-// group; empty (or "all") for every line.
+// LinesFromRequest is POST /v1/lines/from. Without Enabled (the original
+// form): use only the lines of Source ("profile", "subscription:<name>")
+// in the main group and its automatic group; empty (or "all") for every
+// line. With Enabled: turn that one source's lines on or off and leave
+// the other sources as they are (Source must name a source; turning off
+// the last source in use is refused).
 type LinesFromRequest struct {
-	Source string `json:"source"`
-	DryRun bool   `json:"dry_run,omitempty"`
+	Source  string `json:"source"`
+	Enabled *bool  `json:"enabled,omitempty"`
+	DryRun  bool   `json:"dry_run,omitempty"`
 }
 
 // UpdateProgress is how much of an update is downloaded, in bytes; Total

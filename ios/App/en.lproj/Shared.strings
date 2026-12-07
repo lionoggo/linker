@@ -18,8 +18,14 @@
 "chg.lines.all" = "Using lines from every source again";
 "chg.lines.manual" = "Using only the lines added by hand";
 "chg.lines.manual_moved" = "Using only the lines added by hand; now on {node}";
+"chg.lines.manual_off" = "The lines added by hand are left out";
+"chg.lines.manual_off_moved" = "The lines added by hand are left out; now on {node}";
+"chg.lines.manual_on" = "The lines added by hand are in use again";
 "chg.lines.sub" = "Using only the lines of {name}";
 "chg.lines.sub_moved" = "Using only the lines of {name}; now on {node}";
+"chg.lines.sub_off" = "The lines of {name} are left out";
+"chg.lines.sub_off_moved" = "The lines of {name} are left out; now on {node}";
+"chg.lines.sub_on" = "The lines of {name} are in use again";
 "chg.mode.set" = "Mode changed to {mode}";
 "chg.module.added" = "Module {name} added ({rules, plural, one {# rule} other {# rules}})";
 "chg.module.disabled" = "Module {name} turned off";

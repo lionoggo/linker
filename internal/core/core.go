@@ -65,6 +65,16 @@ type GroupState struct {
 	// member in the last hour (each site keeps its own best member): a
 	// count, never which sites.
 	SiteMoves int `json:"site_moves,omitempty"`
+	// Country is the profile's country for a group of every line that
+	// exits there (an ISO code); Picked says its members are listed by
+	// hand (no subscriptions, filter, country or every line). Both come
+	// from the profile, not the core. Picked is false when the group
+	// sets anything besides its type and members.
+	Country string `json:"country,omitempty"`
+	Picked  bool   `json:"picked,omitempty"`
+	// Proxies are a picked group's members as the profile lists them
+	// (before overrides or lines_from/lines_off).
+	Proxies []string `json:"proxies,omitempty"`
 }
 
 // MemberScore is how a smart group rates a member, from recent real
