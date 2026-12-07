@@ -320,6 +320,7 @@ export function usePopover(align: "start" | "end" = "end") {
   const wrapRef = useRef<HTMLDivElement>(null);
   const buttonRef = useRef<HTMLButtonElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
+  const pressing = useRef(false);
   const close = useCallback((refocus: boolean) => {
     setOpen(false);
     if (refocus) buttonRef.current?.focus();
@@ -388,8 +389,20 @@ export function usePopover(align: "start" | "end" = "end") {
       }
     },
     // Focus leaving the button and its panel (Tab past the end) closes it.
+    // WebKit does not focus a button that is clicked: focus goes to the
+    // nearest focusable ancestor (a clickable card the menu sits in). A
+    // press inside is not leaving; Shift+Tab to that card is.
     onBlur: (e: React.FocusEvent) => {
+      if (pressing.current) return;
       if (e.relatedTarget && !wrapRef.current?.contains(e.relatedTarget as Node)) setOpen(false);
+    },
+    onPointerDown: () => {
+      pressing.current = true;
+      const up = () => {
+        pressing.current = false;
+        window.removeEventListener("pointerup", up, true);
+      };
+      window.addEventListener("pointerup", up, true);
     },
   };
 }

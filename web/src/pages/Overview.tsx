@@ -132,7 +132,7 @@ export default function Overview() {
                 return (
                   <button
                     key={g.name}
-                    onClick={() => goTo("policies")}
+                    onClick={() => goTo("locations:groups")}
                     className="card flex items-center gap-3 p-3.5 text-left transition-shadow hover:shadow-[0_0_0_1px_rgb(var(--accent)/0.5)]"
                   >
                     <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-accent/10 text-accent-ink">

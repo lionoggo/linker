@@ -32,6 +32,11 @@ export interface GroupState {
   // Smart groups: how many sites moved to a line faster for them in the
   // last hour (a count; never which sites).
   site_moves?: number;
+  // From the profile: the country of a group of every line exiting there,
+  // and whether its members are listed by hand. Absent from older Linkers.
+  country?: string;
+  picked?: boolean;
+  proxies?: string[]; // a picked group's members as the profile lists them
 }
 
 export interface MemberScore {
@@ -86,8 +91,9 @@ export interface Status {
   // Optional parts this platform offers: unlock (service checks) is false
   // in the phone apps and absent from Linkers that do not have it.
   features?: { network_audit: boolean; platform?: string; auto_backup?: boolean; unlock?: boolean };
-  // The current subscription: the source the main group takes lines from
-  // ("profile", "subscription:<name>"); absent for every line.
+  // The current subscription: the one source the main group takes lines
+  // from ("profile", "subscription:<name>"); absent otherwise. Several
+  // sources in use show as sources[].enabled.
   lines_from?: string;
   sources?: LineSource[];
   // The UI's accent colour, kept by Linker for the app and the LAN web UI
@@ -98,11 +104,13 @@ export interface Status {
 }
 
 // LineSource is the lines added by hand (id "profile") or a subscription
-// (id "subscription:<name>").
+// (id "subscription:<name>"); enabled says whether its lines are in use
+// (absent from older Linkers, where lines_from alone says).
 export interface LineSource {
   id: string;
   name?: string;
   lines: number;
+  enabled?: boolean;
 }
 
 // Notification is something Linker tells people about (GET /v1/notifications).
@@ -971,6 +979,10 @@ export const api = {
   groups: () => call<GroupState[]>("GET", "/v1/groups"),
   select: (group: string, member: string) => call<Change>("POST", "/v1/groups/select", { group, member }),
   linesFrom: (source: string) => call<Change>("POST", "/v1/lines/from", { source }),
+  // sourceOn turns one source's lines on or off, keeping the others.
+  sourceOn: (source: string, enabled: boolean) => call<Change>("POST", "/v1/lines/from", { source, enabled }),
+  setGroup: (group: GroupDef) => call<Change>("POST", "/v1/groups/set", { group }),
+  removeGroup: (name: string) => call<Change>("POST", "/v1/groups/remove", { name }),
   // The last latency per node or group from the daemon (ten minutes), so
   // tests made elsewhere (the menu bar, the CLI, an agent) show here too.
   // maxAge in seconds; 0 returns every result the daemon keeps (across restarts).

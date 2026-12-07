@@ -414,7 +414,7 @@ function Stats() {
   }
   const countries = [...counts.entries()].sort((a, b) => b[1] - a[1]);
   const tiles = [
-    { label: t("home.stat.subs", { n: subs?.length ?? "—" }), value: subs?.length ?? "—", page: "subscriptions" },
+    { label: t("home.stat.subs", { n: subs?.length ?? "—" }), value: subs?.length ?? "—", page: "locations:nodes" },
     { label: t("home.stat.nodes", { n: status?.nodes ?? nodes.length }), value: status?.nodes ?? nodes.length, page: "locations" },
     { label: t("home.stat.countries", { n: countries.length }), value: countries.length, page: "locations" },
     { label: t("home.stat.apps", { n: apps?.length ?? "—" }), value: apps?.length ?? "—", page: "apps" },
@@ -431,7 +431,7 @@ function Stats() {
         ))}
       </div>
       {plan?.usage && (
-        <button onClick={() => goTo("subscriptions")} className="mt-3 block w-full rounded-lg px-1 text-left transition-colors hover:bg-fg/[0.03]" title={plan.name}>
+        <button onClick={() => goTo("locations:nodes")} className="mt-3 block w-full rounded-lg px-1 text-left transition-colors hover:bg-fg/[0.03]" title={plan.name}>
           <div className="text-[12px] text-muted">{t("plan.of", { name: plan.name })}</div>
           <PlanBar usage={plan.usage} compact />
         </button>
