@@ -67,9 +67,13 @@ type Profile struct {
 	Global string `yaml:"global,omitempty" json:"global,omitempty"`
 	// LinesFrom limits the main group and its automatic group to the lines
 	// of one source: LinesFromProfile (the lines added by hand) or
-	// "subscription:<name>". Empty: every line. Other groups, rules and
-	// modules are not affected.
+	// "subscription:<name>". Empty: every source not in LinesOff. Other
+	// groups, rules and modules are not affected.
 	LinesFrom string `yaml:"lines_from,omitempty" json:"lines_from,omitempty"`
+	// LinesOff lists sources (same values as LinesFrom) whose lines are
+	// left out of the main group and its automatic group. It applies only
+	// when LinesFrom is empty; a source added later is in by default.
+	LinesOff []string `yaml:"lines_off,omitempty" json:"lines_off,omitempty"`
 	// Listen is the local HTTP+SOCKS5 (mixed) proxy address.
 	Listen string `yaml:"listen" json:"listen"`
 	// SOCKSListen and HTTPListen are extra local proxy ports that speak
@@ -424,14 +428,15 @@ func (r *Resolved) markAdded(name, override string) {
 	r.NodeMarks[name] = m
 }
 
-// limitLines keeps, in the main group and the automatic (url-test) groups
-// in it, only the lines of Profile.LinesFrom: nested groups, DIRECT and
-// REJECT stay. A source that does not exist (a subscription removed by
-// hand in the YAML) limits nothing. An automatic group left without lines
-// rejects rather than sends traffic out directly.
+// limitLines keeps, in the main group and the automatic (url-test and
+// smart) groups
+// in it, only the lines of the sources in use (Profile.LinesOn): nested
+// groups, DIRECT and REJECT stay. A source that does not exist (a
+// subscription removed by hand in the YAML) limits nothing. An automatic
+// group left without lines rejects rather than sends traffic out directly.
 func (r *Resolved) limitLines(subNames map[string]bool) {
-	from := r.LinesFrom
-	if from == "" || (from != LinesFromProfile && !subNames[strings.TrimPrefix(from, LinesFromSubscription)]) {
+	on, limited := r.LinesOn(subNames)
+	if !limited {
 		return
 	}
 	main := r.MainGroup()
@@ -443,7 +448,7 @@ func (r *Resolved) limitLines(subNames map[string]bool) {
 	for _, g := range r.Groups {
 		if g.Name == main {
 			for _, m := range g.Members {
-				if isGroup[m] == GroupURLTest {
+				if t := isGroup[m]; t == GroupURLTest || t == GroupSmart {
 					limit[m] = true
 				}
 			}
@@ -456,7 +461,7 @@ func (r *Resolved) limitLines(subNames map[string]bool) {
 		}
 		var kept []string
 		for _, m := range g.Members {
-			if src, node := r.Sources[m]; !node || src == from {
+			if src, node := r.Sources[m]; !node || on(src) {
 				kept = append(kept, m)
 			}
 		}
@@ -466,6 +471,27 @@ func (r *Resolved) limitLines(subNames map[string]bool) {
 		}
 		g.Members = kept
 	}
+}
+
+// LinesOn says which sources' lines the main group and its automatic group
+// use, given the names of the subscriptions there are. limited is false
+// when every source is in. LinesFrom, when it names a source that exists,
+// wins: only that one. Otherwise every source but those in LinesOff.
+func (p *Profile) LinesOn(subNames map[string]bool) (on func(source string) bool, limited bool) {
+	exists := func(src string) bool {
+		return src == LinesFromProfile || (strings.HasPrefix(src, LinesFromSubscription) && subNames[strings.TrimPrefix(src, LinesFromSubscription)])
+	}
+	if from := p.LinesFrom; from != "" && exists(from) {
+		return func(src string) bool { return src == from }, true
+	}
+	off := map[string]bool{}
+	for _, src := range p.LinesOff {
+		off[src] = true
+	}
+	if len(off) == 0 {
+		return func(string) bool { return true }, false
+	}
+	return func(src string) bool { return !off[src] }, true
 }
 
 // Values of Profile.LinesFrom (and of a line's source).

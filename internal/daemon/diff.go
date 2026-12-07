@@ -37,7 +37,7 @@ func profileChanges(a, b *profile.Profile) []api.ChangeItem {
 		key  string
 		a, b any
 	}{
-		{"mode", a.Mode, b.Mode}, {"global", a.Global, b.Global}, {"lines_from", a.LinesFrom, b.LinesFrom},
+		{"mode", a.Mode, b.Mode}, {"global", a.Global, b.Global}, {"lines_from", a.LinesFrom, b.LinesFrom}, {"lines_off", a.LinesOff, b.LinesOff},
 		{"listen", a.Listen, b.Listen}, {"allow_lan", a.AllowLAN, b.AllowLAN}, {"tun", a.TUN, b.TUN},
 		{"tun_preserve_tailscale", a.TUNPreserveTailscale, b.TUNPreserveTailscale}, {"fake_ip", a.FakeIP, b.FakeIP},
 		{"test_url", a.TestURL, b.TestURL}, {"browser_listen", a.BrowserListen, b.BrowserListen},

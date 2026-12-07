@@ -18,8 +18,14 @@
 "chg.lines.all" = "已改回使用全部线路";
 "chg.lines.manual" = "只用手动添加的线路";
 "chg.lines.manual_moved" = "只用手动添加的线路，已切到 {node}";
+"chg.lines.manual_off" = "手动添加的线路不再参与选线";
+"chg.lines.manual_off_moved" = "手动添加的线路不再参与选线，已切到 {node}";
+"chg.lines.manual_on" = "手动添加的线路重新参与选线";
 "chg.lines.sub" = "只用 {name} 的线路";
 "chg.lines.sub_moved" = "只用 {name} 的线路，已切到 {node}";
+"chg.lines.sub_off" = "{name} 的线路不再参与选线";
+"chg.lines.sub_off_moved" = "{name} 的线路不再参与选线，已切到 {node}";
+"chg.lines.sub_on" = "{name} 的线路重新参与选线";
 "chg.mode.set" = "模式已改为 {mode}";
 "chg.module.added" = "已添加模块「{name}」（{rules} 条规则）";
 "chg.module.disabled" = "已停用模块「{name}」";

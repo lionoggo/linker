@@ -64,7 +64,7 @@ func ImportLocal(current, imported *Profile, override []string) (*Profile, []Loc
 	p.FakeIPFilter = slices.Clone(current.FakeIPFilter)
 	p.TestURL = current.TestURL
 	p.Nicknames, p.NetworkPolicies = current.Nicknames, current.NetworkPolicies
-	p.LinesFrom = current.LinesFrom
+	p.LinesFrom, p.LinesOff = current.LinesFrom, slices.Clone(current.LinesOff)
 	cur := current.Clone()
 	p.DNS, p.Android = cur.DNS, cur.Android
 	// The person's overrides are applied to whatever routing comes in, and

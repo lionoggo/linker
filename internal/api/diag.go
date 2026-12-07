@@ -80,6 +80,7 @@ type DiagSettings struct {
 // DiagProfile is the profile's shape: names and counts only.
 type DiagProfile struct {
 	LinesFrom     string             `json:"lines_from,omitempty"`
+	LinesOff      []string           `json:"lines_off,omitempty"`
 	Nodes         []DiagNode         `json:"nodes"`
 	Groups        []DiagGroup        `json:"groups"`
 	Subscriptions []DiagSubscription `json:"subscriptions"`

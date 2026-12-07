@@ -32,6 +32,8 @@ func TestSetLinesFrom(t *testing.T) {
 			w.Write([]byte(ss("a-1", "a-2", "a-3")))
 		case "/b":
 			w.Write([]byte(ss("b-1")))
+		case "/c":
+			w.Write([]byte(ss("c-1")))
 		}
 	}))
 	defer srv.Close()
@@ -106,5 +108,133 @@ func TestSetLinesFrom(t *testing.T) {
 	p, err := profile.Load(s.profilePath())
 	if err != nil || p.LinesFrom != "subscription:a" {
 		t.Fatalf("saved profile: %q %v", p.LinesFrom, err)
+	}
+}
+
+// Turning single sources on and off: the others stay, the original form
+// still means "only this one" and clears the list, the last source in use
+// cannot be turned off, and removing a subscription drops it from the list.
+func TestSetLinesFromEnabled(t *testing.T) {
+	cred := base64.RawURLEncoding.EncodeToString([]byte("aes-128-gcm:fixture"))
+	ss := func(names ...string) string {
+		var out string
+		for _, n := range names {
+			out += "ss://" + cred + "@127.0.0.1:9#" + n + "\n"
+		}
+		return out
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/a":
+			w.Write([]byte(ss("a-1", "a-2", "a-3")))
+		case "/b":
+			w.Write([]byte(ss("b-1")))
+		case "/c":
+			w.Write([]byte(ss("c-1")))
+		}
+	}))
+	defer srv.Close()
+	s, _ := newHistService(t)
+	ctx := context.Background()
+	for _, n := range []string{"a", "b"} {
+		var req api.SubscriptionAdd
+		req.Name, req.URL, req.Group, req.Update = n, srv.URL+"/"+n, "Proxy", true
+		if _, err := s.AddSubscription(ctx, req); err != nil {
+			t.Fatal(err)
+		}
+	}
+	off, on := false, true
+	if _, err := s.Select(api.SelectRequest{Group: "Proxy", Member: "b-1"}); err != nil {
+		t.Fatal(err)
+	}
+	ch, err := s.SetLinesFrom(api.LinesFromRequest{Source: "subscription:b", Enabled: &off})
+	if err != nil || ch.SummaryCode != api.SumLinesSubOffMoved || ch.SummaryArgs["name"] != "b" || ch.SummaryArgs["node"] != "a-1" {
+		t.Fatalf("b off: %+v %v", ch, err)
+	}
+	if s.prof.LinesFrom != "" || !slices.Equal(s.prof.LinesOff, []string{"subscription:b"}) {
+		t.Fatalf("profile: %q %v", s.prof.LinesFrom, s.prof.LinesOff)
+	}
+	if st := s.Status(); !st.Sources[0].Enabled || st.Sources[1].Enabled {
+		t.Fatalf("sources: %+v", st.Sources)
+	}
+	r, _ := s.resolve(s.prof)
+	if g, _ := r.Group("Proxy"); slices.Contains(g.Members, "b-1") {
+		t.Fatalf("members: %v", g.Members)
+	}
+	// The last source in use stays on.
+	if _, err := s.SetLinesFrom(api.LinesFromRequest{Source: "subscription:a", Enabled: &off}); err == nil {
+		t.Fatal("last source turned off")
+	}
+	// "all" names no single source.
+	if _, err := s.SetLinesFrom(api.LinesFromRequest{Source: "all", Enabled: &off}); err == nil {
+		t.Fatal("all accepted with enabled")
+	}
+	if ch, err := s.SetLinesFrom(api.LinesFromRequest{Source: "subscription:b", Enabled: &on}); err != nil || ch.SummaryCode != api.SumLinesSubOn || len(s.prof.LinesOff) != 0 {
+		t.Fatalf("b on: %+v %v %v", ch, err, s.prof.LinesOff)
+	}
+	// The original form: only b; turning a on from there leaves nothing out.
+	if _, err := s.SetLinesFrom(api.LinesFromRequest{Source: "subscription:b"}); err != nil {
+		t.Fatal(err)
+	}
+	if st := s.Status(); st.LinesFrom != "subscription:b" || st.Sources[0].Enabled || !st.Sources[1].Enabled {
+		t.Fatalf("only b: %+v", st)
+	}
+	if _, err := s.SetLinesFrom(api.LinesFromRequest{Source: "subscription:a", Enabled: &on}); err != nil {
+		t.Fatal(err)
+	}
+	if s.prof.LinesFrom != "" || len(s.prof.LinesOff) != 0 {
+		t.Fatalf("a on: %q %v", s.prof.LinesFrom, s.prof.LinesOff)
+	}
+	// The original form clears the list.
+	must := func(req api.LinesFromRequest) {
+		t.Helper()
+		if _, err := s.SetLinesFrom(req); err != nil {
+			t.Fatalf("%+v: %v", req, err)
+		}
+	}
+	must(api.LinesFromRequest{Source: "subscription:a", Enabled: &off})
+	must(api.LinesFromRequest{Source: "all"})
+	if len(s.prof.LinesOff) != 0 {
+		t.Fatalf("all: %v", s.prof.LinesOff)
+	}
+	// A third subscription; removing the only source in use uses every
+	// line again rather than none.
+	var add api.SubscriptionAdd
+	add.Name, add.URL, add.Group, add.Update = "c", srv.URL+"/c", "Proxy", true
+	if _, err := s.AddSubscription(ctx, add); err != nil {
+		t.Fatal(err)
+	}
+	must(api.LinesFromRequest{Source: "subscription:a", Enabled: &off})
+	must(api.LinesFromRequest{Source: "subscription:b", Enabled: &off})
+	if _, err := s.RemoveSubscription(api.NamesRequest{Names: []string{"c"}}); err != nil {
+		t.Fatal(err)
+	}
+	if s.prof.LinesOff != nil {
+		t.Fatalf("after removing the source in use: %v", s.prof.LinesOff)
+	}
+	// Removing a subscription that is off forgets it; the one in use stays.
+	if _, err := s.AddSubscription(ctx, add); err != nil {
+		t.Fatal(err)
+	}
+	must(api.LinesFromRequest{Source: "subscription:c", Enabled: &off})
+	// Removing the subscription whose line is in use moves to a line left.
+	if _, err := s.Select(api.SelectRequest{Group: "Proxy", Member: "b-1"}); err != nil {
+		t.Fatal(err)
+	}
+	if ch, err := s.RemoveSubscription(api.NamesRequest{Names: []string{"b"}}); err != nil || ch.Selected == nil || ch.Selected.Member != "a-1" || s.st.Selected["Proxy"] != "a-1" {
+		t.Fatalf("remove b: %+v %v", ch, err)
+	}
+	if !slices.Equal(s.prof.LinesOff, []string{"subscription:c"}) {
+		t.Fatalf("lines_off after removing b: %v", s.prof.LinesOff)
+	}
+	if _, err := s.RemoveSubscription(api.NamesRequest{Names: []string{"c"}}); err != nil {
+		t.Fatal(err)
+	}
+	if s.prof.LinesOff != nil {
+		t.Fatalf("after removing c: %v", s.prof.LinesOff)
+	}
+	// No lines added by hand: "profile" is not a source to switch.
+	if _, err := s.SetLinesFrom(api.LinesFromRequest{Source: "profile", Enabled: &off}); err == nil {
+		t.Fatal("profile switched without lines added by hand")
 	}
 }

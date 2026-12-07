@@ -1901,9 +1901,13 @@ func init() {
 		},
 		{
 			Noun: "sub", Verb: "use", DryRun: true, Aliases: []string{"subscription use"},
-			Summary: "set the current subscription: the main group and its automatic group pick only from its lines (manual: the lines added by hand; all: every line)",
-			Flags:   []FlagSpec{{Name: "name", Kind: KindString, Required: true, Usage: "subscription name, manual or all"}},
-			Example: "linker sub use --name tapnow",
+			Summary: "choose which sources the main group and its automatic group pick lines from: alone, use only this source (manual: the lines added by hand; all: every source); with --on or --off, turn just this source on or off and keep the others",
+			Flags: []FlagSpec{
+				{Name: "name", Kind: KindString, Required: true, Usage: "subscription name, manual or all"},
+				{Name: "on", Kind: KindBool, Usage: "put this source's lines back in use; the other sources stay as they are"},
+				{Name: "off", Kind: KindBool, Usage: "leave this source's lines out; the other sources stay as they are (the last source in use cannot be turned off)"},
+			},
+			Example: "linker sub use --name tapnow --off",
 			Run: func(ctx context.Context, e *Env) (any, error) {
 				src := e.Str("name")
 				switch src {
@@ -1914,7 +1918,14 @@ func init() {
 				default:
 					src = "subscription:" + src
 				}
-				return do[api.Change](ctx, e, http.MethodPost, "/v1/lines/from", api.LinesFromRequest{Source: src, DryRun: dry(e)})
+				req := api.LinesFromRequest{Source: src, DryRun: dry(e)}
+				if on, off := e.Bool("on"), e.Bool("off"); on || off {
+					if (on && off) || src == "" {
+						return nil, &api.Error{Code: api.CodeBadRequest, Message: "--on and --off take one source and not both", Suggestion: "linker sub use --name <subscription> --off"}
+					}
+					req.Enabled = &on
+				}
+				return do[api.Change](ctx, e, http.MethodPost, "/v1/lines/from", req)
 			},
 			Human: humanChange,
 		},
