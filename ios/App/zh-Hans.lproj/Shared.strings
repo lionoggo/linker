@@ -134,7 +134,6 @@
 "imp.replace" = "已识别 {format} 配置。请先预览：导入会替换线路、策略组和规则，并保存恢复点。";
 "imp.skipped" = "跳过 {item}：{reason}";
 "imp.title" = "添加线路";
-"loc.add" = "添加";
 "loc.all" = "全部";
 "loc.autoBody" = "Linker 自动挑最快的地方，变慢了会自动换";
 "loc.autoUsing" = "自动正在用";
@@ -143,7 +142,6 @@
 "loc.clear" = "清除筛选";
 "loc.clearSearch" = "清除搜索";
 "loc.current" = "当前";
-"loc.currentVia" = "经由 {chain}";
 "loc.directNow" = "还没有使用任何线路：现在是直连";
 "loc.directNowHint" = "点下面任意一条线路（或「最快」）就会经过它上网。";
 "loc.exitNow" = "当前出口";
@@ -154,12 +152,6 @@
 "loc.groupChoice" = "策略组";
 "loc.groupUsing" = "正在用 {name}";
 "loc.guessed" = "按名称推断";
-"loc.linesAll" = "全部";
-"loc.linesBack" = "改回全部";
-"loc.linesFrom" = "订阅：{name}";
-"loc.linesNote" = "选线路和「自动（选最快的）」只在这些线路里选；规则和其他策略组不受影响。";
-"loc.linesOnly" = "只用 {name} 的线路";
-"loc.linesTitle" = "用哪些线路";
 "loc.locate" = "在列表中定位";
 "loc.locateCurrent" = "定位当前线路：{name}";
 "loc.manual" = "手动添加";
@@ -321,7 +313,6 @@
 "plan.left" = "剩余 {left} / 共 {total}";
 "plan.of" = "套餐 · {name}";
 "plan.used" = "已用流量";
-"pol.allNodes" = "全部节点";
 "pol.backupUnknown" = "不可用（正在重新检查）";
 "pol.backupUsing" = "正在用 {name}，排在前面的成员不可用：";
 "pol.backupWhy" = "{name}：{reason}";
@@ -342,7 +333,6 @@
 "pol.firstHealth" = "它最先通过健康检查";
 "pol.firstPick" = "{time}：选用 {to}";
 "pol.group" = "策略组";
-"pol.import" = "导入节点";
 "pol.lastSwitch" = "{time}：{from} → {to}";
 "pol.members" = "{n} 个成员";
 "pol.needStart" = "打开 Linker 后才能测速";
@@ -360,10 +350,6 @@
 "pol.shown" = "显示 {n} / {total} 个";
 "pol.siteMoves" = "最近一小时有 {n} 个网站换到了对它们更快的线路";
 "pol.sort" = "按延迟排序";
-"pol.src.profile" = "手动添加";
-"pol.src.sub" = "订阅 {name}";
-"pol.src.subAny" = "订阅";
-"pol.subtitle" = "为每个策略组挑节点，或让自动组挑最快的。";
 "pol.switchBetter" = "{to} 的分数明显高于 {from}";
 "pol.switchDown" = "{from} 不可用";
 "pol.switchDownCheck" = "{from} 不可用：测速失败";

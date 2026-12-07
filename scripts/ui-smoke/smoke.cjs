@@ -484,9 +484,11 @@ async function sweep(browser, base, theme, width, shots) {
     }
     current = "Surge import";
     await step(page, problems, shots, `Surge import preview (${theme}, ${width})`, async () => {
+      await page.evaluate(() => localStorage.setItem("linker.loc.tab", "nodes"));
       await page.goto(`${base}/#locations`);
       await page.reload(); // The app reads its initial page from the hash on load.
-      await page.getByRole("button", { name: "Add", exact: true }).click();
+      await page.locator("main [data-add-source]").click();
+      await page.getByRole("menuitem", { name: "Lines by hand" }).click();
       const dialog = page.getByRole("dialog");
       const conf = [
         "[Proxy] // synthetic example",
@@ -602,11 +604,29 @@ async function until(fn, what, ms = 8000) {
 async function interactions(browser, base, api, shots) {
   let current = "interactions";
   const { ctx, page, problems } = await newPage(browser, base, "light", 1100, () => current);
+  // Subscriptions and Policy groups are tabs of the Lines page: "locations"
+  // and "subscriptions" open its Nodes tab with every folded failing line
+  // shown, "policies" its Line groups tab with every group open.
   const go = async (id) => {
     current = id;
-    await page.evaluate((h) => (location.hash = h), id);
+    const tab = { locations: "nodes", subscriptions: "nodes", policies: "groups" }[id];
+    await page.evaluate(([h, t]) => {
+      if (t) localStorage.setItem("linker.loc.tab", t);
+      location.hash = h;
+    }, [tab ? "locations" : id, tab]);
     await page.reload();
     await page.waitForSelector("main h1");
+    if (tab === "nodes") await page.locator("main [data-sources]").waitFor().catch(() => {});
+    if (tab === "groups") {
+      await page.locator("main [data-group]").first().waitFor().catch(() => {});
+      const closed = page.locator('main [data-group] > button[aria-expanded="false"]');
+      for (let i = 0; i < 50 && (await closed.count()); i++) await closed.first().click();
+    }
+  };
+  // openImport opens the dialog for lines added by hand (Add source).
+  const openImport = async () => {
+    await page.locator("main [data-add-source]").click();
+    await page.getByRole("menuitem", { name: "Lines by hand" }).click();
   };
   try {
     await step(page, problems, shots, "Apps: a route without host names still renders", async () => {
@@ -636,8 +656,12 @@ async function interactions(browser, base, api, shots) {
 
     await step(page, problems, shots, "sidebar: Advanced opens into labelled groups", async () => {
       await go("home");
-      for (const label of ["Routing", "Monitoring", "Configuration"]) {
+      for (const label of ["Monitoring", "Configuration"]) {
         if (!(await page.locator(`aside nav[aria-label="${label}"]`).count())) throw new Error(`no ${label} group`);
+      }
+      // Subscriptions and Policy groups are tabs of the Lines page now.
+      for (const gone of ["Policy groups", "Subscriptions"]) {
+        if (await page.locator("aside nav button", { hasText: gone }).count()) throw new Error(`${gone} is still in the sidebar`);
       }
     });
 
@@ -1027,11 +1051,12 @@ async function interactions(browser, base, api, shots) {
         if (!(await card.locator("[data-search]").count())) throw new Error("a remembered search is folded");
         await card.locator("button", { hasText: "Clear filters" }).click();
         await until(async () => (await card.locator("[data-member]").count()) === all, "cleared");
-        // The page's own search opens with Cmd/Ctrl+F.
-        await page.locator("main h1").click();
-        await page.keyboard.press("Control+f");
-        await until(async () => page.evaluate(() => document.activeElement?.hasAttribute("data-search") && document.activeElement.getAttribute("aria-label") === "Search nodes"), "Ctrl+F opens the page search");
-        await page.keyboard.press("Escape");
+        // A group folds to its name and what it uses, and opens again.
+        const head = card.locator(":scope > button");
+        await head.click();
+        await until(async () => (await card.locator("[data-member]").count()) === 0 && (await head.getAttribute("aria-expanded")) === "false", "the group folds");
+        await head.click();
+        await until(async () => (await card.locator("[data-member]").count()) > 0, "the group opens");
       } finally {
         await api("POST", "/v1/nodes/remove", { names });
         await page.evaluate(() => Object.keys(localStorage).filter((k) => /^linker\.(pol|req)\./.test(k)).forEach((k) => localStorage.removeItem(k)));
@@ -1214,21 +1239,18 @@ async function interactions(browser, base, api, shots) {
           }),
           "the current line scrolled into view",
         );
-        // Cards: the choice is remembered; the current line is marked; a
-        // click switches lines; locate works there too.
-        const cards = page.locator('main [role=group][aria-label="View"] button[aria-label="Cards"]');
-        await cards.click();
+        // Lines are cards (no list view any more); the current one is
+        // marked; a click switches lines.
+        if (await page.locator('main [role=group][aria-label="View"]').count()) throw new Error("the list/cards switch is back");
         await page.locator("main [data-cards]").first().waitFor();
-        await go("locations");
-        await page.locator("main [data-cards]").first().waitFor();
-        if ((await cards.getAttribute("aria-pressed")) !== "true") throw new Error("card view not remembered");
         if ((await page.locator('main [data-cards] [data-line="Tokyo 01"]').getAttribute("aria-current")) !== "true") throw new Error("the current card is not marked");
         await page.locator('main [data-cards] [data-line="US West"]').click();
         await until(async () => (await api("GET", "/v1/status")).groups.find((g) => g.name === "Proxy")?.selected === "US West", "a card click switches lines");
         // Opening the page scrolls to the current line, even far down.
         const far = names[names.length - 1];
         await api("POST", "/v1/groups/select", { group: "Proxy", member: far });
-        await go("locations");
+        await page.reload();
+        await page.waitForSelector("main h1");
         await until(
           async () => page.locator(`main [data-line="${far}"]`).evaluate((el) => {
             const r = el.getBoundingClientRect();
@@ -1237,7 +1259,6 @@ async function interactions(browser, base, api, shots) {
           "the current line shown on opening the page",
         );
         await api("POST", "/v1/groups/select", { group: "Proxy", member: "Tokyo 01" });
-        // (The width checks below run in the card view.)
         for (const width of [860, 1100]) {
           await page.setViewportSize({ width, height: 800 });
           await sleep(150);
@@ -1314,46 +1335,59 @@ async function interactions(browser, base, api, shots) {
       }
     });
 
-    await step(page, problems, shots, "Lines: the current subscription limits the lines in use, by keyboard; the way back; removing it goes back to every line", async () => {
+    await step(page, problems, shots, "Lines: source cards filter what is shown (by keyboard too); a source's switch takes its lines out of use for real; removing the source in use moves to a line left", async () => {
       // A subscription served from here: two lines on a closed port.
       const body = lines(["🇯🇵 Sub JP 1", "🇯🇵 Sub JP 2"], 24000);
       const srv = http.createServer((_, res) => res.end(body));
       await new Promise((r) => srv.listen(0, "127.0.0.1", r));
       const subURL = `http://127.0.0.1:${srv.address().port}/sub`;
-      const proxySel = async () => (await api("GET", "/v1/status")).groups.find((g) => g.name === "Proxy")?.selected;
+      const proxy = async () => (await api("GET", "/v1/status")).groups.find((g) => g.name === "Proxy");
+      const src = (id) => page.locator(`main [data-sources] [data-source="${id}"]`);
       try {
         await api("POST", "/v1/subscriptions/add", { name: "Smoke Sub", url: subURL, group: "Proxy", update: true });
         await api("POST", "/v1/groups/select", { group: "Proxy", member: "Tokyo 01" });
         await go("locations");
-        const button = page.locator("main [data-lines-from-button]");
-        await until(async () => (await button.innerText()).trim() === "Subscription: All", "the switch says All");
-        // By keyboard: Enter opens it with focus inside.
-        await button.focus();
+        await src("subscription:Smoke Sub").waitFor();
+        const shownLines = async () => page.locator("main [data-line]").count();
+        const total = await shownLines();
+        // A source card shows only its lines; All sources comes back. By
+        // keyboard: Tab to a card, Enter.
+        await src("subscription:Smoke Sub").focus();
         await page.keyboard.press("Enter");
-        await until(async () => page.evaluate(() => !!document.activeElement?.closest("main [role=dialog]")), "focus in the switch");
-        const options = page.locator("main [role=dialog] [role=radio]");
-        if ((await options.count()) !== 3 || (await options.first().getAttribute("aria-checked")) !== "true") throw new Error(`options: ${await options.allInnerTexts()}`);
-        await page.locator('main [role=dialog] [data-source="subscription:Smoke Sub"]').click();
-        await until(async () => (await api("GET", "/v1/status")).lines_from === "subscription:Smoke Sub", "the source saved");
-        // Tokyo 01 is not one of its lines: the line moved to one of them.
-        if (!/^🇯🇵 Sub JP [12]$/.test(await proxySel())) throw new Error(`selected: ${await proxySel()}`);
-        await until(async () => (await page.locator("main [data-line]").count()) === 2, "only its lines listed");
-        const note = page.locator("main [data-lines-from]");
-        if (!(await note.innerText()).includes("Using only the lines of Smoke Sub")) throw new Error(`note: ${await note.innerText()}`);
-        if (!(await button.innerText()).includes("Smoke Sub")) throw new Error(`button: ${await button.innerText()}`);
-        // The source filter has nothing to choose now.
-        await page.locator("main [data-filters-button]").click();
-        if (await page.locator("main [role=dialog]", { hasText: "Source" }).count()) throw new Error("source filter still shown");
-        await page.keyboard.press("Escape");
-        // Kept across reloads; the note's button goes back to every line.
-        await go("locations");
+        await until(async () => (await shownLines()) === 2 && (await src("subscription:Smoke Sub").getAttribute("aria-pressed")) === "true", "only its lines shown");
+        await src("all").focus();
+        await page.keyboard.press("Enter");
+        await until(async () => (await shownLines()) === total && (await src("all").getAttribute("aria-pressed")) === "true", "every line again");
+        // Filtering changed nothing in Linker.
+        if ((await api("GET", "/v1/status")).sources.some((x) => !x.enabled)) throw new Error("browsing a source turned another off");
+        // The switch: lines added by hand off. Tokyo 01 was in use, so the
+        // main group moves to the subscription's line, and its lines leave
+        // the main group; they stay shown, dimmed, with a note.
+        await src("profile").getByRole("switch").click();
+        await until(async () => (await api("GET", "/v1/status")).sources.find((x) => x.id === "profile")?.enabled === false, "the source turned off");
+        const g = await proxy();
+        if (!/^🇯🇵 Sub JP [12]$/.test(g.selected)) throw new Error(`selected: ${g.selected}`);
+        if (g.members.includes("Tokyo 01")) throw new Error("a line of the source turned off is still in the main group");
+        const note = page.locator('main [data-source-off="profile"]');
         await note.waitFor();
-        await note.getByRole("button", { name: "Use every line" }).click();
-        await until(async () => !(await api("GET", "/v1/status")).lines_from && (await note.count()) === 0, "back to every line");
-        // Removing the current subscription goes back to every line too.
+        if ((await shownLines()) !== total) throw new Error("lines of the source turned off are hidden");
+        // The last source in use cannot be turned off.
+        await src("subscription:Smoke Sub").getByRole("switch").click();
+        await page.getByText("At least one source stays in use").first().waitFor();
+        if ((await api("GET", "/v1/status")).sources.find((x) => x.id === "subscription:Smoke Sub")?.enabled !== true) throw new Error("the last source in use was turned off");
+        // Back on from the note.
+        await note.getByRole("button", { name: "Turn on" }).click();
+        await until(async () => (await api("GET", "/v1/status")).sources.every((x) => x.enabled) && (await note.count()) === 0, "back on");
+        // The original API form still works: only this source.
         await api("POST", "/v1/lines/from", { source: "subscription:Smoke Sub" });
+        await go("locations");
+        if ((await src("profile").getByRole("switch").getAttribute("aria-checked")) !== "false") throw new Error("lines_from not shown as the other sources off");
+        await api("POST", "/v1/lines/from", { source: "all" });
+        // Removing the subscription whose line is in use moves to a line left.
+        await api("POST", "/v1/groups/select", { group: "Proxy", member: "🇯🇵 Sub JP 1" });
         await api("POST", "/v1/subscriptions/remove", { names: ["Smoke Sub"] });
-        if ((await api("GET", "/v1/status")).lines_from) throw new Error("lines_from kept after removal");
+        const after = await proxy();
+        if (!after.selected || after.selected.startsWith("🇯🇵 Sub JP") || after.selected === "Auto") throw new Error(`after removal: ${after.selected}`);
         for (const width of [860, 1100]) {
           await page.setViewportSize({ width, height: 800 });
           await sleep(150);
@@ -1361,6 +1395,7 @@ async function interactions(browser, base, api, shots) {
           if (found.length) throw new Error(`${width}px: ${found.join("; ")}`);
         }
       } finally {
+        await api("POST", "/v1/lines/from", { source: "all" }).catch(() => {});
         if ((await api("GET", "/v1/subscriptions")).some((x) => x.name === "Smoke Sub")) await api("POST", "/v1/subscriptions/remove", { names: ["Smoke Sub"] });
         await api("POST", "/v1/groups/select", { group: "Proxy", member: "Tokyo 01" });
         srv.close();
@@ -1377,15 +1412,17 @@ async function interactions(browser, base, api, shots) {
         await api("POST", "/v1/subscriptions/add", { name: "Smoke Ovr", url: `http://127.0.0.1:${srv.address().port}/sub`, group: "Proxy", update: true });
         if ((await names()).length) throw new Error(`overrides before the test: ${await names()}`);
         await go("subscriptions");
-        // No overrides: quiet links only, no card and no count.
-        const card = page.locator("main .card", { hasText: "Smoke Ovr" });
+        // No overrides: the source card has no count, its menu opens
+        // them; the all-subscriptions row is a quiet link.
+        const card = page.locator('main [data-source="subscription:Smoke Ovr"]');
         const link = card.locator("[data-overrides-link]");
-        await link.waitFor();
-        if ((await link.innerText()).trim() !== "Overrides") throw new Error(`card link: ${await link.innerText()}`);
+        await card.waitFor();
+        if (await link.count()) throw new Error("an overrides count without overrides");
         const all = page.locator(`main [data-overrides-scope="all"]`);
         if ((await all.innerText()).trim() !== "Overrides for all subscriptions" || (await all.evaluate((e) => e.classList.contains("card")))) throw new Error("the all-subscriptions row is not a quiet link");
         // Create one with a rule through the editor.
-        await link.click();
+        await card.getByRole("button", { name: "More for Smoke Ovr" }).click();
+        await page.getByRole("menuitem", { name: "Overrides…" }).click();
         const dialog = page.getByRole("dialog");
         await dialog.getByText("No overrides yet.").waitFor();
         await dialog.getByRole("button", { name: "New override" }).click();
@@ -1441,7 +1478,7 @@ async function interactions(browser, base, api, shots) {
       }
     });
 
-    await step(page, problems, shots, "Overrides elsewhere: Lines and Policy groups tag added and changed nodes; Rules lists override rules read only in place, struck-through deletions; Edit opens the override", async () => {
+    await step(page, problems, shots, "Overrides elsewhere: Lines tags added and changed nodes; Rules lists override rules read only in place, struck-through deletions; Edit opens the override", async () => {
       const body = lines(["Mark HK 1", "Mark JP 1"], 25100);
       const srv = http.createServer((_, res) => res.end(body));
       await new Promise((r) => srv.listen(0, "127.0.0.1", r));
@@ -1484,12 +1521,15 @@ async function interactions(browser, base, api, shots) {
         }
         await page.setViewportSize({ width: 1100, height: 800 });
 
-        // Policy groups: the same tags in All nodes; no Remove for a node
-        // an override added (it is not in the profile's proxies).
-        await go("policies");
-        const row = page.locator("main tr", { hasText: "Smoke added" });
-        await row.locator("[data-override-mark]", { hasText: "Added by override Smoke marks" }).waitFor();
-        if (await row.getByRole("button", { name: "Remove Smoke added" }).count()) throw new Error("Remove offered for a node an override added");
+        // No Delete in the line's menu for a node an override added (it is
+        // not in the profile's proxies).
+        await go("locations");
+        const addedCard = page.locator('main [data-line="Smoke added"]');
+        await addedCard.hover();
+        await addedCard.getByRole("button", { name: /^More for / }).click();
+        await page.getByRole("menuitem", { name: /^Share / }).waitFor();
+        if (await page.getByRole("menuitem", { name: "Delete" }).count()) throw new Error("Delete offered for a node an override added");
+        await page.keyboard.press("Escape");
 
         // Rules: the override's rule in its place (after the device rule,
         // before your own), read only; the rule it deletes struck through.
@@ -1812,11 +1852,12 @@ async function interactions(browser, base, api, shots) {
       await row.waitFor({ state: "detached" });
     });
 
-    await step(page, problems, shots, "share a node and export nodes on the Policies page", async () => {
-      await go("policies");
-      const row = page.locator("tbody tr").filter({ has: page.locator("td:first-child", { hasText: /^Tokyo 01$/ }) });
-      await row.hover();
-      await row.locator("button[aria-label='Share Tokyo 01']").click();
+    await step(page, problems, shots, "share a node from its card's menu and export nodes from the Lines page's More", async () => {
+      await go("locations");
+      const lineCard = page.locator('main [data-line="Tokyo 01"]');
+      await lineCard.hover();
+      await lineCard.getByRole("button", { name: "More for Tokyo 01" }).click();
+      await page.getByRole("menuitem", { name: "Share Tokyo 01" }).click();
       const dlg = page.locator("[role=dialog]");
       const link = dlg.locator("textarea");
       await until(async () => (await link.inputValue()).startsWith("ss://"), "placeholder share link");
@@ -1829,7 +1870,8 @@ async function interactions(browser, base, api, shots) {
       await until(async () => (await link.inputValue()) !== placeholder && (await qr.count()) === 1, "share link with secrets and QR code");
       await page.keyboard.press("Escape");
       await dlg.waitFor({ state: "detached" });
-      await page.click("main button:has-text('Export')");
+      await page.locator("main").getByRole("button", { name: "More", exact: true }).first().click();
+      await page.getByRole("menuitem", { name: "Export lines…" }).click();
       await until(async () => (await dlg.locator("textarea").inputValue()).startsWith("# Secrets are placeholders"), "Clash export");
       await dlg.locator("button", { hasText: "sing-box" }).click();
       await until(async () => (await dlg.locator("textarea").inputValue()).includes('"outbounds"'), "sing-box export");
@@ -1893,7 +1935,7 @@ async function interactions(browser, base, api, shots) {
 
     await step(page, problems, shots, "Clash config: the import dialog previews what comes in and what it replaces", async () => {
       await go("locations");
-      await page.click("main button:has-text('Add')");
+      await openImport();
       const dlg = page.locator("[role=dialog]");
       await dlg.locator("textarea").fill(`proxies:
   - {name: Smoke SS, type: ss, server: 127.0.0.1, port: 9, cipher: aes-128-gcm, password: ui-smoke}
@@ -1916,7 +1958,7 @@ rules:
       const status = await api("GET", "/v1/status");
       const settings = await api("GET", "/v1/settings");
       await go("locations");
-      await page.click("main button:has-text('Add')");
+      await openImport();
       const dlg = page.locator("[role=dialog]");
       const other = status.mode === "global" ? "direct" : "global";
       await dlg.locator("textarea").fill(`mode: ${other}
@@ -2341,9 +2383,10 @@ async function languageAndKeys(browser, base, api, shots) {
     });
 
     await step(page, problems, shots, "dialogs: focus moves in, Tab stays inside, Esc closes and gives focus back", async () => {
+      await page.evaluate(() => localStorage.setItem("linker.loc.tab", "groups"));
       await page.goto(`${base}/#locations`);
       await page.reload();
-      const add = page.locator("main button", { hasText: "Add" }).first();
+      const add = page.locator("main [data-new-group]");
       await add.focus();
       await page.keyboard.press("Enter");
       const dlg = page.getByRole("dialog");
@@ -2362,7 +2405,8 @@ async function languageAndKeys(browser, base, api, shots) {
     await step(page, problems, shots, "dialogs: Enter in a field presses the main button", async () => {
       await page.goto(`${base}/#subscriptions`);
       await page.reload();
-      await page.locator("main button", { hasText: "Add" }).first().click();
+      await page.locator("main [data-add-source]").click();
+      await page.getByRole("menuitem", { name: "Subscription link" }).click();
       const dlg = page.getByRole("dialog");
       await dlg.waitFor();
       await dlg.locator("input").first().fill("http://127.0.0.1:9/ui-smoke-enter");

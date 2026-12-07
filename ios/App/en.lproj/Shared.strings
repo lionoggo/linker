@@ -134,7 +134,6 @@
 "imp.replace" = "Detected {format} configuration. Preview first: importing replaces lines, groups and rules, and saves a recovery point.";
 "imp.skipped" = "skipped {item}: {reason}";
 "imp.title" = "Add lines";
-"loc.add" = "Add";
 "loc.all" = "All";
 "loc.autoBody" = "Linker picks the fastest place and switches if it slows down";
 "loc.autoUsing" = "Auto is using";
@@ -143,7 +142,6 @@
 "loc.clear" = "Clear filters";
 "loc.clearSearch" = "Clear search";
 "loc.current" = "Current";
-"loc.currentVia" = "Via {chain}";
 "loc.directNow" = "No line is in use yet: you are connecting directly";
 "loc.directNowHint" = "Click a line below (or Fastest) to go through it.";
 "loc.exitNow" = "Exit now";
@@ -154,12 +152,6 @@
 "loc.groupChoice" = "Policy group";
 "loc.groupUsing" = "using {name}";
 "loc.guessed" = "Guessed from the name";
-"loc.linesAll" = "All";
-"loc.linesBack" = "Use every line";
-"loc.linesFrom" = "Subscription: {name}";
-"loc.linesNote" = "Choosing a line and Automatic (fastest) use only these lines. Rules and other policy groups don't change.";
-"loc.linesOnly" = "Using only the lines of {name}";
-"loc.linesTitle" = "Which lines to use";
 "loc.locate" = "Show in list";
 "loc.locateCurrent" = "Show the current line: {name}";
 "loc.manual" = "Added by hand";
@@ -321,7 +313,6 @@
 "plan.left" = "{left} left of {total}";
 "plan.of" = "Plan · {name}";
 "plan.used" = "Data used";
-"pol.allNodes" = "All nodes";
 "pol.backupUnknown" = "down (checking again)";
 "pol.backupUsing" = "Using {name} because the members before it are unavailable:";
 "pol.backupWhy" = "{name}: {reason}";
@@ -342,7 +333,6 @@
 "pol.firstHealth" = "it answered the health check first";
 "pol.firstPick" = "{time}: chose {to}";
 "pol.group" = "group";
-"pol.import" = "Import nodes";
 "pol.lastSwitch" = "{time}: {from} → {to}";
 "pol.members" = "{n, plural, one {# member} other {# members}}";
 "pol.needStart" = "Turn Linker on to test latency";
@@ -360,10 +350,6 @@
 "pol.shown" = "{n} of {total, plural, one {# member} other {# members}}";
 "pol.siteMoves" = "{n, plural, one {# site} other {# sites}} moved to a line faster for them in the last hour";
 "pol.sort" = "Fastest first";
-"pol.src.profile" = "Added by you";
-"pol.src.sub" = "Subscription {name}";
-"pol.src.subAny" = "Subscription";
-"pol.subtitle" = "Pick a node per group, or let auto groups pick the fastest.";
 "pol.switchBetter" = "{to} scored clearly better than {from}";
 "pol.switchDown" = "{from} was down";
 "pol.switchDownCheck" = "{from} was down: its health check failed";
