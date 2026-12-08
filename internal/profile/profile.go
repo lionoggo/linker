@@ -161,6 +161,8 @@ type DNS struct {
 	// [Host] section. A key may be "*.example.com" (subdomains) or
 	// "+.example.com" (the domain and its subdomains).
 	Hosts map[string]HostValue `yaml:"hosts,omitempty" json:"hosts,omitempty"`
+	// Servers are named resolvers with their own outbound policy.
+	Servers []DNSServer `yaml:"servers,omitempty" json:"servers,omitempty"`
 	// Policy sends some names to their own DNS server, in order.
 	Policy []DNSPolicy `yaml:"policy,omitempty" json:"policy,omitempty"`
 }
@@ -711,6 +713,7 @@ func (p *Profile) ResolveWith(subs SubscriptionNodes, countryOf CountryOf) (*Res
 		}
 		claim(g.Name, "group")
 	}
+	implicitDirect := map[string]bool{}
 	for _, g := range p.Groups {
 		rg := ResolvedGroup{Group: g}
 		rg.Members = append(rg.Members, g.Proxies...)
@@ -761,8 +764,10 @@ func (p *Profile) ResolveWith(subs SubscriptionNodes, countryOf CountryOf) (*Res
 			}
 		}
 		if len(rg.Members) == 0 {
-			// An empty group still has to work; fall back to DIRECT.
+			// Legacy empty groups fall back to DIRECT. DNS detours
+			// replace this implicit member with REJECT below.
 			rg.Members = []string{PolicyDirect}
+			implicitDirect[g.Name] = true
 		}
 		r.Groups = append(r.Groups, rg)
 	}
@@ -802,6 +807,15 @@ func (p *Profile) ResolveWith(subs SubscriptionNodes, countryOf CountryOf) (*Res
 	if err := checkCycles(r.Groups, r.Chains); err != nil {
 		errs = append(errs, err)
 	}
+	if len(implicitDirect) > 0 && len(p.DNS.Servers) > 0 {
+		protected := r.DNSDetourPolicies()
+		for i := range r.Groups {
+			g := &r.Groups[i]
+			if protected[g.Name] && implicitDirect[g.Name] {
+				g.Type, g.Members = GroupSelect, []string{PolicyReject}
+			}
+		}
+	}
 	if p.Global != "" {
 		if _, ok := names[p.Global]; !ok {
 			errs = append(errs, fmt.Errorf("global policy %q is not a proxy or group", p.Global))
@@ -831,6 +845,7 @@ func (p *Profile) ResolveWith(subs SubscriptionNodes, countryOf CountryOf) (*Res
 	hosts, dnsErrs := p.checkDNS(ruleSets)
 	r.Hosts = hosts
 	errs = append(errs, dnsErrs...)
+	errs = append(errs, r.checkDNSDetours(names)...)
 	for i, line := range p.Rules {
 		rule, err := ParseRule(line)
 		if err != nil {

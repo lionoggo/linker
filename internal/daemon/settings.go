@@ -21,6 +21,7 @@ func (s *Service) Settings() api.Settings {
 	s.mu.Lock()
 	p := s.prof
 	out := api.Settings{
+		ProfileRevision:      s.rev,
 		TUNPreserveTailscale: &p.TUNPreserveTailscale,
 		Listen:               p.Listen, AllowLAN: p.AllowLAN, BrowserListen: p.BrowserListen, TestURL: p.TestURL,
 		SOCKSListen: ptrTo(p.SOCKSListen), HTTPListen: ptrTo(p.HTTPListen),
@@ -28,12 +29,14 @@ func (s *Service) Settings() api.Settings {
 		TUNStrictRoute: ptrTo(p.TUNStrictRoute == nil || *p.TUNStrictRoute), FakeIPFilter: ptrTo(append([]string{}, p.FakeIPFilter...)),
 		DNSRemote: append([]string{}, p.DNS.Remote...), DNSDirect: append([]string{}, p.DNS.Direct...),
 		DNSHosts: map[string]profile.HostValue{}, DNSPolicy: append([]profile.DNSPolicy{}, p.DNS.Policy...),
-		LogLevel: s.logLevel(),
+		DNSServers: slices.Clone(p.DNS.Servers),
+		LogLevel:   s.logLevel(),
 	}
 	out.Accent, out.AccentChosen = s.accentLocked()
 	for k, v := range p.DNS.Hosts {
 		out.DNSHosts[k] = append(profile.HostValue{}, v...)
 	}
+	maskDNSResolverURLs(out.DNSServers)
 	if p.Android != nil {
 		a := *p.Android
 		a.Apps = append([]string{}, a.Apps...)
@@ -178,8 +181,12 @@ func checkAccent(v string) error {
 func (s *Service) PatchSettings(p api.SettingsPatch) (api.Change, error) {
 	s.settingsMu.Lock()
 	defer s.settingsMu.Unlock()
+	if p.ProfileRevision != "" {
+		return s.patchDNSAtRevision(p)
+	}
 	req := s.Settings()
 	req.LaunchAtLogin, req.MenuBarSpeed, req.QuickLinksTrusted, req.DNSHosts, req.DNSPolicy = p.LaunchAtLogin, p.MenuBarSpeed, p.QuickLinksTrusted, nil, nil
+	req.DNSServers = nil
 	req.LaunchSilently, req.LightweightWindow = p.LaunchSilently, p.LightweightWindow
 	req.LogLevel = ""
 	if p.LogLevel != nil {
@@ -235,7 +242,48 @@ func (s *Service) PatchSettings(p api.SettingsPatch) (api.Change, error) {
 			req.DNSPolicy = []profile.DNSPolicy{}
 		}
 	}
+	if p.DNSServers != nil {
+		req.DNSServers = *p.DNSServers
+		if req.DNSServers == nil {
+			req.DNSServers = []profile.DNSServer{}
+		}
+	}
 	return s.setSettings(req)
+}
+
+// patchDNSAtRevision keeps both the revision check and the collection
+// replacement under the profile lock. Other settings have independent
+// state and side effects, so do not mix them into this operation.
+func (s *Service) patchDNSAtRevision(req api.SettingsPatch) (api.Change, error) {
+	other := req
+	other.ProfileRevision, other.DryRun = "", false
+	other.DNSHosts, other.DNSServers, other.DNSPolicy = nil, nil, nil
+	if other != (api.SettingsPatch{}) || req.DNSHosts == nil && req.DNSServers == nil && req.DNSPolicy == nil {
+		return api.Change{}, errorf(api.CodeBadRequest, "", "profile_revision applies only to dns_hosts, dns_servers and dns_policy edits")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.rev != req.ProfileRevision {
+		return api.Change{}, reason(errorf(api.CodeConflict, "read DNS settings again and reapply the edit", "profile changed since the DNS settings were read"), api.ReasonProfileConflict)
+	}
+	p := s.prof.Clone()
+	if req.DNSHosts != nil {
+		p.DNS.Hosts = *req.DNSHosts
+	}
+	if req.DNSServers != nil {
+		p.DNS.Servers = slices.Clone(*req.DNSServers)
+	}
+	if req.DNSPolicy != nil {
+		p.DNS.Policy = slices.Clone(*req.DNSPolicy)
+	}
+	p.DNS.Normalize()
+	if err := mergeDNSResolverURLs(p, s.prof); err != nil {
+		return api.Change{}, err
+	}
+	if sameYAML(p.DNS, s.prof.DNS) {
+		return unchanged(sum(api.SumSettingsUnchanged, "settings unchanged").change(api.Change{DryRun: req.DryRun, Revision: s.rev})), nil
+	}
+	return s.apply(p, req.DryRun, sum(api.SumSettingsSaved, "settings saved"))
 }
 
 func (s *Service) setSettings(req api.Settings) (api.Change, error) {
@@ -447,6 +495,12 @@ func (s *Service) setSettings(req api.Settings) (api.Change, error) {
 			p.DNS.Hosts = nil
 		}
 	}
+	if req.DNSServers != nil {
+		p.DNS.Servers = slices.Clone(req.DNSServers)
+		if len(p.DNS.Servers) == 0 {
+			p.DNS.Servers = nil
+		}
+	}
 	if req.DNSPolicy != nil {
 		p.DNS.Policy = req.DNSPolicy
 		if len(p.DNS.Policy) == 0 {
@@ -463,6 +517,10 @@ func (s *Service) setSettings(req api.Settings) (api.Change, error) {
 		}
 	}
 	p.DNS.Normalize()
+	if err := mergeDNSResolverURLs(p, s.prof); err != nil {
+		s.mu.Unlock()
+		return api.Change{}, err
+	}
 	var (
 		ch  api.Change
 		err error

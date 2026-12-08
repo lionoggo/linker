@@ -69,6 +69,9 @@ func (s *Service) Diagnostics() api.Diagnostics {
 		DNSRemote: dnsURL(p.DNS.Remote), DNSDirect: dnsURL(p.DNS.Direct), DNSHosts: len(p.DNS.Hosts), DNSPolicy: len(p.DNS.Policy),
 		LogLevel: s.logLevel(),
 	}
+	for _, resolver := range p.DNS.Servers {
+		d.Settings.DNSServers = append(d.Settings.DNSServers, api.DiagDNSServer{Name: clean(resolver.Name), Via: clean(resolver.Via)})
+	}
 	prof := api.DiagProfile{
 		LinesFrom: p.LinesFrom, LinesOff: p.LinesOff, Nodes: []api.DiagNode{}, Groups: []api.DiagGroup{}, Subscriptions: []api.DiagSubscription{},
 		RuleSets: []string{}, Modules: []api.DiagModule{}, Rules: len(p.Rules),

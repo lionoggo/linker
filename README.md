@@ -149,6 +149,7 @@ This is **best-effort session guarding, not a zero-leak firewall**. Manually ope
 | --- | --- |
 | [Agent setup](docs/agent-setup.md) | Connect a local agent to Linker. |
 | [Profile reference](docs/profile.md) | Nodes, groups, routing rules and imports. |
+| [Bind a DNS resolver to an outbound](docs/named-dns-resolver-guide.md) | Set up per-domain DNS with its own proxy group and verify it with local fixtures. |
 | [Service checks](docs/service-checks.md) | Which lines work with Netflix, ChatGPT and other services, and in which region. |
 | [Modules](docs/modules.md) | Rule sets you turn on and off as a whole, including Surge `.sgmodule` files. |
 | [HTTP API](docs/api.md) | Local automation contract. |

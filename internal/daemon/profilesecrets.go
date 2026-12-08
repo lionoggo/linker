@@ -29,12 +29,48 @@ func maskedProfile(p *profile.Profile) *profile.Profile {
 	for i := range m.Subscriptions {
 		m.Subscriptions[i].URL = MaskURL(m.Subscriptions[i].URL)
 	}
+	maskDNSResolverURLs(m.DNS.Servers)
 	// Nodes an override adds carry secrets like any other; header values
 	// in its patches may too.
 	for i := range m.Overrides {
 		maskOverride(&m.Overrides[i])
 	}
 	return m
+}
+
+func maskDNSResolverURLs(servers []profile.DNSServer) {
+	for i := range servers {
+		servers[i].URL = maskDNSResolverURL(servers[i].URL, servers[i].Via)
+	}
+}
+
+func maskDNSResolverURL(raw, via string) string {
+	u, err := profile.ParseDNSResolverURL(raw, via)
+	if err != nil {
+		return "…"
+	}
+	if u.Path != "" {
+		// DoH "/" is not the default "/dns-query".
+		return MaskURL(raw)
+	}
+	return raw
+}
+
+// A hidden DNS URL is reusable only for the same resolver and via.
+// Changing where the request goes requires re-entering the full URL.
+func mergeDNSResolverURLs(p, cur *profile.Profile) error {
+	for i, s := range p.DNS.Servers {
+		u, err := url.Parse(s.URL)
+		if err != nil || u.Path != "/…" {
+			continue
+		}
+		if old, ok := cur.DNS.Resolver(s.Name); ok && s.Via == old.Via && s.URL == maskDNSResolverURL(old.URL, old.Via) {
+			p.DNS.Servers[i].URL = old.URL
+		} else {
+			return placeholderErr(s.Name, "a new, renamed or retargeted DNS resolver needs its full URL")
+		}
+	}
+	return nil
 }
 
 // nodeSecrets lists n's non-empty secrets.
@@ -134,6 +170,9 @@ func wholeMasked(uri, name string) string {
 // what it kept, for keepSecrets.
 func mergeSecrets(p, cur *profile.Profile) (keptSecrets, error) {
 	var kept keptSecrets
+	if err := mergeDNSResolverURLs(p, cur); err != nil {
+		return kept, err
+	}
 	nodes, err := mergeEntrySecrets(p.Proxies, cur.Proxies)
 	if err != nil {
 		return kept, err

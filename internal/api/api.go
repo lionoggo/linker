@@ -47,6 +47,8 @@ type Error struct {
 	// StartIssue is set when a start failed on a busy listen address:
 	// which setting, and a free address next to it.
 	StartIssue *StartIssue `json:"start_issue,omitempty"`
+	// AppliedRevision names a profile saved before its core reload failed.
+	AppliedRevision string `json:"applied_revision,omitempty"`
 }
 
 func (e *Error) Error() string { return e.Message }
@@ -175,7 +177,7 @@ const MaxChangeItems = 100
 
 // ChangeItem is one item a profile change touches. Action is add, remove,
 // update or move (rule order); Kind is node, subscription, group,
-// rule_list, rule, network_policy, nickname, via, dns_host, dns_policy or
+// rule_list, rule, network_policy, nickname, via, dns_host, dns_server, dns_policy or
 // setting (Name is then its profile key, e.g. mode or dns.remote).
 type ChangeItem struct {
 	Action string `json:"action"`
@@ -824,6 +826,9 @@ type CloseRequest struct {
 // Settings is GET/PUT /v1/settings: the everyday options, so a person
 // never has to edit the profile YAML for them.
 type Settings struct {
+	// ProfileRevision is the revision from which the DNS lists were read.
+	// Its presence also distinguishes daemons with revision-checked DNS edits.
+	ProfileRevision      string `json:"profile_revision,omitempty"`
 	TUNPreserveTailscale *bool  `json:"tun_preserve_tailscale,omitempty"`
 	Listen               string `json:"listen"`
 	AllowLAN             bool   `json:"allow_lan"`
@@ -846,10 +851,10 @@ type Settings struct {
 	TestURL      string    `json:"test_url"`
 	DNSRemote    []string  `json:"dns_remote"`
 	DNSDirect    []string  `json:"dns_direct"`
-	// DNSHosts and DNSPolicy are dns.hosts and dns.policy. On PUT, leaving
-	// one out keeps it; an empty map or list clears it.
-	DNSHosts  map[string]profile.HostValue `json:"dns_hosts"`
-	DNSPolicy []profile.DNSPolicy          `json:"dns_policy"`
+	// On PUT, leaving a DNS collection out keeps it; an empty one clears it.
+	DNSHosts   map[string]profile.HostValue `json:"dns_hosts"`
+	DNSServers []profile.DNSServer          `json:"dns_servers,omitempty"`
+	DNSPolicy  []profile.DNSPolicy          `json:"dns_policy"`
 	// LaunchAtLogin is nil when unchanged (PUT) or unsupported (GET outside the app).
 	LaunchAtLogin          *bool `json:"launch_at_login,omitempty"`
 	LaunchAtLoginSupported bool  `json:"launch_at_login_supported"`
@@ -888,8 +893,10 @@ type Settings struct {
 // SettingsPatch is PATCH /v1/settings: only the fields given change, so
 // two clients changing different settings do not undo each other (PUT
 // /v1/settings replaces them all and stays for older clients). DNSHosts
-// and DNSPolicy replace those lists as a whole; an empty one clears it.
+// DNSServers and DNSPolicy replace those lists as a whole; an empty one clears it.
 type SettingsPatch struct {
+	// ProfileRevision protects read/modify/write DNS collection edits.
+	ProfileRevision      string                        `json:"profile_revision,omitempty"`
 	TUNPreserveTailscale *bool                         `json:"tun_preserve_tailscale,omitempty"`
 	Listen               *string                       `json:"listen,omitempty"`
 	AllowLAN             *bool                         `json:"allow_lan,omitempty"`
@@ -905,6 +912,7 @@ type SettingsPatch struct {
 	DNSRemote            *[]string                     `json:"dns_remote,omitempty"`
 	DNSDirect            *[]string                     `json:"dns_direct,omitempty"`
 	DNSHosts             *map[string]profile.HostValue `json:"dns_hosts,omitempty"`
+	DNSServers           *[]profile.DNSServer          `json:"dns_servers,omitempty"`
 	DNSPolicy            *[]profile.DNSPolicy          `json:"dns_policy,omitempty"`
 	LaunchAtLogin        *bool                         `json:"launch_at_login,omitempty"`
 	MenuBarSpeed         *bool                         `json:"menu_bar_speed,omitempty"`

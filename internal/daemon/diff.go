@@ -31,6 +31,7 @@ func profileChanges(a, b *profile.Profile) []api.ChangeItem {
 	out = append(out, diffMap("nickname", a.Nicknames, b.Nicknames)...)
 	out = append(out, diffMap("via", a.Via, b.Via)...)
 	out = append(out, diffMap("dns_host", a.DNS.Hosts, b.DNS.Hosts)...)
+	out = append(out, diffNamed("dns_server", a.DNS.Servers, b.DNS.Servers, func(s profile.DNSServer) string { return s.Name })...)
 	out = append(out, diffNamed("dns_policy", a.DNS.Policy, b.DNS.Policy, func(p profile.DNSPolicy) string { return p.Match })...)
 	// Everything else, by its key in profile.yaml.
 	for _, s := range []struct {
@@ -54,6 +55,7 @@ func profileChanges(a, b *profile.Profile) []api.ChangeItem {
 	// The DNS fields not listed above.
 	da, db := a.DNS, b.DNS
 	da.Hosts, db.Hosts, da.Policy, db.Policy, da.Remote, db.Remote, da.Direct, db.Direct = nil, nil, nil, nil, nil, nil, nil, nil
+	da.Servers, db.Servers = nil, nil
 	if !sameJSON(da, db) {
 		out = append(out, api.ChangeItem{Action: "update", Kind: "setting", Name: "dns"})
 	}

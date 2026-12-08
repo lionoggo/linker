@@ -220,6 +220,7 @@ type compiler struct {
 	// Empty means this configuration has no bound tailnet outbound.
 	tailnetDirectTag                     string
 	deferredDirectTag, deferredPolicyTag string
+	protectedDNSOutbounds                map[string]bool
 }
 
 func (c *compiler) addRemoteSet(tag, u, format string) {
@@ -327,6 +328,7 @@ func (c *compiler) warn(format string, a ...any) {
 
 func (c *compiler) run() (*Result, error) {
 	r := c.r
+	c.protectedDNSOutbounds = r.DNSDetourPolicies()
 	var outbounds, endpoints []any
 	for _, n := range r.Nodes {
 		nc, err := NodeConfig(n)
@@ -356,8 +358,14 @@ func (c *compiler) run() (*Result, error) {
 			endpoints = append(endpoints, nc.Endpoint)
 		}
 	}
-	usesReject := false
+	usesReject := c.protectedDNSOutbounds[profile.PolicyReject]
 	for _, g := range r.Groups {
+		if g.Type == profile.GroupSelect && c.protectedDNSOutbounds[g.Name] {
+			usesReject = true // a missing saved or cached selection must block
+		}
+		if c.opt.NoLinkerGroups && c.protectedDNSOutbounds[g.Name] && g.Type == profile.GroupFallback {
+			return nil, fmt.Errorf("DNS detour group %q needs an updated Linker Helper; its policy cannot be approximated", g.Name)
+		}
 		for _, m := range g.Members {
 			if m == profile.PolicyReject {
 				usesReject = true
@@ -387,7 +395,7 @@ func (c *compiler) run() (*Result, error) {
 			c.deferredDirectTag = allocate(TagTailscaleDirect + "-resolve")
 			outbounds = append(outbounds, obj{"type": TypeTailscaleDirect, "tag": c.deferredDirectTag, "resolve": TailscaleResolveDirect})
 			for _, policy := range r.DNS.Policy {
-				if policy.Server == profile.DNSServerDirect {
+				if policy.Server == profile.DNSServerDirect || policy.Resolver != "" {
 					continue
 				}
 				c.deferredPolicyTag = allocate(TagTailscaleDirect + "-policy")
@@ -606,7 +614,18 @@ func (c *compiler) group(g profile.ResolvedGroup) obj {
 	switch g.Type {
 	case profile.GroupSelect:
 		o := obj{"type": "selector", "tag": g.Name, "outbounds": g.Members, "interrupt_exist_connections": true}
-		if sel := c.opt.Selected[g.Name]; sel != "" && contains(g.Members, sel) {
+		sel := c.opt.Selected[g.Name]
+		protected := c.protectedDNSOutbounds[g.Name]
+		if protected && (sel == "" || !contains(g.Members, sel)) {
+			// A stale choice in the core cache is possible even when
+			// there is no authoritative selection from the daemon.
+			if !contains(g.Members, profile.PolicyReject) {
+				o["outbounds"] = append(append([]string(nil), g.Members...), profile.PolicyReject)
+			}
+		}
+		if protected && sel != "" && !contains(g.Members, sel) {
+			o["default"] = profile.PolicyReject
+		} else if sel != "" && contains(g.Members, sel) {
 			o["default"] = sel
 		}
 		return o
@@ -625,6 +644,9 @@ func (c *compiler) group(g profile.ResolvedGroup) obj {
 	case profile.GroupFallback:
 		if !c.opt.NoLinkerGroups {
 			o := obj{"type": TypeFallback, "tag": g.Name, "outbounds": g.Members, "url": firstNonEmpty(g.URL, c.r.TestURL)}
+			if c.protectedDNSOutbounds[g.Name] {
+				o["interrupt_dns_connections"] = true
+			}
 			if g.Interval != "" {
 				o["interval"] = g.Interval
 			}
@@ -732,10 +754,9 @@ func (c *compiler) mobileInbounds() []any {
 
 func (c *compiler) route() (obj, error) {
 	r := c.r
-	rules := []any{
-		obj{"action": "sniff"},
-		obj{"protocol": "dns", "action": "hijack-dns"},
-	}
+	named := c.namedPolicyResolves()
+	rules := append([]any(nil), named...)
+	rules = append(rules, obj{"action": "sniff"}, obj{"protocol": "dns", "action": "hijack-dns"})
 	if (r.TUN && c.opt.TUNDNS != "") || r.GatewayOn() {
 		rules = append(rules, obj{"inbound": TagDNSIn, "action": "hijack-dns"})
 	}
@@ -776,7 +797,8 @@ func (c *compiler) route() (obj, error) {
 	// dns.hosts names with addresses: look them up (the DNS rules answer
 	// from the hosts list) so the connection goes to those addresses. The
 	// name stays the destination, so the rules below still match it.
-	if hosts := ipHosts(r.Hosts); len(hosts) > 0 {
+	hosts := ipHosts(r.Hosts)
+	if len(hosts) > 0 {
 		m := hostMatcher(hosts...)
 		m["action"] = "resolve"
 		rules = append(rules, m)
@@ -823,7 +845,15 @@ func (c *compiler) route() (obj, error) {
 				addTerminal(bound)
 			}
 		} else {
-			add(policyResolve(names, cond))
+			lookup := cond
+			if len(named) > 0 {
+				unresolved := noDestinationIP()
+				lookup = unresolved
+				if cond != nil {
+					lookup = obj{"type": "logical", "mode": "and", "rules": []any{clone(cond), unresolved}}
+				}
+			}
+			add(policyResolve(names, lookup))
 			addAliases()
 		}
 		if cond == nil {
@@ -847,8 +877,13 @@ func (c *compiler) route() (obj, error) {
 		if c.tailnetDirectTag != "" {
 			rules = append(rules, withAliases(aliases, obj{"ip_is_private": true}, policyAction(profile.PolicyDirect))...)
 		}
-		add(c.tailnetDirectRule(obj{"ip_is_private": true}))
-		rules = append(rules, obj{"ip_is_private": true, "action": "route", "outbound": profile.PolicyDirect})
+		private := obj{"ip_is_private": true}
+		if len(named) > 0 {
+			private = obj{"type": "logical", "mode": "and", "rules": []any{private, routingIPVisible(hosts)}}
+		}
+		add(c.tailnetDirectRule(private))
+		private["action"], private["outbound"] = "route", profile.PolicyDirect
+		rules = append(rules, private)
 		if r.GlobalPolicy() == profile.PolicyDirect {
 			addDirect(nil, false, -1)
 		} else {
@@ -981,6 +1016,12 @@ func (c *compiler) route() (obj, error) {
 		default:
 			return nil, fmt.Errorf("rule %q: no sing-box mapping", rule.Line)
 		}
+		if len(named) > 0 && !resolved && !needsResolve(rule) && isIPRule(rule) {
+			// Before the first resolving IP rule, no-resolve must not
+			// turn into a lookup-driven route merely because a bound DNS
+			// answer was collected for the eventual outbound dial.
+			m = obj{"type": "logical", "mode": "and", "rules": []any{m, routingIPVisible(hosts)}}
+		}
 		return m, nil
 	}
 	c.ruleOrigin = map[int]int{}
@@ -998,7 +1039,14 @@ func (c *compiler) route() (obj, error) {
 		}
 		// Surge semantics: an IP rule resolves domains first unless no-resolve.
 		if needsResolve(rule) && !resolved && !r.UsesFakeIP() {
-			rules = append(rules, obj{"action": "resolve"})
+			lookup := obj{"action": "resolve"}
+			if len(named) > 0 {
+				// A named answer (or a hosts answer) may already be
+				// present. Do not ask twice on the way to an IP rule.
+				lookup["ip_cidr"] = []string{"0.0.0.0/0", "::/0"}
+				lookup["invert"] = true
+			}
+			rules = append(rules, lookup)
 			resolved = true
 		}
 		if rule.Policy == profile.PolicyDirect {
@@ -1112,12 +1160,16 @@ func (c *compiler) dnsServer(tag, addr string) (obj, error) {
 	if err != nil {
 		return nil, err
 	}
+	return c.bindQuad100(s), nil
+}
+
+func (c *compiler) bindQuad100(s obj) obj {
 	if c.bindExternalTailscale() && s["server"] == "100.100.100.100" &&
 		(s["type"] == "udp" || s["type"] == "tcp") {
 		s["network"] = s["type"]
 		s["type"] = TypeTailscaleDNS
 	}
-	return s, nil
+	return s
 }
 
 func (c *compiler) dns() (obj, error) {
@@ -1177,6 +1229,11 @@ func (c *compiler) dns() (obj, error) {
 		}
 		servers = append(servers, fs)
 	}
+	named, err := c.namedDNSServers()
+	if err != nil {
+		return nil, err
+	}
+	servers = append(servers, named...)
 	policy, err := c.policyDNSRules(&servers, final)
 	if err != nil {
 		return nil, err

@@ -331,10 +331,10 @@ func (s *Service) reloadLocked(summary string, capture bool) error {
 	}
 	_, _, cfg, err := s.build(s.prof)
 	if err != nil {
-		return err
+		return s.failDNSReload(err, len(s.prof.DNS.Servers) > 0)
 	}
 	if err := s.pickCore(s.prof); err != nil {
-		return err
+		return s.failDNSReload(err, len(s.prof.DNS.Servers) > 0)
 	}
 	if err := s.startCore(cfg); err != nil {
 		s.lastErr = err.Error()

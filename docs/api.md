@@ -24,6 +24,13 @@ revision conflict, or pick another name.
 
 Some errors add `details`, a list of specifics: for example what still uses a group that cannot be removed.
 
+For a named DNS configuration, a reload can fail **after** the profile
+has been written. An `unavailable` error with `applied_revision` identifies
+the saved revision; it is not a rejected edit. The daemon attempts to
+suspend the old listeners, reports a suspension failure if one occurs,
+and will not use the old core for a DNS diagnostic. Fix the reported issue
+and start the core again, or restore a known-good recovery point.
+
 A start that fails because another program holds a listen address lists
 the facts in `details` (`reason: port_in_use`, `busy: …`, `setting: …`,
 `free: …`) and adds them typed as `start_issue`: `{"reason": "port_in_use", "setting": "listen" | "browser_listen" | "socks_listen" | "http_listen", "listen": "127.0.0.1:7890", "free_listen": "127.0.0.1:7891"}`
@@ -69,7 +76,7 @@ and `POST /v1/profile/restore`.
 A change to the profile also lists what it touches, item by item (a dry run: what it would), as
 `changes`: `[{"action", "kind", "name"}]`. `action` is `add`, `remove`, `update` or `move` (the
 order of the rules); `kind` is `node`, `subscription`, `group`, `rule_list`, `rule`, `override`,
-`network_policy`, `nickname`, `via`, `dns_host`, `dns_policy` or `setting` (its `name` is then the
+`network_policy`, `nickname`, `via`, `dns_host`, `dns_server`, `dns_policy` or `setting` (its `name` is then the
 profile key: `mode`, `listen`, `dns.remote`, ...). Names only, never values, so nothing secret
 shows. At most the first 100 are listed; `changes_more` counts the rest. Changes outside the
 profile (choosing a line, temporary rules, modules, starting) carry none.
@@ -188,9 +195,9 @@ added, so treat an unknown one as absent.
 | `GET /v1/sites` | | routing in plain terms: `categories` (built-in kinds of sites: `ai`, `google`, `streaming`, `social`, `telegram`, `github`, `microsoft`, `apple`, `games`, `ads`, `cn`, each with the rule lines it writes), `sites` (your `DOMAIN-SUFFIX`/`DOMAIN` rules), `lists` (subscribed rule lists with `kind`, `rules`, `updated_at`, `error`) and `final` (the `MATCH` rule). `overridden_by` names the enabled module whose rules decide a site, category or list first. Each has `route`: `off` (no rule of its own), `proxy` (the main group), `auto`, a country code, `node:<name>`, `direct`, `reject` or `custom` (rules Linker did not write, or that disagree), and `policy` |
 | `POST /v1/sites/route` | `{"category"\|"domain"\|"list"\|"final": true, "exact"?, "via", "dry_run"?}` `via`: `off` (remove the rule; not for `final`), `proxy`, `auto`, a country code, `node:<name>`, `direct`, `reject` | Change. Rules keep this order: apps' `PROCESS-NAME` rules, your sites (subdomains included unless `exact`), rule lists, categories (ad blocking first, mainland sites last), then `MATCH`. A category or site already in the rules is rewritten in place. A domain may be a pasted URL |
 | `POST /v1/rulelists` | `{"url", "name"?, "via"? (default proxy), "interval"? (default 24h), "dry_run"?}` | Change. Linker downloads the list first (directly, else through its own proxy) and refuses what it cannot read. It reads Surge `RULE-SET` lists and `DOMAIN-SET` lists, Clash rule-providers (YAML `payload:` or text) and sing-box rule sets (`.json`, `.srs`); entries it cannot express (`USER-AGENT`, `URL-REGEX`, `AND`, ...) are counted as `skipped`. The converted copy lives under `rulesets/` in Linker's home, the core loads it from there and picks up updates without a reload |
-| `POST /v1/rulelists/update` | `{"names"?}` | per list: `kind`, `rules`, `skipped`, `changed`, `error`. With no names, includes implicit IP-ASN subscriptions (cached by the same daily updater); a failed refresh preserves the previous data |
+| `POST /v1/rulelists/update` | `{"names"?}` | per list: `kind`, `rules`, `skipped`, `changed`, `error`. With no names, includes implicit IP-ASN subscriptions (cached by the same daily updater). Failed downloads preserve the previous data. Changed lists frozen for named DNS revalidate and reload the core as with `/v1/rulesets/update` |
 | `GET /v1/rulesets` | | `{"rule_sets": [{"name", "kind", "source", "loaded", "format"?, "updated_at"?, "tried_at"?, "bytes"?, "rules"?, "error"?, "interval"}]}`: every rule set Linker downloads. `kind` is `list` (the profile's rule lists), `asn` (the IP-ASN data a rule uses; `name` is `AS<number>`) or `geoip` / `geosite` (the GeoIP and GeoSite data the rules use; `name` is `geoip-cn`, `geosite-apple`). `source` is only where the address points, `scheme://host/…`: a path, even a file name, may hold a token. `loaded` is what the core uses: `local` (Linker's copy, reloaded in place when it changes), `core` (the core downloads it itself: a geo set Linker has no copy of in use yet) or `waiting` (a list not downloaded yet; it matches nothing). `rules` is a converted list's count (a `.srs` fetched as it is has none); `error` is the last update's failure, with the copy from before still in use. Before the core first starts, a list with a copy reads `local` |
-| `POST /v1/rulesets/update` | `{"names"?, "dry_run"?}` | `{"results": [{"name", "changed"?, "bytes"?, "rules"?, "error"?}], "reload", "reload_reason"?, "reload_for"?, "dry_run"?}`. Downloads now (all when no names), direct first, then through Linker's proxy. A download replaces the copy only if it checks out: at most 32 MB, a list Linker reads, and for geo data a whole sing-box binary rule set (read through as the core would). Otherwise the copy and its update time stay and `error` says why. `reload` is `none` when copies changed in place (the core reloads the files itself; no connection is cut) or the core is not running (it loads them when it starts), `reloaded` when a first copy of a set in use made the core start over (open connections end; `reload_reason` says which, and `reload_for` lists their names), and on a dry run `would_reload`. Linker's own background updates (geo data every 72 h, lists every 24 h or their `interval`) never restart the core for a geo set's first copy: it is used from the next reload. Once used, a copy is kept whatever its later updates do. A download that is redirected from https to plain http is refused. One update runs at a time (this, the background updates and `POST /v1/rulelists/update`); each copy is written to a temporary file, synced and renamed into place, so the core never loads a partial one. `404` for an unknown name |
+| `POST /v1/rulesets/update` | `{"names"?, "dry_run"?}` | `{"results": [{"name", "changed"?, "bytes"?, "rules"?, "error"?}], "reload", "reload_reason"?, "reload_for"?, "dry_run"?}`. Downloads now (all when no names), direct first, then through Linker's proxy. An explicit `geosite-<category>` can be prefetched before it is in use. A download replaces the copy only if it checks out: at most 32 MB, a list Linker reads, and for geo data a whole sing-box binary rule set (read through as the core would). Otherwise the previous copy stays and `error` says why. `reload` is `none` when the core reads changes in place or is stopped; `reloaded` means the core had to restart (open connections end; `reload_for` lists the sets), and on a dry run `would_reload`. Background updates do not reload for an ordinary geo set's first copy. Sets used before or in a named DNS policy are checked and held fixed for each core start; changed contents require revalidation and reload, including during background updates. If the new data cannot be activated, Linker reports the error and attempts to suspend the stale listeners. Redirects from HTTPS to plain HTTP are refused. One update runs at a time (including `POST /v1/rulelists/update`); copies are synced and renamed into place. `404` for an unknown name |
 | `POST /v1/rulelists/remove` | `{"names", "dry_run"?}` | Change; drops the lists, their `RULE-SET` rules and files |
 | `GET /v1/apps/icon?path=<exe>` | | PNG icon of a recently seen app (from its .app bundle or .exe); `not_found` for programs without one |
 | `GET /v1/regions` | | measured exit regions by node name (see below) |
@@ -207,7 +214,7 @@ added, so treat an unknown one as absent.
 | `POST /v1/rules/move` | `{"from", "to", "dry_run"?}` | Change; the final `MATCH` rule stays last |
 | `POST /v1/rules/remove` | `{"rule"? or "index"?, "dry_run"?}` | Change |
 | `POST /v1/route/explain` | `{"host", "port"?, "src_port"?, "protocol"?, "network"?, "process"?, "user"?, "ips"?, "resolve"?, "verbose"?}` | matching rule and its `rule_index`, policy chain, final node, `via` (proxies the connection to that node goes through, first hop first), rules that could not be evaluated offline. `layer` replaces `rule_index` when a temporary rule (its id), a module (`module:<name>`) or an override (`override:<name>`) matched; `rule_index` is always an index into the profile's own `rules`. `src_port` is the client source port; `protocol` is the sniffed HTTP/HTTPS (TLS)/QUIC protocol. The daemon supplies its current network snapshot and local ASN rule-list data; missing data is reported as uncertain |
-| `POST /v1/dns/query` | `{"name", "type"?}` type `A` (default), `AAAA`, ... | how Linker's DNS answers the name: `step` (`hosts`, `alias`, `policy`, `local`, `direct`, `ip-check`, `fake-ip`, `final`), `server` (`hosts`, `direct`, `remote`, `fake-ip` or a `dns.policy` address), `address`, `via` (the policy a remote resolver's queries go through), `match` (the hosts key, `dns.policy` match or rule that decided), `reason` (English), `reason_code` (`hosts`, `hosts-empty`, `alias`, `policy`, `local`, `direct-rule`, `ip-check`, `fake-ip`, `final`) and `reason_args` (its values, e.g. `key`, `type`, `alias`, `match`, `suffix`, `rule`, `server`) for apps that translate, `hosts` (dns.hosts addresses), `alias`, `fake_ip`, `uncertain` (entries that need rule-set data to check offline). While the core runs it also asks the core, in process (so also with phone configs, which have no stats API): `live: true`, `rcode`, `answers` (`name`, `type`, `ttl`, `data`), and `fake_ip` then says whether the real answer is a fake IP; otherwise `live_error` says why not. Sends no traffic besides the DNS query |
+| `POST /v1/dns/query` | `{"name", "type"?}` type `A` (default), `AAAA`, ... | DNS explanation: `step` (`hosts`, `alias`, `policy`, `local`, `direct`, `ip-check`, `fake-ip`, `final`), `server` (`hosts`, `direct`, `remote`, `fake-ip`, a legacy `dns.policy` address or a named resolver), `resolver` (name, if known), `address` (a named resolver's URL path is masked), `via` (configured outbound policy, not a measurement), `match` (hosts key, DNS policy match or rule), `reason` (English), `reason_code` (`hosts`, `hosts-empty`, `alias`, `policy`, `local`, `direct-rule`, `ip-check`, `fake-ip`, `final`) and `reason_args` (e.g. `key`, `type`, `alias`, `match`, `suffix`, `rule`, `server`), `hosts`, `alias`, `fake_ip`, and `uncertain` (entries that need rule-set data to check offline). While a matching core is running: `live: true`, `rcode` (including `SERVFAIL` for named transport failures), `answers` (`name`, `type`, `ttl`, `data`), and `fake_ip` says whether the actual answer is fake. Otherwise `live_error` explains why no live answer is available. A saved named DNS revision that failed to reload is not queried through the previous configuration. Sends no traffic besides the DNS query |
 | `GET /v1/subscriptions[?secrets=true]` | | subscriptions with node counts, `updated_at` (last successful update), and for the last attempt `last_attempt`, `last_error` and `failures` (failed fetches in a row; the cached nodes stay in use, and automatic retries wait 5 minutes, doubling up to the interval). `usage` (the plan from the provider's `subscription-userinfo` header: `upload`, `download`, `used`, `total`, `remaining`, `expire`, `days_left`, `alert` expired/exhausted/expiring/low) and `suggested_interval` (`profile-update-interval`). `url` is masked to `scheme://host/…` (it carries the provider's token) unless `secrets=true`; errors never contain it |
 | `POST /v1/subscriptions/add` | `{"name", "url", "filter"?, "exclude"?, "rename"?, "flag"?, "interval"?, "group"?, "update"?, "dry_run"?}`; without `interval`, the provider's suggestion or 24h ("0": manual) | Change |
 | `POST /v1/subscriptions/set` | `{"name", "interval"?, "filter"?, "exclude"?, "rename"?: [{"pattern", "replace"}], "flag"?, "dry_run"?}`; omitted fields stay; `interval` "0" means manual | Change. References to renamed nodes (group members, rule policies, `via` chains on either side, nicknames, network policies, selections) follow the new names; an edit that drops a node the profile still needs is refused |
@@ -287,7 +294,37 @@ or precise process ownership. Redacted exports omit addresses, domain/service
 identifiers, listener details and raw finding evidence. CLI: `linker net audit`;
 MCP: `audit_network {targets?, redact?}`.
 
-GET/PUT `/v1/settings` also carries `dns_hosts` (name → list of IP addresses or one domain, the profile's `dns.hosts`) and `dns_policy` (`[{"match", "server"}]`, `dns.policy`). Leaving either out of a PUT keeps it; an empty map or list clears it. CLI: `linker dns show`, `dns host-set`, `dns host-remove`, `dns policy-add`, `dns policy-remove` (all with `--dry-run`) and `linker dns query --name <domain> [--type AAAA]`; MCP: `dns_query {name, type?}`.
+GET/PUT/PATCH `/v1/settings` carry `dns_hosts` (name → IP address list or
+one domain), `dns_servers` (`[{"name", "url", "via"}]`) and `dns_policy`
+(`[{"match", "server"}]` or `[{"match", "resolver"}]`, mixed in one ordered
+list). An omitted collection is kept; an empty map or list clears it.
+Set both collections in one PATCH to make an atomic resolver and policy
+change. An entry must set exactly one of `server` and `resolver`. A
+referenced resolver cannot be removed by itself. GET masks the path of a
+named DNS URL. Writing back that mask keeps the saved URL only when the
+name, outbound and displayed URL still match; retargeting a masked
+resolver requires its full URL again. The ordinary profile GET/PUT has
+the same treatment of named URLs. DNS edits that change the profile
+revision create a full local recovery point when named resolvers are in use.
+
+`GET /v1/settings` returns `profile_revision`. For a read/modify/write
+edit, pass that revision in a PATCH containing only `dns_hosts`,
+`dns_servers`, `dns_policy`, or any combination of those collections
+(and optional `dry_run`). A stale revision returns `409 conflict`;
+refresh the settings and reapply the edit rather than retrying the old
+list. Older clients can omit the revision. Older daemons that do not
+return it should be upgraded before writing a named resolver.
+
+CLI: `linker dns show`, `dns resolver-set --name <name> --url <url> --via
+<policy>`, `dns resolver-remove --name <name>`, `dns policy-add --match
+<match> --resolver <name>` (or `--server <address>`), `dns policy-remove`,
+`dns host-set`, `dns host-remove`, and `dns query --name <domain> [--type
+AAAA]`. Mutations support `--dry-run`. MCP: `get_settings`, `set_settings`
+(`dns_servers`, `dns_policy`), and `dns_query {name, type?}`.
+
+`GET /v1/diagnostics` includes `settings.dns_servers` as names and configured
+`via` values only. With named resolvers, `route explain --resolve` uses the
+running Linker DNS policy and does not fall back to the OS resolver.
 
 GET/PUT `/v1/settings` additionally supports optional `tun_preserve_tailscale`.
 
@@ -295,7 +332,7 @@ GET/PUT/PATCH `/v1/settings` also carry `android` (`{"per_app": "off" | "include
 
 `POST /v1/dns/hosts/set` (`{"name", "addresses", "dry_run"?}`: IP addresses or one domain) and `POST /v1/dns/hosts/remove` (`{"name", "dry_run"?}`; `not_found` if absent) change one `dns_hosts` entry and leave the others, under the same lock as the settings, so concurrent edits of different names all stick. CLI `dns host-set` / `host-remove`, MCP `set_dns_host` / `remove_dns_host`.
 
-`PATCH /v1/settings` takes the same fields, each optional, and changes only those given (`dns_hosts` and `dns_policy` replace those lists whole): two clients changing different settings at the same time both keep their change. The CLI and MCP use it; PUT replaces every setting and stays for older clients.
+`PATCH /v1/settings` takes the same fields, each optional, and changes only those given (DNS collections are replaced whole): two clients changing different settings at the same time both keep their change. The CLI and MCP use it; PUT replaces the settings except where omission explicitly means to keep a field, and stays for older clients.
 
 `log_level` (GET/PUT/PATCH `/v1/settings`) is the least important level the log keeps: `trace`,
 `debug`, `info` (default), `warn` or `error`. It is kept on this computer (`state.json`), not in the

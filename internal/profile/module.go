@@ -144,7 +144,7 @@ func parseLinkerModule(body []byte) (*Module, []ModuleSkip, error) {
 	policy := m.DNSPolicy
 	m.DNSPolicy = nil
 	for _, p := range policy {
-		if err := CheckDNSServer(p.Server); err != nil {
+		if p.Resolver != "" || !importableDNSAddress(p.Server) {
 			skips = append(skips, skip("dns_policy", 0, "dns_server", p.Match))
 			continue
 		}
@@ -189,7 +189,7 @@ func parseSurgeModule(text string) (*Module, []ModuleSkip, error) {
 			}
 			if len(f) == 1 && strings.HasPrefix(strings.ToLower(f[0]), "server:") {
 				server := strings.TrimSpace(f[0][len("server:"):])
-				if CheckDNSServer(server) != nil {
+				if !importableDNSAddress(server) {
 					skips = append(skips, skip("Host", e.Line, "dns_server", e.Key))
 					continue
 				}

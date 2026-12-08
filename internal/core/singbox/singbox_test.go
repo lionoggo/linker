@@ -87,7 +87,22 @@ dns:
     v6.test: "fd00::6"
     old.example.com: new.example.com
     chain.test: router.lan
+  servers:
+    - {name: test-doh, url: "https://192.0.2.25/dns-query", via: DNS Selector}
+    - {name: test-dot, url: "tls://192.0.2.25", via: DNS Selector}
+    - {name: test-doq, url: "quic://192.0.2.25", via: DNS Selector}
+    - {name: test-h3, url: "h3://192.0.2.25", via: DNS Selector}
+    - {name: test-udp, url: "udp://192.0.2.25", via: DNS Selector}
+    - {name: test-tcp, url: "tcp://192.0.2.25", via: DNS Selector}
+    - {name: test-direct, url: "https://192.0.2.25", via: DIRECT}
   policy:
+    - {match: doh.example, resolver: test-doh}
+    - {match: dot.example, resolver: test-dot}
+    - {match: doq.example, resolver: test-doq}
+    - {match: h3.example, resolver: test-h3}
+    - {match: udp.example, resolver: test-udp}
+    - {match: tcp.example, resolver: test-tcp}
+    - {match: direct.example, resolver: test-direct}
     - {match: corp.example.com, server: "10.0.0.53"}
     - {match: "RULE-SET:openai", server: "tls://1.0.0.1"}
     - {match: "RULE-SET:later", server: remote}
@@ -117,6 +132,8 @@ groups:
   - {name: Proxy, type: select, proxies: [Auto, SS, VLESS, DIRECT, REJECT]}
   - {name: Auto, type: url-test, proxies: [SS, VLESS, GRPC, TROJAN, HY2, TUIC, VMESS], interval: 10m, tolerance: 80}
   - {name: Backup, type: fallback, proxies: [SOCKS, HTTP], interval: 1h, timeout: 3000}
+  - {name: DNS Fallback, type: fallback, proxies: [SOCKS, SS]}
+  - {name: DNS Selector, type: select, proxies: [DNS Fallback, SS, REJECT]}
   - {name: Smart, type: smart, proxies: [SOCKS, HTTP], interval: 1h, timeout: 3000}
   - {name: Everything, type: url-test, include_all: true}
   - {name: Fastest, type: select, include_all: true, pick: speed}

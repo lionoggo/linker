@@ -13,10 +13,12 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/chenhg5/linker/internal/api"
+	"github.com/chenhg5/linker/internal/profile"
 	"github.com/chenhg5/linker/internal/ruleset"
 )
 
@@ -45,6 +47,90 @@ func (t toServer) RoundTrip(r *http.Request) (*http.Response, error) {
 	r2 := r.Clone(r.Context())
 	r2.URL.Scheme, r2.URL.Host, r2.Host = u.Scheme, u.Host, r.URL.Host
 	return http.DefaultTransport.RoundTrip(r2)
+}
+
+func TestNamedDNSGeoSitePrefetchAndRuleSetReload(t *testing.T) {
+	var geoVersion, listVersion atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/SagerNet/sing-geosite/rule-set/geosite-cn.srs":
+			domain := fmt.Sprintf("geo%d.test", geoVersion.Load())
+			if ruleset.CompileBinary == nil {
+				fmt.Fprintf(w, "SRS %s", domain)
+				return
+			}
+			b, err := ruleset.CompileBinary(ruleset.Set{Rules: []ruleset.SetRule{{DomainSuffix: []string{domain}}}})
+			if err != nil {
+				http.Error(w, "invalid fixture", http.StatusInternalServerError)
+				return
+			}
+			_, _ = w.Write(b)
+		case "/fixture.list":
+			fmt.Fprintf(w, "DOMAIN-SUFFIX,office%d.test\n", listVersion.Load())
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	c := &namedTestCore{}
+	s, err := New(Config{Home: t.TempDir(), Core: c, SystemProxy: nopProxy{}, HTTPClient: &http.Client{Transport: toServer{srv}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := s.prof.Clone()
+	p.Rules = []string{"MATCH,DIRECT"} // the default profile already uses geosite-cn
+	b, _ := p.Marshal()
+	if _, err := s.PutProfile(api.Profile{YAML: string(b)}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Start(api.StartRequest{}); err != nil {
+		t.Fatal(err)
+	}
+	geo := api.RuleSetUpdate{Names: []string{"geosite-cn"}}
+	preview, err := s.UpdateRuleSets(t.Context(), api.RuleSetUpdate{Names: geo.Names, DryRun: true})
+	if err != nil || len(preview.Results) != 1 || preview.Reload != "none" {
+		t.Fatalf("unused GeoSite prefetch preview: %+v %v", preview, err)
+	}
+	initial := c.starts
+	prefetch, err := s.UpdateRuleSets(t.Context(), geo)
+	if err != nil || len(prefetch.Results) != 1 || !prefetch.Results[0].Changed || prefetch.Reload != "none" || c.starts != initial {
+		t.Fatalf("unused GeoSite prefetch: %+v %v", prefetch, err)
+	}
+
+	p = s.prof.Clone()
+	p.RuleSets = []profile.RuleSet{{Name: "Office", URL: "https://fixture.test/fixture.list", Format: profile.RuleSetList}}
+	b, _ = p.Marshal()
+	if _, err := s.PutProfile(api.Profile{YAML: string(b)}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.UpdateRuleLists(t.Context(), []string{"Office"}); err != nil {
+		t.Fatal(err)
+	}
+	p = s.prof.Clone()
+	p.DNS.Servers = []profile.DNSServer{{Name: "work", URL: "https://192.0.2.1", Via: "REJECT"}}
+	p.DNS.Policy = []profile.DNSPolicy{{Match: "RULE-SET:Office", Server: "direct"}, {Match: "GEOSITE:cn", Resolver: "work"}}
+	b, _ = p.Marshal()
+	if ch, err := s.PutProfile(api.Profile{YAML: string(b)}); err != nil || !ch.Reloaded {
+		t.Fatalf("bind prefetched GeoSite and a preceding list: %v", err)
+	}
+
+	geoVersion.Add(1)
+	n := c.starts
+	updated, err := s.UpdateRuleSets(t.Context(), geo)
+	if err != nil || updated.Reload != "reloaded" || c.starts != n+1 || !strings.Contains(updated.ReloadReason, "resolver bindings") {
+		t.Fatalf("changed GeoSite snapshot not reloaded: %+v %v", updated, err)
+	}
+	listVersion.Add(1)
+	n = c.starts
+	if rows, err := s.UpdateRuleLists(t.Context(), []string{"Office"}); err != nil || len(rows) != 1 || !rows[0].Changed || c.starts != n+1 {
+		t.Fatalf("legacy list update did not reload the changed snapshot: %+v %v", rows, err)
+	}
+	c.startErr = errors.New("fixture cannot start new rules revision")
+	listVersion.Add(1)
+	if _, err := s.UpdateRuleLists(t.Context(), []string{"Office"}); err == nil || !s.dnsReloadSuspended || c.running {
+		t.Fatal("failed legacy list reload left stale DNS active")
+	}
 }
 
 func TestRuleSetsGeoAndLists(t *testing.T) {

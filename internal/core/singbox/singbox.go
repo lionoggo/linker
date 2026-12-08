@@ -38,6 +38,7 @@ type Core struct {
 	closed *closedLog // numbers totals' closed connections (ClosedConnections)
 	notes  *connNotes // failure reasons and direct destinations (noteTracker)
 	ctx    context.Context
+	dnsVia map[string]string // named DNS transports and their detours
 	// platform, when set, is the host's platform interface (the iOS
 	// Packet Tunnel): it opens the TUN interface and watches the default
 	// network for the core.
@@ -70,6 +71,9 @@ func parse(ctx context.Context, config []byte) (option.Options, error) {
 	opts, err := json.UnmarshalExtendedContext[option.Options](ctx, config)
 	if err != nil {
 		return option.Options{}, fmt.Errorf("sing-box config: %w", err)
+	}
+	if err := prepareNamedDNSRuleSets(ctx, &opts); err != nil {
+		return option.Options{}, err
 	}
 	return opts, nil
 }
@@ -146,6 +150,9 @@ func (c *Core) Start(config []byte) error {
 		cancel()
 		return fmt.Errorf("sing-box: %w", err)
 	}
+	dnsVia := dnsDetours(opts)
+	prepareDNSSelections(ctx, b.Outbound(), dnsVia, opts.Outbounds)
+	prepareNamedDNSRouting(b.Router(), opts)
 	// The log factory takes the writer after the box is made: passed as
 	// box.Options.PlatformLogWriter, it would also turn on the cache file
 	// (cache.db in the working directory) and the traffic API.
@@ -163,6 +170,7 @@ func (c *Core) Start(config []byte) error {
 		return fmt.Errorf("sing-box start: %w", err)
 	}
 	c.box, c.cancel, c.ctrl, c.totals, c.closed, c.ctx, c.notes = b, cancel, controllerFrom(opts), totals, newClosedLog(), ctx, notes
+	c.dnsVia = dnsVia
 	return nil
 }
 
@@ -177,9 +185,9 @@ func (c *Core) stopLocked() error {
 	if c.box == nil {
 		return nil
 	}
-	err := c.box.Close()
 	c.cancel()
-	c.box, c.cancel, c.ctrl = nil, nil, nil
+	err := c.box.Close()
+	c.box, c.cancel, c.ctrl, c.dnsVia = nil, nil, nil, nil
 	return err
 }
 
@@ -314,11 +322,12 @@ func nowOf(b *box.Box, ob adapter.Outbound) string {
 
 // Select implements core.Core.
 func (c *Core) Select(groupName, member string) error {
-	b, err := c.running()
-	if err != nil {
-		return err
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.box == nil {
+		return core.ErrNotRunning
 	}
-	ob, ok := b.Outbound().Outbound(groupName)
+	ob, ok := c.box.Outbound().Outbound(groupName)
 	if !ok {
 		return fmt.Errorf("group %q not found", groupName)
 	}
@@ -326,8 +335,14 @@ func (c *Core) Select(groupName, member string) error {
 	if !ok {
 		return fmt.Errorf("group %q is %s, only select groups can be switched", groupName, ob.Type())
 	}
+	old := sel.Selected("")
 	if !sel.SelectOutbound(member) {
 		return fmt.Errorf("group %q has no member %q", groupName, member)
+	}
+	if old != sel.Selected("") {
+		// Besides the selector's own interrupt, close pooled connections
+		// (including a dial that was still in flight) to the old member.
+		c.resetDetouredDNS(groupName)
 	}
 	return nil
 }

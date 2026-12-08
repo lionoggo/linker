@@ -237,6 +237,32 @@ func TestReloadKeepsLiveRecoveryState(t *testing.T) {
 	}
 }
 
+type losingReloadCore struct{ reloadFailCore }
+
+func (*losingReloadCore) Running() bool { return false }
+
+func TestNamedDNSFailedReplacementKeepsTakeover(t *testing.T) {
+	dir := t.TempDir()
+	const marker = "DNS takeover retained, with no host network calls"
+	if err := os.WriteFile(dnsBackupPath(dir), []byte(marker), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	flushed := false
+	f := &filtered{
+		Core: &losingReloadCore{}, home: dir, dir: dir, namedTUNDNSHeld: true,
+		flush: func() { flushed = true },
+		prepare: func(context.Context, []byte) (preparedConfig, error) {
+			return preparedConfig{data: []byte(`{}`)}, nil
+		},
+	}
+	err := f.Start([]byte(`{}`))
+	got, readErr := os.ReadFile(dnsBackupPath(dir))
+	if err == nil || !strings.Contains(err.Error(), "DNS takeover is kept") || !flushed ||
+		readErr != nil || string(got) != marker || !f.namedTUNDNSHeld {
+		t.Fatal("replacement failure restored an already protected DNS takeover")
+	}
+}
+
 func TestSanitizeGivesTUNTheHelpersRouteRange(t *testing.T) {
 	cfg := `{"inbounds":[{"type":"tun","tag":"tun-in"},{"type":"mixed","tag":"m"}]}`
 	dir := t.TempDir()

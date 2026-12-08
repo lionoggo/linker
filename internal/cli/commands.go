@@ -2220,7 +2220,7 @@ func init() {
 				{Name: "process", Kind: KindString, Usage: "process name or path"},
 				{Name: "user", Kind: KindString, Usage: "browser-profile proxy username"},
 				{Name: "ip", Kind: KindStrings, Usage: "resolved IP of host (instead of --resolve)"},
-				{Name: "resolve", Kind: KindBool, Usage: "resolve host with the system resolver for IP rules"},
+				{Name: "resolve", Kind: KindBool, Usage: "resolve host for IP rules (use the running DNS policy when named resolvers are configured)"},
 				{Name: "verbose", Kind: KindBool, Usage: "show every rule checked"},
 			},
 			Example: "linker route explain --host api.openai.com --process Cursor",
@@ -2235,13 +2235,13 @@ func init() {
 			Human: humanExplain,
 		},
 		{
-			Noun: "dns", Verb: "show", Summary: "DNS settings: direct and remote resolvers, hosts, per-domain servers",
+			Noun: "dns", Verb: "show", Summary: "DNS settings: direct, remote and named resolvers, hosts, domain policies",
 			Run: func(ctx context.Context, e *Env) (any, error) {
 				var cur api.Settings
 				if err := call(ctx, e, http.MethodGet, "/v1/settings", nil, &cur); err != nil {
 					return nil, err
 				}
-				return dnsView{Direct: cur.DNSDirect, Remote: cur.DNSRemote, Hosts: cur.DNSHosts, Policy: cur.DNSPolicy}, nil
+				return dnsView{Direct: cur.DNSDirect, Remote: cur.DNSRemote, Hosts: cur.DNSHosts, Servers: cur.DNSServers, Policy: cur.DNSPolicy}, nil
 			},
 			Human: humanDNS,
 		},
@@ -2269,15 +2269,57 @@ func init() {
 			Human: humanChange,
 		},
 		{
+			Noun: "dns", Verb: "resolver-set", Summary: "add or update a named DNS resolver with its own outbound", DryRun: true,
+			Flags: []FlagSpec{
+				{Name: "name", Kind: KindString, Required: true, Usage: "unique resolver name"},
+				{Name: "url", Kind: KindString, Required: true, Usage: "DNS URL with an IP literal, e.g. https://1.1.1.1/dns-query"},
+				{Name: "via", Kind: KindString, Required: true, Usage: "node, group, DIRECT or REJECT"},
+			},
+			Example: "linker dns resolver-set --name claude-doh --url https://1.1.1.1/dns-query --via Claude",
+			Run: func(ctx context.Context, e *Env) (any, error) {
+				return editDNSResolvers(ctx, e, func(servers []profile.DNSServer) ([]profile.DNSServer, error) {
+					s := profile.DNSServer{Name: strings.TrimSpace(e.Str("name")), URL: e.Str("url"), Via: e.Str("via")}
+					for i, old := range servers {
+						if old.Name == s.Name {
+							servers[i] = s
+							return servers, nil
+						}
+					}
+					return append(servers, s), nil
+				})
+			},
+			Human: humanChange,
+		},
+		{
+			Noun: "dns", Verb: "resolver-remove", Summary: "remove a named DNS resolver that no policy uses", DryRun: true,
+			Flags:   []FlagSpec{{Name: "name", Kind: KindString, Required: true, Usage: "the resolver name from `dns show`"}},
+			Example: "linker dns resolver-remove --name claude-doh",
+			Run: func(ctx context.Context, e *Env) (any, error) {
+				return editDNSResolvers(ctx, e, func(servers []profile.DNSServer) ([]profile.DNSServer, error) {
+					for i, s := range servers {
+						if s.Name == e.Str("name") {
+							return slices.Delete(servers, i, i+1), nil
+						}
+					}
+					return nil, &api.Error{Code: api.CodeNotFound, Message: fmt.Sprintf("no DNS resolver %q", e.Str("name")), Suggestion: "run `linker dns show`"}
+				})
+			},
+			Human: humanChange,
+		},
+		{
 			Noun: "dns", Verb: "policy-add", Summary: "send queries for a domain suffix, RULE-SET:<name> or GEOSITE:<category> to a DNS server", DryRun: true,
 			Flags: []FlagSpec{
 				{Name: "match", Kind: KindString, Required: true, Usage: "corp.example.com, RULE-SET:<name> or GEOSITE:<category>"},
-				{Name: "server", Kind: KindString, Required: true, Usage: "10.0.0.53, tls://1.1.1.1, https://.../dns-query, system, direct or remote"},
+				{Name: "server", Kind: KindString, Usage: "address, system, direct or remote (instead of --resolver)"},
+				{Name: "resolver", Kind: KindString, Usage: "named DNS resolver (instead of --server)"},
 			},
 			Example: "linker dns policy-add --match corp.example.com --server 10.0.0.53",
 			Run: func(ctx context.Context, e *Env) (any, error) {
-				return editDNS(ctx, e, func(s *api.Settings) error {
-					pol := profile.DNSPolicy{Match: profile.NormalizeDNSMatch(e.Str("match")), Server: e.Str("server")}
+				if (e.Str("server") == "") == (e.Str("resolver") == "") {
+					return nil, &api.Error{Code: api.CodeBadRequest, Message: "use exactly one of --server or --resolver"}
+				}
+				return editDNSPolicies(ctx, e, e.Str("resolver") != "", func(s *api.Settings) error {
+					pol := profile.DNSPolicy{Match: profile.NormalizeDNSMatch(e.Str("match")), Server: e.Str("server"), Resolver: e.Str("resolver")}
 					for i, p := range s.DNSPolicy {
 						if p.Match == pol.Match {
 							s.DNSPolicy[i] = pol // replace in place, keeping the order
@@ -2295,7 +2337,7 @@ func init() {
 			Flags:   []FlagSpec{{Name: "match", Kind: KindString, Required: true, Usage: "the match as listed by `dns show`"}},
 			Example: "linker dns policy-remove --match corp.example.com",
 			Run: func(ctx context.Context, e *Env) (any, error) {
-				return editDNS(ctx, e, func(s *api.Settings) error {
+				return editDNSPolicies(ctx, e, false, func(s *api.Settings) error {
 					m := profile.NormalizeDNSMatch(e.Str("match"))
 					for i, p := range s.DNSPolicy {
 						if p.Match == m {
@@ -2785,10 +2827,11 @@ func writeFileMode(path string, data []byte, mode os.FileMode) error {
 
 // dnsView is `dns show`.
 type dnsView struct {
-	Direct []string                     `json:"direct"`
-	Remote []string                     `json:"remote"`
-	Hosts  map[string]profile.HostValue `json:"hosts"`
-	Policy []profile.DNSPolicy          `json:"policy"`
+	Direct  []string                     `json:"direct"`
+	Remote  []string                     `json:"remote"`
+	Hosts   map[string]profile.HostValue `json:"hosts"`
+	Servers []profile.DNSServer          `json:"servers,omitempty"`
+	Policy  []profile.DNSPolicy          `json:"policy"`
 }
 
 func humanDNS(w io.Writer, v any) {
@@ -2803,19 +2846,44 @@ func humanDNS(w io.Writer, v any) {
 	for _, n := range names {
 		fmt.Fprintf(w, "host    %s → %s\n", n, strings.Join(d.Hosts[n], " "))
 	}
+	for _, s := range d.Servers {
+		fmt.Fprintf(w, "resolver %s → %s via %s\n", s.Name, s.URL, s.Via)
+	}
 	for _, p := range d.Policy {
-		fmt.Fprintf(w, "policy  %s → %s\n", p.Match, p.Server)
+		if p.Resolver != "" {
+			fmt.Fprintf(w, "policy  %s → resolver %s\n", p.Match, p.Resolver)
+		} else {
+			fmt.Fprintf(w, "policy  %s → %s\n", p.Match, p.Server)
+		}
 	}
 }
 
-// editDNS changes hosts or DNS policies through the settings API.
-func editDNS(ctx context.Context, e *Env, edit func(*api.Settings) error) (any, error) {
+func editDNSResolvers(ctx context.Context, e *Env, edit func([]profile.DNSServer) ([]profile.DNSServer, error)) (any, error) {
 	var cur api.Settings
 	if err := call(ctx, e, http.MethodGet, "/v1/settings", nil, &cur); err != nil {
 		return nil, err
 	}
-	if cur.DNSHosts == nil {
-		cur.DNSHosts = map[string]profile.HostValue{}
+	if cur.ProfileRevision == "" {
+		return nil, namedDNSUnsupported()
+	}
+	next, err := edit(cur.DNSServers)
+	if err != nil {
+		return nil, err
+	}
+	return do[api.Change](ctx, e, http.MethodPatch, "/v1/settings", api.SettingsPatch{ProfileRevision: cur.ProfileRevision, DNSServers: &next, DryRun: dry(e)})
+}
+
+func namedDNSUnsupported() *api.Error {
+	return &api.Error{Code: api.CodeUnsupported, Message: "this daemon does not support named DNS resolver edits", Suggestion: "update the Linker daemon before editing named DNS"}
+}
+
+func editDNSPolicies(ctx context.Context, e *Env, named bool, edit func(*api.Settings) error) (any, error) {
+	var cur api.Settings
+	if err := call(ctx, e, http.MethodGet, "/v1/settings", nil, &cur); err != nil {
+		return nil, err
+	}
+	if named && cur.ProfileRevision == "" {
+		return nil, namedDNSUnsupported()
 	}
 	if cur.DNSPolicy == nil {
 		cur.DNSPolicy = []profile.DNSPolicy{}
@@ -2823,7 +2891,7 @@ func editDNS(ctx context.Context, e *Env, edit func(*api.Settings) error) (any, 
 	if err := edit(&cur); err != nil {
 		return nil, err
 	}
-	return do[api.Change](ctx, e, http.MethodPatch, "/v1/settings", api.SettingsPatch{DNSHosts: &cur.DNSHosts, DNSPolicy: &cur.DNSPolicy, DryRun: dry(e)})
+	return do[api.Change](ctx, e, http.MethodPatch, "/v1/settings", api.SettingsPatch{ProfileRevision: cur.ProfileRevision, DNSPolicy: &cur.DNSPolicy, DryRun: dry(e)})
 }
 
 func humanDNSQuery(w io.Writer, v any) {

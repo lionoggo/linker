@@ -93,8 +93,11 @@ func ImportLocal(current, imported *Profile, override []string) (*Profile, []Loc
 	if h := norm.Hosts; len(imported.DNS.Hosts) > 0 && !reflect.DeepEqual(h, current.DNS.Hosts) {
 		add(LocalDNSHosts, strconv.Itoa(len(current.DNS.Hosts)), strconv.Itoa(len(h)), func() { p.DNS.Hosts = h })
 	}
-	if pol := norm.Policy; len(imported.DNS.Policy) > 0 && !reflect.DeepEqual(pol, current.DNS.Policy) {
-		add(LocalDNSPolicy, strconv.Itoa(len(current.DNS.Policy)), strconv.Itoa(len(pol)), func() { p.DNS.Policy = pol })
+	if pol := norm.Policy; len(imported.DNS.Policy) > 0 &&
+		(!reflect.DeepEqual(pol, current.DNS.Policy) || !reflect.DeepEqual(norm.Servers, current.DNS.Servers)) {
+		add(LocalDNSPolicy, strconv.Itoa(len(current.DNS.Policy)), strconv.Itoa(len(pol)), func() {
+			p.DNS.Policy, p.DNS.Servers = pol, norm.Servers
+		})
 	}
 	if f := imported.FakeIPFilter; len(f) > 0 && !slices.Equal(f, current.FakeIPFilter) {
 		add(LocalFakeIPFilter, strconv.Itoa(len(current.FakeIPFilter)), strconv.Itoa(len(f)), func() { p.FakeIPFilter = slices.Clone(f) })

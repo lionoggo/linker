@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -21,10 +22,10 @@ import (
 // IP-ASN data its rules use, and the GeoIP / GeoSite data (geoip-cn,
 // geosite-apple) the compiler adds. Linker downloads all of them to
 // <home>/rulesets and the core loads its copies from there, reloading a
-// file in place when it changes: an update cuts no connection. A geo set
-// Linker has no copy of yet is downloaded by the core itself; once Linker
-// has one it is used from the next reload on, and for as long as it exists
-// (a failed update keeps it).
+// file in place when it changes, except that a set shared by named DNS
+// and connection resolution is validated and frozen at core startup.
+// A geo set Linker has no copy of yet is normally downloaded by the core
+// itself; once Linker has one it is used from the next reload on.
 
 // GeoRuleSetEvery is how often the geo data updates.
 var GeoRuleSetEvery = 72 * time.Hour
@@ -40,6 +41,7 @@ type ruleSetTarget struct {
 	url      string
 	format   string // the profile's format, for lists
 	interval string
+	prefetch bool // explicitly requested for future use, not in this build
 }
 
 func (t ruleSetTarget) every() time.Duration {
@@ -122,7 +124,27 @@ func (s *Service) ruleSetTargets(p *profile.Profile) []ruleSetTarget {
 		}
 		out = append(out, t)
 	}
-	return append(out, s.geoTargets()...)
+	out = append(out, s.geoTargets()...)
+	for _, key := range slices.Sorted(maps.Keys(dnsPolicyRuleSets(p))) {
+		if tag := strings.TrimPrefix(key, profile.GeoRuleSetName("")); strings.HasPrefix(tag, "geosite-") &&
+			!slices.ContainsFunc(out, func(t ruleSetTarget) bool { return t.key == key }) {
+			if target, ok := namedDNSGeoSiteTarget(tag); ok {
+				out = append(out, target)
+			}
+		}
+	}
+	return out
+}
+
+func namedDNSGeoSiteTarget(tag string) (ruleSetTarget, bool) {
+	category, ok := strings.CutPrefix(strings.ToLower(tag), "geosite-")
+	if !ok || category == "" || strings.ContainsFunc(category, func(r rune) bool {
+		return !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '-' || r == '_' || r == '@')
+	}) {
+		return ruleSetTarget{}, false
+	}
+	tag = "geosite-" + category
+	return ruleSetTarget{key: profile.GeoRuleSetName(tag), name: tag, kind: "geosite", url: compile.GeoSiteDataURL(category), format: ruleset.FormatBinary}, true
 }
 
 // loaded is what the core uses for t now (api.RuleSetInfo.Loaded).
@@ -171,8 +193,8 @@ func (s *Service) RuleSets() api.RuleSetList {
 // UpdateRuleSets downloads the named rule sets now (all when none), POST
 // /v1/rulesets/update. A copy is replaced only by a download that checks
 // out; a failure keeps the copy and records the error. The core is
-// reloaded only for a first copy (or a changed format) of a set the
-// config uses: changed contents reload in place.
+// reloaded for a first copy or changed format of a set the config uses,
+// or for changed contents of a set frozen for DNS policy.
 func (s *Service) UpdateRuleSets(ctx context.Context, req api.RuleSetUpdate) (api.RuleSetUpdateResult, error) {
 	return s.updateRuleSets(ctx, req.Names, req.DryRun, true)
 }
@@ -191,7 +213,13 @@ func (s *Service) updateRuleSets(ctx context.Context, names []string, dry, expli
 		for _, n := range names {
 			i := slices.IndexFunc(all, func(t ruleSetTarget) bool { return strings.EqualFold(t.name, n) || t.key == n })
 			if i < 0 {
-				return api.RuleSetUpdateResult{}, errorf(api.CodeNotFound, "`linker ruleset list` shows the rule sets", "no rule set %q", n)
+				target, geo := namedDNSGeoSiteTarget(n)
+				if !explicit || !geo {
+					return api.RuleSetUpdateResult{}, errorf(api.CodeNotFound, "`linker ruleset list` shows the rule sets", "no rule set %q", n)
+				}
+				target.prefetch = true
+				all = append(all, target) // prefetch a GeoSite before binding a resolver
+				i = len(all) - 1
 			}
 			if !slices.ContainsFunc(todo, func(t ruleSetTarget) bool { return t.key == all[i].key }) {
 				todo = append(todo, all[i])
@@ -202,9 +230,10 @@ func (s *Service) updateRuleSets(ctx context.Context, names []string, dry, expli
 	if dry {
 		s.mu.Lock()
 		var first []string
+		dnsSets := dnsPolicyRuleSets(s.prof)
 		for _, t := range todo {
 			out.Results = append(out.Results, api.RuleSetUpdateItem{Name: t.name})
-			if s.compiledFiles != nil && s.core.Running() && s.loaded(t) != "local" {
+			if !t.prefetch && s.compiledFiles != nil && s.core.Running() && (dnsSets[t.key] || s.loaded(t) != "local") {
 				first = append(first, t.name)
 			}
 		}
@@ -217,11 +246,13 @@ func (s *Service) updateRuleSets(ctx context.Context, names []string, dry, expli
 	}
 	s.updMu.Lock()
 	defer s.updMu.Unlock()
+	changed := map[string]bool{}
 	for _, t := range todo {
 		item := api.RuleSetUpdateItem{Name: t.name}
 		l, err := s.fetchRuleSet(ctx, t)
 		if err == nil {
 			item.Changed, err = s.storeRuleList(t.key, l)
+			changed[t.key] = item.Changed
 		}
 		if err == nil {
 			if l.Rules > 0 {
@@ -242,13 +273,34 @@ func (s *Service) updateRuleSets(ctx context.Context, names []string, dry, expli
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	cur := s.ruleSetFiles(s.prof)
-	// A core that is not running loads the copies when it starts.
-	if s.compiledFiles == nil || !s.core.Running() || sameFiles(s.compiledFiles, cur) {
-		return out, nil
+	reloaded, bound, err := s.reloadForRuleSetCopies(all, changed, explicit)
+	if err != nil || len(reloaded) == 0 {
+		return out, err
 	}
+	out.Reload, out.ReloadReason, out.ReloadFor = "reloaded", reloadReason(reloaded), reloaded
+	if bound {
+		out.ReloadReason = "updated DNS policy rule sets: validated and reloaded with the resolver bindings"
+	}
+	return out, nil
+}
+
+// reloadForRuleSetCopies is shared by both download APIs. Sets frozen
+// for named DNS must be revalidated even if the filename did not change.
+// Callers hold s.mu.
+func (s *Service) reloadForRuleSetCopies(targets []ruleSetTarget, changed map[string]bool, explicit bool) ([]string, bool, error) {
+	if s.compiledFiles == nil {
+		return nil, false, nil
+	}
+	cur := s.ruleSetFiles(s.prof)
+	dnsSets := dnsPolicyRuleSets(s.prof)
 	var first []string
-	for _, t := range all {
+	bound := false
+	for _, t := range targets {
+		if dnsSets[t.key] && changed[t.key] {
+			first = append(first, t.name)
+			bound = true
+			continue
+		}
 		if a, b := s.compiledFiles[t.key], cur[t.key]; a != b && b.Path != "" {
 			geo := t.kind == "geoip" || t.kind == "geosite"
 			if explicit || !geo {
@@ -257,13 +309,41 @@ func (s *Service) updateRuleSets(ctx context.Context, names []string, dry, expli
 		}
 	}
 	if len(first) == 0 {
-		return out, nil // new geo copies wait for the next reload
+		return nil, false, nil // new geo copies wait for the next reload
 	}
-	if _, err := s.apply(s.prof, false, sum(api.SumRuleListsUpdated, "rule lists downloaded")); err != nil {
-		return out, err
+	fail := func(err error) error {
+		if bound {
+			if !s.dnsReloadSuspended {
+				err = s.failDNSReload(err, true)
+			}
+			s.lastErr = err.Error()
+		}
+		return err
 	}
-	out.Reload, out.ReloadReason, out.ReloadFor = "reloaded", reloadReason(first), first
-	return out, nil
+	var running bool
+	if bound {
+		var err error
+		if running, err = s.coreRunningForDNSChange(); err != nil {
+			return nil, bound, fail(err)
+		}
+	} else {
+		running = s.core.Running()
+	}
+	if !running {
+		return nil, bound, nil // a stopped core loads the copies when it starts
+	}
+	ch, err := s.apply(s.prof, false, sum(api.SumRuleListsUpdated, "rule lists downloaded"))
+	if err != nil {
+		return nil, bound, fail(err)
+	}
+	if bound && !ch.Reloaded {
+		// A Helper status change between probes must not report success.
+		return nil, bound, fail(errorf(api.CodeUnavailable, "restart the core to load the updated rule sets", "DNS policy rule sets changed without a core reload"))
+	}
+	if !ch.Reloaded {
+		return nil, false, nil
+	}
+	return first, bound, nil
 }
 
 func reloadReason(first []string) string {

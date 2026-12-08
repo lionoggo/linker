@@ -279,7 +279,7 @@ rules:
   - MATCH,Proxy
 `, dnsStub(t, "203.0.113.8")), compile.Options{Platform: compile.PlatformDarwin})
 	ctx := boxContext(context.Background(), nil)
-	registry := service.FromContext[adapter.DNSTransportRegistry](ctx).(*boxdns.TransportRegistry)
+	registry := service.FromContext[adapter.DNSTransportRegistry](ctx).(namedDNSRegistry).TransportRegistry
 	boxdns.RegisterTransport[tailscaleDNSOptions](registry, compile.TypeTailscaleDNS,
 		func(ctx context.Context, logger log.ContextLogger, tag string, o tailscaleDNSOptions) (adapter.DNSTransport, error) {
 			tr, err := newTailscaleDNS(ctx, logger, tag, o)
@@ -344,7 +344,7 @@ rules:
 `, freePort(t), direct, policy), compile.Options{Platform: compile.PlatformDarwin})
 	ctx, cancel := context.WithCancel(boxContext(context.Background(), nil))
 	defer cancel()
-	registry := service.FromContext[adapter.DNSTransportRegistry](ctx).(*boxdns.TransportRegistry)
+	registry := service.FromContext[adapter.DNSTransportRegistry](ctx).(namedDNSRegistry).TransportRegistry
 	var calls atomic.Int32
 	var disconnected atomic.Bool
 	boxdns.RegisterTransport[tailscaleDNSOptions](registry, compile.TypeTailscaleDNS,

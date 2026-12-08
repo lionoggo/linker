@@ -47,6 +47,13 @@ func SurgeForImport(body []byte) (*Profile, []ImportWarning, error) {
 	warn := func(e surgeconf.Entry, reason string) {
 		warns = append(warns, ImportWarning{Item: fmt.Sprintf("[%s] line %d", e.Section, e.Line), Reason: reason})
 	}
+	followDNS := false
+	for _, e := range entries {
+		if e.Section == "general" && strings.EqualFold(e.Key, "encrypted-dns-follow-outbound-mode") {
+			v := surgeconf.Value(e.Value)
+			followDNS = !strings.EqualFold(v, "false") && v != "0"
+		}
+	}
 	known := map[string]bool{PolicyDirect: true, PolicyReject: true}
 	groupEntries := []surgeconf.Entry{}
 	for _, e := range entries {
@@ -277,11 +284,17 @@ func SurgeForImport(body []byte) (*Profile, []ImportWarning, error) {
 				}
 				for _, v := range f {
 					v = surgeconf.Value(v)
-					if err := CheckDNSServer(v); err != nil {
+					if !importableDNSAddress(v) {
 						warn(e, "unsupported DNS server")
 						continue
 					}
 					p.DNS.Direct = append(p.DNS.Direct, v)
+				}
+			} else if strings.EqualFold(e.Key, "encrypted-dns-server") {
+				warn(e, "global encrypted DNS servers are not imported; configure the intended DNS settings explicitly")
+			} else if strings.EqualFold(e.Key, "encrypted-dns-follow-outbound-mode") {
+				if followDNS {
+					warn(e, "encrypted DNS following the outbound mode is not imported; use a named resolver with an explicit via")
 				}
 			} else if strings.EqualFold(e.Key, "proxy-test-url") {
 				v := surgeconf.Value(strings.TrimSpace(e.Value))
@@ -299,10 +312,23 @@ func SurgeForImport(body []byte) (*Profile, []ImportWarning, error) {
 				warn(e, "invalid Host value")
 				continue
 			}
-			if len(f) == 1 && strings.HasPrefix(strings.ToLower(f[0]), "server:") {
-				server := strings.TrimSpace(f[0][len("server:"):])
-				if err := CheckDNSServer(server); err != nil {
+			if len(f) > 0 && strings.HasPrefix(strings.ToLower(f[0]), "server:") {
+				if len(f) != 1 {
+					warn(e, "per-domain DNS server lists are not imported")
+					continue
+				}
+				server := normSurgeDNSServer(strings.TrimSpace(f[0][len("server:"):]))
+				if !importableDNSAddress(server) {
 					warn(e, "unsupported per-domain DNS server")
+					continue
+				}
+				scheme := dnsURLScheme(server)
+				if followDNS && (scheme == "https" || scheme == "h3" || scheme == "tls" || scheme == "quic") {
+					warn(e, "per-domain DNS would follow the outbound mode; entry not imported as DIRECT")
+					continue
+				}
+				if !validDomain(NormalizeDNSMatch(e.Key)) {
+					warn(e, "only a domain suffix is supported for this per-domain DNS server")
 					continue
 				}
 				p.DNS.Policy = append(p.DNS.Policy, DNSPolicy{Match: NormalizeDNSMatch(e.Key), Server: server})
@@ -345,6 +371,17 @@ func SurgeForImport(body []byte) (*Profile, []ImportWarning, error) {
 		return nil, warns, fmt.Errorf("Surge configuration has no supported proxies or groups")
 	}
 	return p, warns, nil
+}
+
+func normSurgeDNSServer(s string) string {
+	switch {
+	case strings.EqualFold(s, "syslib"):
+		return "system"
+	case dnsURLScheme(s) == "doh3":
+		return "h3://" + s[len("doh3://"):]
+	default:
+		return s
+	}
 }
 func surgeHTTP(raw string) bool {
 	u, err := url.Parse(raw)

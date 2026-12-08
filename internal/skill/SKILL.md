@@ -186,6 +186,7 @@ A Clash Verge Rev override file (rules/proxies/proxy-groups sequence or Merge): 
 | Temporary rules: list, extend, end now | `linker temp list` / `temp extend --id ID --for 1h` / `temp remove --id ID` | `list_temporary_rules` / `extend_temporary_rule` / `remove_temporary_rule` |
 | A hosts entry: a name to fixed IPs or another domain | `linker dns host-set --name router.lan --value 192.168.1.1` / `dns host-remove` | `set_dns_host` / `remove_dns_host` |
 | Send one domain's DNS queries to a server of its own | `linker dns policy-add --match corp.example.com --server 10.0.0.53` / `dns policy-remove --match corp.example.com` | `set_settings` (`dns_policy`) |
+| Send a lookup through a dedicated outbound | `linker dns resolver-set --name work --url https://1.1.1.1/dns-query --via Work`, then `linker dns policy-add --match example.com --resolver work`; remove references before `linker dns resolver-remove --name work` | `set_settings` (`dns_servers`, `dns_policy`) |
 | Start / stop Linker | `linker core start --system-proxy` / `core stop` | `start` / `stop` |
 | Close connections | `linker conn close --id ID` / `--all` | `close_connections` |
 | Save a recovery point now (to undo what comes next) | `linker profile checkpoint --reason "..."` | `save_recovery_point` |

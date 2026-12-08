@@ -39,6 +39,30 @@ func TestLifecycleVersionCheckHonorsDeadline(t *testing.T) {
 	}
 }
 
+func TestRunningContextReportsUnknownHelperStatus(t *testing.T) {
+	for _, tc := range []struct {
+		body    string
+		code    int
+		running bool
+		wantErr bool
+	}{
+		{`{"Running":false}`, http.StatusOK, false, false},
+		{`{"Running":true}`, http.StatusOK, true, false},
+		{`{}`, http.StatusOK, false, true},
+		{`{"Running":null}`, http.StatusOK, false, true},
+		{`{"Error":"fixture RPC error"}`, http.StatusInternalServerError, false, true},
+	} {
+		c := serve(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(tc.code)
+			_, _ = w.Write([]byte(tc.body))
+		}))
+		running, err := c.RunningContext(t.Context())
+		if running != tc.running || (err != nil) != tc.wantErr {
+			t.Fatalf("status %d %s: got running=%t, err=%v", tc.code, tc.body, running, err)
+		}
+	}
+}
+
 type histCore struct{ core.Core }
 
 func (histCore) ClosedConnections(since uint64) ([]core.Connection, uint64, error) {

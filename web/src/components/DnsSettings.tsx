@@ -1,6 +1,6 @@
 import { useState } from "react";
-import { ChevronDown, ChevronRight, Plus, Search, X } from "lucide-react";
-import { api, type DNSPolicy, type DNSQueryResult, type Settings } from "../api";
+import { ChevronDown, ChevronRight, Pencil, Plus, Search, X } from "lucide-react";
+import { api, type DNSPolicy, type DNSServer, type DNSQueryResult, type Settings } from "../api";
 import { useT, type Key, type T } from "../i18n";
 import { Segmented, useToast } from "./ui";
 
@@ -38,6 +38,7 @@ function Pairs({
   rows,
   heads,
   placeholders,
+  resolvers,
   busy,
   onRemove,
   onAdd,
@@ -45,18 +46,22 @@ function Pairs({
   rows: [string, string][];
   heads: [string, string];
   placeholders: [string, string];
+  resolvers?: DNSServer[];
   busy: boolean;
   onRemove: (i: number) => void;
-  onAdd: (a: string, b: string) => Promise<boolean>;
+  onAdd: (a: string, b: string, resolver: string) => Promise<boolean>;
 }) {
   const { t } = useT();
   const [a, setA] = useState("");
   const [b, setB] = useState("");
+  const [chosen, setChosen] = useState("");
+  const ready = !!(a.trim() && (chosen || b.trim()));
   const add = async () => {
-    if (!a.trim() || !b.trim()) return;
-    if (await onAdd(a.trim(), b.trim())) {
+    if (busy || !ready) return;
+    if (await onAdd(a.trim(), b.trim(), chosen)) {
       setA("");
       setB("");
+      setChosen("");
     }
   };
   return (
@@ -78,9 +83,17 @@ function Pairs({
       <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_2rem] items-center gap-3 px-3 py-2">
         <input className="field w-full font-mono text-[12px]" value={a} placeholder={placeholders[0]} aria-label={heads[0]} spellCheck={false}
           onChange={(e) => setA(e.target.value)} onKeyDown={(e) => e.key === "Enter" && add()} />
-        <input className="field w-full font-mono text-[12px]" value={b} placeholder={placeholders[1]} aria-label={heads[1]} spellCheck={false}
-          onChange={(e) => setB(e.target.value)} onKeyDown={(e) => e.key === "Enter" && add()} />
-        <button className="btn-icon h-7 w-7" disabled={busy || !a.trim() || !b.trim()} onClick={add} aria-label={t("set.dns.add")} title={t("set.dns.add")}>
+        <div className="grid min-w-0 gap-1">
+          {!!resolvers?.length && (
+            <select className="field w-full text-[12px]" value={chosen} aria-label={t("set.dns.resolver.choice")} onChange={(e) => setChosen(e.target.value)}>
+              <option value="">{t("set.dns.resolver.address")}</option>
+              {resolvers.map((r) => <option key={r.name} value={r.name}>{r.name} · {r.via}</option>)}
+            </select>
+          )}
+          {!chosen && <input className="field w-full font-mono text-[12px]" value={b} placeholder={placeholders[1]} aria-label={heads[1]} spellCheck={false}
+            onChange={(e) => setB(e.target.value)} onKeyDown={(e) => e.key === "Enter" && add()} />}
+        </div>
+        <button className="btn-icon h-7 w-7" disabled={busy || !ready} onClick={add} aria-label={t("set.dns.add")} title={t("set.dns.add")}>
           <Plus size={14} />
         </button>
       </div>
@@ -111,21 +124,93 @@ export function DnsHosts({ s, save, busy }: { s: Settings; save: Save; busy: boo
   );
 }
 
+export function DnsResolverList({ s, save, busy }: { s: Settings; save: Save; busy: boolean }) {
+  const { t } = useT();
+  const servers = s.dns_servers ?? [];
+  const [edit, setEdit] = useState<DNSServer>();
+  const [name, setName] = useState("");
+  const [url, setURL] = useState("");
+  const [via, setVia] = useState("");
+  const reset = () => { setEdit(undefined); setName(""); setURL(""); setVia(""); };
+  const target = via.trim();
+  const ready = !!(name.trim() && target && (url.trim() || (edit && target === edit.via)));
+  const submit = async () => {
+    if (busy || !ready) return;
+    const next = { name: name.trim(), via: target, url: url.trim() || edit!.url };
+    if (await save({ dns_servers: edit ? servers.map((r) => r.name === edit.name ? next : r) : [...servers, next] })) reset();
+  };
+  return (
+    <Collapsible title={t("set.dns.resolvers")} hint={t("set.dns.resolvers.hint")} count={servers.length}>
+      <div className="divide-y divide-line/60 rounded-lg border border-line">
+        {servers.map((r) => {
+          const used = s.dns_policy?.some((p) => p.resolver === r.name);
+          return (
+            <div key={r.name} className="flex items-center gap-2 px-3 py-1.5">
+              <div className="min-w-0 flex-1 truncate font-mono text-[12px]">
+                {r.name} <span className="text-muted">{r.url} · {r.via}</span>
+              </div>
+              <button className="btn-icon h-7 w-7" disabled={busy} aria-label={t("set.dns.resolver.edit", { name: r.name })} onClick={() => {
+                setEdit(r); setName(r.name); setURL(""); setVia(r.via);
+              }}><Pencil size={13} /></button>
+              <button className="btn-icon h-7 w-7" disabled={busy || used} title={t(used ? "set.dns.resolver.used" : "set.dns.remove", { name: r.name })}
+                aria-label={t("set.dns.remove", { name: r.name })}
+                onClick={async () => { if (await save({ dns_servers: servers.filter((item) => item.name !== r.name) }) && edit?.name === r.name) reset(); }}>
+                <X size={13} />
+              </button>
+            </div>
+          );
+        })}
+        <form className="grid grid-cols-1 gap-2 px-3 py-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,2fr)_minmax(0,1fr)_auto]"
+          onSubmit={(e) => { e.preventDefault(); void submit(); }}>
+          <input className="field min-w-0 font-mono text-[12px]" aria-label={t("set.dns.resolver.choice")} value={name}
+            readOnly={!!edit} placeholder="work-doh" spellCheck={false} onChange={(e) => setName(e.target.value)} />
+          <input className="field min-w-0 font-mono text-[12px]" aria-label={t("set.dns.server")} value={url}
+            placeholder={edit?.url ?? "https://1.1.1.1/dns-query"} spellCheck={false} autoComplete="off" onChange={(e) => setURL(e.target.value)} />
+          <input className="field min-w-0 font-mono text-[12px]" aria-label={t("set.dns.resolver.outbound")} value={via}
+            placeholder="DIRECT" spellCheck={false} onChange={(e) => setVia(e.target.value)} />
+          <div className="flex items-center gap-1">
+            {edit && <button type="button" className="btn-icon h-7 w-7" aria-label={t("route.cancel")} onClick={reset}><X size={13} /></button>}
+            <button type="submit" className="btn-icon h-7 w-7" disabled={busy || !ready} aria-label={edit ? t("set.dns.resolver.edit", { name }) : t("set.dns.add")}>
+              {edit ? <Pencil size={13} /> : <Plus size={14} />}
+            </button>
+          </div>
+        </form>
+      </div>
+    </Collapsible>
+  );
+}
+
 export function DnsPolicyList({ s, save, busy }: { s: Settings; save: Save; busy: boolean }) {
   const { t } = useT();
   const pol: DNSPolicy[] = s.dns_policy ?? [];
   return (
     <Collapsible title={t("set.dns.policy")} hint={t("set.dns.policy.hint")} count={pol.length}>
       <Pairs
-        rows={pol.map((p): [string, string] => [p.match, p.server])}
+        rows={pol.map((p): [string, string] => [p.match, p.resolver ?? p.server ?? ""])}
         heads={[t("set.dns.match"), t("set.dns.server")]}
         placeholders={["corp.example.com", "10.0.0.53"]}
+        resolvers={s.dns_servers}
         busy={busy}
         onRemove={(i) => save({ dns_policy: pol.filter((_, j) => j !== i) })}
-        onAdd={(match, server) => save({ dns_policy: [...pol, { match, server }] })}
+        onAdd={(input, server, resolver) => {
+          const match = normalizeDNSMatch(input);
+          const next: DNSPolicy = resolver ? { match, resolver } : { match, server };
+          const index = pol.findIndex((p) => normalizeDNSMatch(p.match) === match);
+          return save({ dns_policy: index < 0 ? [...pol, next] : pol.map((p, i) => i === index ? next : p) });
+        }}
       />
     </Collapsible>
   );
+}
+
+function normalizeDNSMatch(input: string): string {
+  const value = input.trim();
+  const ref = /^(RULE-SET|RULESET|GEOSITE):(.*)$/i.exec(value);
+  if (ref) {
+    const category = ref[2].trim();
+    return ref[1].toUpperCase() === "GEOSITE" ? `GEOSITE:${category.toLowerCase()}` : `RULE-SET:${category}`;
+  }
+  return value.toLowerCase().replace(/^(?:[+*])?\./, "").replace(/\.$/, "");
 }
 
 // dnsReason translates the explanation's reason code, falling back to

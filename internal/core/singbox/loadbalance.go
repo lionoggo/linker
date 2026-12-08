@@ -47,7 +47,7 @@ func boxContext(ctx context.Context, localDNS LocalDNS) context.Context {
 			})
 	}
 	return box.Context(ctx, include.InboundRegistry(), outbounds, include.EndpointRegistry(),
-		dnsTransports, include.ServiceRegistry(), include.CertificateProviderRegistry())
+		namedDNSRegistry{dnsTransports}, include.ServiceRegistry(), include.CertificateProviderRegistry())
 }
 
 // loadBalanceOptions configure a linker-load-balance outbound, Linker's

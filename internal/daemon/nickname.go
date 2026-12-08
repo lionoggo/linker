@@ -46,7 +46,11 @@ func (s *Service) SetNickname(req api.Nickname) (api.Change, error) {
 	if err := p.Save(s.profilePath()); err != nil {
 		return api.Change{}, errorf(api.CodeInternal, "", "save profile: %v", err)
 	}
+	oldRev := s.rev
 	s.prof, s.rev = p, revision(p)
+	if !s.dnsReloadSuspended && s.runDNSRevision == oldRev {
+		s.runDNSRevision = s.rev // display metadata does not change the core config
+	}
 	s.updateLogSecrets()
 	s.gatewayOn.Store(p.GatewayOn())
 	ch.Revision, ch.Applied = s.rev, true

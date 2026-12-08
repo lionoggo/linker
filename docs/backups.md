@@ -15,7 +15,8 @@ credentials (passwords, UUIDs, SSH private keys and passphrases, WireGuard
 private and pre-shared keys, ShadowTLS passwords), transport authentication
 parameters, REALITY key/ID fields, the same secrets in the nodes an override
 adds and the `transport.headers` values of override patches,
-subscription/rule-set URLs, module addresses, DNS policy server addresses and other configured URLs. URLs can contain access
+subscription/rule-set URLs, module addresses, DNS policy server URLs, named
+resolver URLs and other configured URLs. URLs can contain access
 credentials in paths as well as queries. The file still contains configuration
 names, server addresses, rules and network-policy matches.
 
@@ -56,7 +57,10 @@ Subscription and other URLs are filled only when their omission fingerprint
 matches a current value. Missing entries are listed by name. Export again on
 the source device with **Include credentials** selected, or resolve the missing
 resources and preview again. Empty strings or `***` are never installed as
-replacement credentials.
+replacement credentials. A named resolver's URL is recovered only from a
+matching name, `via`, and URL fingerprint; an omitted or mismatched URL
+blocks the restore. Resolver names, outbound references and DNS policy
+order are kept in either kind of backup.
 
 **Confirm and apply** requires the exact preview, which expires after ten
 minutes. A profile or personal group-choice change invalidates it. The daemon
@@ -74,8 +78,11 @@ appearance and language preferences are also outside this configuration file.
 
 If the configuration was saved but a core reload failed, the result explicitly
 reports that partial outcome and retains the recovery point. Use the recovery
-history after correcting the cause. A failed recovery-point write blocks the
-configuration change.
+history after correcting the cause. When a named DNS policy is involved, a
+failed replacement also suspends the stale listeners. Restoring a recovery
+point while the core is suspended does not start it; restart explicitly once
+the reviewed configuration is ready. A failed recovery-point write blocks
+the configuration change.
 
 ```sh
 linker profile restore --file ./private.linker-backup.json

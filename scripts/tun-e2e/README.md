@@ -33,6 +33,9 @@ Only loopback and reserved addresses are used: `127.0.0.1` and
 - A web server on `127.0.0.1:18080`.
 - A DNS server on `127.0.0.1:5353` (`dnssrv.py`): `*.real.test` answers
   `127.0.0.1`, other names `10.9.9.9`. It is the profile's direct DNS.
+- A second DNS fixture on `127.0.0.1:5354` returns `203.0.113.7`. The
+  profile can reach it at `203.0.113.54:5354` only through the test
+  Shadowsocks server. It is the named resolver for `bound.test`.
 - The "remote server": a second `linker helper run` on its own socket, with a
   Shadowsocks inbound on `127.0.0.1:28388` (`ss-server.json`, started by
   `start_core.py`) whose outbound is pinned to `127.0.0.1`.
@@ -40,7 +43,7 @@ Only loopback and reserved addresses are used: `127.0.0.1` and
   (`dev.linker.helper.e2e<pid>`), and the daemon with a profile whose rules
   send `203.0.113.0/24` and `*.fake.test` through the `SS` node.
 
-## Checks (35)
+## Checks (39)
 
 1. The SS server core starts through its helper.
 2. `core start` in normal mode.
@@ -80,6 +83,12 @@ Only loopback and reserved addresses are used: `127.0.0.1` and
 33. Enhanced mode turns on again through the new helper.
 34. After `tun off`, the routing rules are as they were before.
 35. The helper refuses a config that names a file outside the owner's home.
+
+Immediately after the Fake IP checks, four additional checks exercise the
+named DNS rule. Through the TUN, `www.bound.test` gets the second fixture's
+real IP (not Fake IP or the direct fixture's answer); an HTTP request with
+that name reaches the web server through `Protected`; selecting `REJECT`
+returns DNS `SERVFAIL` and blocks the HTTP request; selecting `SS` recovers both.
 
 Files: `dnsq.py` (one DNS A query), `dnssrv.py` (the fake DNS server),
 `dnsfwd.py` (a local DNS forwarder),

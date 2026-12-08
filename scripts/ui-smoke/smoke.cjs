@@ -11,6 +11,7 @@
 //                 (default: a new temporary folder; kept after the run)
 //   UI_SMOKE_SHOTS=all  also screenshot pages that pass
 //   UI_SMOKE_DIST built UI to test (default <repo>/internal/webui/dist)
+//   UI_SMOKE_DNS=1  only check named resolvers using an isolated Helper label
 //   UI_SMOKE_WEB=1  test the LAN web UI instead (a router: daemon run
 //                 --web-addr): sign in on its login page with a test
 //                 password, run every check through the daemon's web
@@ -44,7 +45,8 @@ const BIN = process.env.LINKER_BIN || path.join(ROOT, "bin", "linker");
 const DIST = path.resolve(process.env.UI_SMOKE_DIST || path.join(ROOT, "internal", "webui", "dist"));
 const OUT = process.env.UI_SMOKE_DIR || fs.mkdtempSync(path.join(os.tmpdir(), "linker-ui-smoke-"));
 const ALL_SHOTS = process.env.UI_SMOKE_SHOTS === "all";
-const WEB = process.env.UI_SMOKE_WEB === "1";
+const DNS_ONLY = process.env.UI_SMOKE_DNS === "1";
+const WEB = !DNS_ONLY && process.env.UI_SMOKE_WEB === "1";
 const WEB_PASSWORD = "ui-smoke-password"; // a fixture, not a secret
 
 // Pages in sidebar order (web/src/App.tsx).
@@ -194,6 +196,7 @@ rules:
     if (set.status !== 0) die(`linker web password failed: ${set.stdout}${set.stderr}`);
   }
   const daemonArgs = ["--home", home, "daemon", "run", "--addr", `127.0.0.1:${apiPort}`];
+  if (DNS_ONLY) daemonArgs.push("--helper-label", `dev.linker.helper.ui-dns-${process.pid}`, "--no-updates");
   if (WEB) daemonArgs.push("--web-addr", `127.0.0.1:${webPort}`);
   const daemon = spawn(BIN, daemonArgs, {
     env: { ...process.env, HOME: sourceHome, USERPROFILE: sourceHome, APPDATA: sourceData, XDG_CONFIG_HOME: path.join(sourceHome, ".config"), LINKER_HOME: "", LINKER_SECRETS: "file" /* never a real keychain */, LINKER_UPDATE_API: `http://127.0.0.1:${updatesPort}/latest` },
@@ -270,14 +273,18 @@ rules:
         return ctx;
       };
     }
-    for (const theme of THEMES) for (const width of WIDTHS) await sweep(browser, base, theme, width, shots);
-    await accentChecks(browser, base, api, shots);
-    await interactions(browser, base, api, shots);
-    await languageAndKeys(browser, base, api, shots);
-    await ruleSets(browser, base, api, shots);
-    if (fs.readFileSync(sourceFile, "utf8") !== sourceBody || fs.statSync(sourceFile).mtimeMs !== sourceMTime) bad("migration source stays read-only", "source bytes or modification time changed");
-    else ok("migration source stays read-only");
-    if (ALL_SHOTS) await sidebarShots(browser, base, shots);
+    if (DNS_ONLY) {
+      await namedDNS(browser, base, api, shots);
+    } else {
+      for (const theme of THEMES) for (const width of WIDTHS) await sweep(browser, base, theme, width, shots);
+      await accentChecks(browser, base, api, shots);
+      await interactions(browser, base, api, shots);
+      await languageAndKeys(browser, base, api, shots);
+      await ruleSets(browser, base, api, shots);
+      if (fs.readFileSync(sourceFile, "utf8") !== sourceBody || fs.statSync(sourceFile).mtimeMs !== sourceMTime) bad("migration source stays read-only", "source bytes or modification time changed");
+      else ok("migration source stays read-only");
+      if (ALL_SHOTS) await sidebarShots(browser, base, shots);
+    }
     if (WEB) await webSignOut(browser, base, shots);
   } finally {
     await browser.close();
@@ -294,6 +301,86 @@ rules:
   console.log(`ui-smoke: browser checks took ${((Date.now() - started) / 1000).toFixed(1)}s`);
   console.log(`RESULT pass=${pass} fail=${fail}`);
   process.exit(fail === 0 && pass > 0 ? 0 : 1);
+}
+
+async function namedDNS(browser, base, api, shots) {
+  const ctx = await browser.newContext({ viewport: { width: 1000, height: 820 } });
+  const endpoint = `https://127.0.0.1:${await freePort()}`;
+  const privatePath = "/fixture-resolver-path";
+  const domain = "named-dns.test";
+  const resolver = "test-doh";
+  try {
+    await ctx.route("**/*", (r) => new URL(r.request().url()).origin === base ? r.continue() : r.abort());
+    await ctx.addInitScript(() => {
+      localStorage.setItem("linker.lang", "en");
+      localStorage.setItem("linker.advanced", "1");
+      localStorage.setItem("linker.onboarding", "done");
+    });
+    const page = await ctx.newPage();
+    const problems = watch(page, () => "named DNS");
+    await page.goto(`${base}/#settings`);
+    const settings = page.locator("main section").filter({ hasText: "Advanced · DNS" });
+    const form = settings.locator("form");
+    const editor = (name) => form.getByRole("textbox", { name, exact: true });
+    const add = settings.getByRole("button", { name: "Add", exact: true });
+    const save = async (action) => {
+      const [response] = await Promise.all([
+        page.waitForResponse((r) => r.url().endsWith("/v1/settings") && r.request().method() === "PATCH", { timeout: 8000 }),
+        action(),
+      ]);
+      if (!response.ok()) throw new Error(`saving DNS settings returned HTTP ${response.status()}`);
+    };
+    await step(page, problems, shots, "DNS: add a named resolver; do not reveal the URL path", async () => {
+      await settings.getByRole("button", { name: /^Named DNS resolvers/ }).click();
+      await editor("Resolver name").fill(resolver);
+      await editor("DNS server").fill(endpoint + privatePath);
+      await editor("Outbound policy").fill("AI");
+      await save(() => add.click());
+      await settings.getByText(endpoint + "/… · AI", { exact: true }).waitFor();
+      const s = await api("GET", "/v1/settings");
+      if (s.dns_servers?.[0].url !== endpoint + "/…" || JSON.stringify(s).includes(privatePath)) throw new Error("resolver URL was not masked");
+    });
+    await step(page, problems, shots, "DNS: reference the resolver and protect it from deletion", async () => {
+      await settings.getByRole("button", { name: /^DNS by domain/ }).click();
+      await settings.getByRole("textbox", { name: "Domains", exact: true }).fill(domain);
+      await settings.getByRole("combobox", { name: "Resolver name", exact: true }).selectOption(resolver);
+      await save(() => add.last().click());
+      await settings.getByRole("button", { name: `Remove ${domain}`, exact: true }).waitFor();
+      if (await settings.getByRole("button", { name: `Remove ${resolver}`, exact: true }).isEnabled()) throw new Error("resolver is removable while referenced");
+    });
+    await step(page, problems, shots, "DNS: a normalized domain edit replaces its policy in place", async () => {
+      const setPolicy = async (match, named) => {
+        await settings.getByRole("textbox", { name: "Domains", exact: true }).fill(match);
+        await settings.getByRole("combobox", { name: "Resolver name", exact: true }).selectOption(named ? resolver : "");
+        if (!named) await settings.getByRole("textbox", { name: "DNS server", exact: true }).last().fill("direct");
+        await save(() => add.last().click());
+        await settings.getByRole("button", { name: `Remove ${domain}`, exact: true }).waitFor();
+      };
+      await setPolicy(`+.${domain.toUpperCase()}.`, false);
+      let s = await api("GET", "/v1/settings");
+      if (s.dns_policy.length !== 1 || s.dns_policy[0].match !== domain || s.dns_policy[0].server !== "direct") throw new Error("domain edit appended instead of replacing");
+      await settings.locator("button:not([disabled])").and(page.getByRole("button", { name: `Remove ${resolver}`, exact: true })).waitFor();
+      await setPolicy(domain, true);
+      s = await api("GET", "/v1/settings");
+      if (s.dns_policy.length !== 1 || s.dns_policy[0].match !== domain || s.dns_policy[0].resolver !== resolver) throw new Error("named policy was not restored in place");
+    });
+    await step(page, problems, shots, "DNS: changing via requires the full URL; REJECT displays SERVFAIL", async () => {
+      await settings.getByRole("button", { name: `Edit ${resolver}`, exact: true }).first().click();
+      await editor("Outbound policy").fill("REJECT");
+      const submit = form.getByRole("button", { name: `Edit ${resolver}`, exact: true });
+      if (await submit.isEnabled()) throw new Error("retargeting is allowed with a hidden URL");
+      await editor("DNS server").fill(endpoint + privatePath);
+      await save(() => submit.click());
+      await settings.getByText(endpoint + "/… · REJECT", { exact: true }).waitFor();
+      await settings.getByRole("textbox", { name: "Look up a name" }).fill(domain);
+      await settings.getByRole("button", { name: "Look up", exact: true }).click();
+      await settings.getByText("— (SERVFAIL)", { exact: true }).waitFor();
+      await settings.getByText(`${resolver} (${endpoint}/…) via REJECT`, { exact: true }).waitFor();
+      if ((await settings.innerText()).includes(privatePath)) throw new Error("DNS lookup leaked its URL path");
+    });
+  } finally {
+    await ctx.close();
+  }
 }
 
 // webSignIn: the LAN web UI's sign-in page in both themes and widths, a

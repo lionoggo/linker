@@ -12,6 +12,24 @@ import (
 // ErrNotRunning is returned by operations that need a running core.
 var ErrNotRunning = errors.New("core is not running")
 
+// NamedDNSCapability is advertised by cores that preserve the semantics of
+// Linker's compiled named DNS resolvers, including on a group switch.
+type NamedDNSCapability interface {
+	SupportsNamedDNS() bool
+}
+
+// DNSReloadSuspender closes listeners without undoing an enhanced-mode
+// DNS takeover after a failed named DNS configuration replacement.
+type DNSReloadSuspender interface {
+	SuspendDNSReload() error
+}
+
+// RunningQuerier distinguishes a stopped core from one whose status could
+// not be read, for changes that must not leave stale listeners serving.
+type RunningQuerier interface {
+	RunningContext(context.Context) (bool, error)
+}
+
 // Core is a running proxy engine.
 type Core interface {
 	// Name identifies the core implementation, e.g. "sing-box".

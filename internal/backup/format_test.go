@@ -92,6 +92,63 @@ func TestFullRoundTripAndShareURI(t *testing.T) {
 	}
 }
 
+func TestNamedDNSBackup(t *testing.T) {
+	p := profile.Default()
+	const path = "fixture-private-dns-path"
+	p.DNS.Servers = []profile.DNSServer{{Name: "work", URL: "https://192.0.2.1/" + path, Via: profile.PolicyReject}}
+	p.DNS.Policy = []profile.DNSPolicy{{Match: "work.test", Resolver: "work"}}
+
+	for _, private := range []bool{false, true} {
+		d, err := Export(p, nil, nil, private)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := Encode(d)
+		if bytes.Contains(b, []byte(path)) != private {
+			t.Fatal("wrong DNS URL visibility in backup")
+		}
+		d, err = Decode(b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, current := range []*profile.Profile{p, profile.Default(), p.Clone()} {
+			match := current == p
+			if len(current.DNS.Servers) > 0 && !match {
+				current.DNS.Servers[0].Via = profile.PolicyDirect
+			}
+			prep, err := Prepare(d, current, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if private || match {
+				if len(prep.Issues) != 0 || !reflect.DeepEqual(prep.Profile.DNS, p.DNS) {
+					t.Fatal("named DNS policy, URL or detour lost in restore")
+				}
+			} else if !slices.Contains(prep.Issues, "setting: dns.servers:work") || prep.Profile.DNS.Servers[0].URL != "" ||
+				prep.Profile.DNS.Policy[0].Resolver != "work" {
+				t.Fatal("public restore must report the missing URL, not rewrite the policy")
+			}
+		}
+	}
+}
+
+func TestBackupRejectsDuplicateDNSResolverNames(t *testing.T) {
+	p := profile.Default()
+	p.DNS.Servers = []profile.DNSServer{
+		{Name: "work", URL: "https://192.0.2.1/fixture-previous-url", Via: profile.PolicyReject},
+		{Name: "work", URL: "https://192.0.2.2/fixture-other-private-url", Via: profile.PolicyReject},
+	}
+	for _, full := range []bool{false, true} {
+		if d, err := Export(p, nil, nil, full); d != nil || err == nil || strings.Contains(err.Error(), "fixture-") {
+			t.Fatal("backup export did not reject duplicate resolvers without disclosing their URLs")
+		}
+		d := &Document{Profile: p, IncludesSecrets: full}
+		if prep, err := Prepare(d, profile.Default(), nil); prep != nil || err == nil || strings.Contains(err.Error(), "fixture-") {
+			t.Fatal("backup restore did not reject duplicate resolvers without disclosing their URLs")
+		}
+	}
+}
+
 // A public backup keeps this computer's secret for a node of the same
 // name and destination; without one, the node is restored marked
 // missing_credentials (it connects nowhere), never with a secret meant

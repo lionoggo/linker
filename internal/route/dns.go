@@ -39,12 +39,14 @@ type DNSExplanation struct {
 	// Step is which part of the DNS settings decides (DNSStep*).
 	Step string `json:"step"`
 	// Server is the resolver asked: "hosts", "direct", "remote",
-	// "fake-ip", or a dns.policy address.
+	// "fake-ip", a dns.policy address or a named resolver.
 	Server string `json:"server"`
 	// Address is the resolver's address as configured, when there is one.
 	Address string `json:"address,omitempty"`
-	// Via is the policy a remote resolver's queries go through.
+	// Via is the configured policy, not a measurement of the actual egress.
 	Via string `json:"via,omitempty"`
+	// Resolver is the named resolver, if the matching policy uses one.
+	Resolver string `json:"resolver,omitempty"`
 	// Match is the hosts key, dns.policy match or rule that decided.
 	Match string `json:"match,omitempty"`
 	// Reason is in English, for the CLI and agents; apps translate
@@ -134,6 +136,14 @@ func ExplainDNS(r *profile.Resolved, name, qtype string) (*DNSExplanation, error
 		if hasSuffix(name, v) {
 			ex.Step, ex.Match = DNSStepPolicy, pol.Match
 			reason(DNSReasonPolicy, "dns.policy sends "+pol.Match+" to its own server", "match", pol.Match)
+			if pol.Resolver != "" {
+				s, ok := r.DNS.Resolver(pol.Resolver)
+				if !ok {
+					return nil, fmt.Errorf("dns.policy selects an unknown resolver")
+				}
+				ex.Server, ex.Resolver, ex.Address, ex.Via = s.Name, s.Name, s.URL, s.Via
+				return withAlias(ex), nil
+			}
 			switch pol.Server {
 			case profile.DNSServerDirect:
 				ex.Server, ex.Address = "direct", directAddress(r)
