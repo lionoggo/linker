@@ -29,6 +29,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/chenhg5/linker/internal/compile"
 	"github.com/chenhg5/linker/internal/core"
 	"github.com/chenhg5/linker/internal/core/remote"
 )
@@ -131,6 +132,14 @@ type filtered struct {
 	// prepare is a request-aware seam for future platform input authorization.
 	// The current default keeps platform preparation, including Windows denial.
 	prepare func(context.Context, []byte) (preparedConfig, error)
+	// Track an installed enhanced-mode DNS takeover, including one held
+	// with no running core after a failed named DNS reload.
+	tunDNSActive, namedTUNDNSHeld bool
+}
+
+func (f *filtered) SupportsNamedDNS() bool {
+	c, ok := f.Core.(core.NamedDNSCapability)
+	return ok && c.SupportsNamedDNS()
 }
 
 // SetLogSink passes the core's log lines on (remote.Handler serves them
@@ -155,6 +164,16 @@ func (f *filtered) flushCache() {
 	} else {
 		flushDNS()
 	}
+}
+
+// restoreTUNDNS clears ownership as soon as DNS recovery succeeds, even
+// if an unrelated input or route-journal cleanup fails.
+func (f *filtered) restoreTUNDNS() error {
+	err := restoreDNS(f.dir)
+	if err == nil {
+		f.tunDNSActive, f.namedTUNDNSHeld = false, false
+	}
+	return err
 }
 
 func (f *filtered) Check(config []byte) error { return f.CheckContext(context.Background(), config) }
@@ -236,12 +255,16 @@ func (f *filtered) StartContext(ctx context.Context, config []byte) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if tunDNS(b) != "" {
+	addr := tunDNS(b)
+	if f.tunDNSActive && hasNamedDNSTransport(b) {
+		f.namedTUNDNSHeld = true
+	}
+	if addr != "" {
 		if err := beginNetwork(f.dir); err != nil {
 			return err
 		}
-		if err := prepareDNSAt(f.dir, tunDNS(b)); err != nil {
-			if !f.Core.Running() {
+		if err := prepareDNSAt(f.dir, addr); err != nil {
+			if !f.Core.Running() && !f.namedTUNDNSHeld {
 				_ = finishNetwork(f.dir)
 			}
 			return err
@@ -252,7 +275,11 @@ func (f *filtered) StartContext(ctx context.Context, config []byte) error {
 			return err
 		} // a failed validation may leave the previous core intact
 		inputsErr := f.releaseInputs()
-		recoveryErr := restoreDNS(f.dir)
+		if f.namedTUNDNSHeld {
+			f.flushCache()
+			return errors.Join(err, inputsErr, errors.New("the previous DNS takeover is kept until Linker restarts or is explicitly stopped"))
+		}
+		recoveryErr := f.restoreTUNDNS()
 		journalErr := finishNetwork(f.dir)
 		f.flushCache()
 		return errors.Join(err, inputsErr, recoveryErr, journalErr)
@@ -265,24 +292,29 @@ func (f *filtered) StartContext(ctx context.Context, config []byte) error {
 		f.inputs = append(f.inputs, p.release)
 		p.release = nil
 	}
-	if addr := tunDNS(b); addr != "" {
+	if addr != "" {
 		if err := pointDNSAt(f.dir, addr); err != nil {
 			stopErr := f.Core.Stop()
 			var inputsErr error
 			if !f.Core.Running() {
 				inputsErr = f.releaseInputs()
 			}
-			restoreErr := restoreDNS(f.dir)
+			if f.namedTUNDNSHeld {
+				f.flushCache()
+				return errors.Join(err, stopErr, inputsErr, errors.New("the previous DNS takeover is kept until Linker restarts or is explicitly stopped"))
+			}
+			restoreErr := f.restoreTUNDNS()
 			f.flushCache()
 			return errors.Join(err, stopErr, inputsErr, restoreErr, finishNetwork(f.dir))
 		}
+		f.tunDNSActive, f.namedTUNDNSHeld = true, hasNamedDNSTransport(b)
 	} else {
-		if err := errors.Join(restoreDNS(f.dir), finishNetwork(f.dir)); err != nil {
+		if err := errors.Join(f.restoreTUNDNS(), finishNetwork(f.dir)); err != nil {
 			f.flushCache()
 			return err
 		} // normal mode
 	}
-	if tunDNS(b) != "" {
+	if addr != "" {
 		if err := activeNetwork(f.dir); err != nil {
 			log.Printf("linker helper: active network audit: %v", err)
 		}
@@ -300,9 +332,44 @@ func (f *filtered) Stop() error {
 	if !f.Core.Running() {
 		err = errors.Join(err, f.releaseInputs())
 	}
-	err = errors.Join(err, restoreDNS(f.dir), finishNetwork(f.dir))
+	err = errors.Join(err, f.restoreTUNDNS(), finishNetwork(f.dir))
 	f.flushCache()
 	return err
+}
+
+// SuspendDNSReload drains a rejected predecessor without repointing the
+// OS resolver. A later successful start or explicit Stop owns recovery.
+func (f *filtered) SuspendDNSReload() error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.namedTUNDNSHeld = f.namedTUNDNSHeld || f.tunDNSActive
+	err := f.Core.Stop()
+	if !f.Core.Running() {
+		err = errors.Join(err, f.releaseInputs())
+	}
+	if f.namedTUNDNSHeld {
+		f.flushCache()
+	}
+	return err
+}
+
+func hasNamedDNSTransport(config []byte) bool {
+	var cfg struct {
+		DNS struct {
+			Servers []struct {
+				Tag string `json:"tag"`
+			} `json:"servers"`
+		} `json:"dns"`
+	}
+	if json.Unmarshal(config, &cfg) != nil {
+		return false
+	}
+	for _, server := range cfg.DNS.Servers {
+		if strings.HasPrefix(server.Tag, compile.TagDNSResolver) {
+			return true
+		}
+	}
+	return false
 }
 
 // Failed removals remain queued for a later Stop/reload rather than orphaned.

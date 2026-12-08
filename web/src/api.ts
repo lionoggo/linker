@@ -479,6 +479,7 @@ export interface RequestQuery {
 }
 
 export interface Settings {
+  profile_revision?: string;
   tun_preserve_tailscale?: boolean;
   listen: string;
   allow_lan: boolean;
@@ -493,8 +494,9 @@ export interface Settings {
   test_url: string;
   dns_remote: string[];
   dns_direct: string[];
-  // dns.hosts and dns.policy; leaving one out of a PUT keeps it.
+  // Leaving a DNS collection out of a PUT keeps it.
   dns_hosts?: Record<string, string[]>;
+  dns_servers?: DNSServer[];
   dns_policy?: DNSPolicy[];
   launch_at_login?: boolean;
   log_level?: string; // trace, debug, info, warn, error: what the log keeps
@@ -528,7 +530,14 @@ export interface NodeExport {
 
 export interface DNSPolicy {
   match: string;
-  server: string;
+  server?: string;
+  resolver?: string;
+}
+
+export interface DNSServer {
+  name: string;
+  url: string;
+  via: string;
 }
 
 export interface DNSQueryResult {
@@ -538,6 +547,7 @@ export interface DNSQueryResult {
   server: string;
   address?: string;
   via?: string;
+  resolver?: string;
   match?: string;
   reason: string; // English, for agents; the app translates reason_code
   reason_code: string;

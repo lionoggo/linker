@@ -103,6 +103,16 @@ func (d *Core) HelperReady(ctx context.Context) bool {
 	return d.Remote != nil && d.Remote.Ping(ctx) == nil
 }
 
+func (d *Core) HelperSupportsNamedDNS(ctx context.Context) bool {
+	if h, ok := d.Remote.(interface {
+		SupportsNamedDNSContext(context.Context) (bool, error)
+	}); ok {
+		supported, err := h.SupportsNamedDNSContext(ctx)
+		return err == nil && supported
+	}
+	return false
+}
+
 func (d *Core) cur() core.Core {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -153,6 +163,38 @@ func busy(err error) bool {
 func (d *Core) Stop() error                        { return d.cur().Stop() }
 func (d *Core) Running() bool                      { return d.cur().Running() }
 func (d *Core) Groups() ([]core.GroupState, error) { return d.cur().Groups() }
+
+func (d *Core) RunningContext(ctx context.Context) (bool, error) {
+	c := d.cur()
+	if q, ok := c.(core.RunningQuerier); ok {
+		return q.RunningContext(ctx)
+	}
+	return c.Running(), nil
+}
+
+// StopHelper also works before the new daemon has adopted a core left in
+// the helper during an update handoff.
+func (d *Core) StopHelper() error {
+	if d.Remote == nil {
+		return ErrNoHelper
+	}
+	return d.Remote.Stop()
+}
+
+func (d *Core) SuspendHelperDNSReload() error {
+	if c, ok := d.Remote.(core.DNSReloadSuspender); ok {
+		return c.SuspendDNSReload()
+	}
+	return errors.New("the previous Linker Helper does not support suspension without restoring DNS")
+}
+
+func (d *Core) SuspendDNSReload() error {
+	c := d.cur()
+	if s, ok := c.(core.DNSReloadSuspender); ok {
+		return s.SuspendDNSReload()
+	}
+	return c.Stop() // local core: it does not own the OS DNS settings
+}
 
 // URLTestAlive implements core.URLTestHistory when the core in use does.
 func (d *Core) URLTestAlive(tag string) (alive, known bool) {

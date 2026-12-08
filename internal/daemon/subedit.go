@@ -104,6 +104,11 @@ func nodeRefs(p *profile.Profile, n string) []string {
 	if p.Global == n {
 		where = append(where, "global policy")
 	}
+	for _, s := range p.DNS.Servers {
+		if s.Via == n {
+			where = append(where, "DNS resolver "+s.Name)
+		}
+	}
 	if _, ok := p.Nicknames[n]; ok {
 		where = append(where, "nickname")
 	}
@@ -147,6 +152,11 @@ func renameRefs(p *profile.Profile, renamed map[string]string) {
 	}
 	if n, ok := renamed[p.Global]; ok {
 		p.Global = n
+	}
+	for i := range p.DNS.Servers {
+		if n, ok := renamed[p.DNS.Servers[i].Via]; ok {
+			p.DNS.Servers[i].Via = n
+		}
 	}
 	for old, n := range renamed {
 		if nick, ok := p.Nicknames[old]; ok {

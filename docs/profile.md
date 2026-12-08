@@ -154,7 +154,10 @@ A node's share link (`linker node share --name <node>`, the share button on the 
 
 ## DNS
 
-`dns.remote` resolves names that go through a line (its queries travel through the final policy); `dns.direct` resolves names that go direct and the proxy servers themselves. Only the first server of each is used for now.
+For lookups not already decided by hosts or a DNS policy, `dns.remote` is the
+usual final resolver (its queries travel through the final policy).
+`dns.direct` normally resolves names that go direct, and is the default for
+looking up proxy server addresses. Only the first server of each is used.
 
 ### Hosts
 
@@ -189,22 +192,119 @@ dns:
     - {match: example.net, server: remote}                  # the dns.remote resolver
 ```
 
-`match` also accepts Clash's spellings (`+.example.com`, `geosite:cn`, `rule-set:corp`); they are stored in the form above. `server` takes the same addresses as `dns.direct`, or `direct` / `remote`. Address servers are asked directly, not through a line; use `remote` for names whose queries should go through one. Clash `dns.nameserver-policy` is imported (the first server of each entry).
+`match` also accepts Clash's spellings (`+.example.com`, `geosite:cn`, `rule-set:corp`); they are stored in the form above. Set exactly one of `server` (a legacy DNS address or `direct` / `remote`) and `resolver` (a named resolver below). A legacy address in `server` is contacted directly, not through a line. `remote` reuses `dns.remote`, so it does not pin the outbound independently of the final policy.
 
-Connections also follow it. When a rule sends a policy name `DIRECT` (a rule naming `DIRECT` itself, the final `MATCH,DIRECT`, or direct mode), Linker looks the name up with the policy's server and connects to that answer, so internal names that only an office DNS server knows work through the proxy port too. If that server cannot be reached, those connections fail. Names that go through a line are not looked up here: the line gets the name and resolves it at its end. A rule naming a group whose current choice is `DIRECT` uses the `dns.direct` resolver instead; point such names at `DIRECT` with their own rule.
+For a legacy address policy, a rule sending the name `DIRECT` also makes
+Linker use that policy to resolve the name before connecting. This lets an
+internal name work through the proxy port with only an office DNS server.
+If that server cannot be reached, those connections fail. With ordinary
+proxy routing, the line can receive the name and resolve it at its end. A
+group currently selecting `DIRECT` does not act like a rule naming
+`DIRECT` for this legacy connection lookup.
+
+### Named resolvers with an outbound
+
+Use `dns.servers` when both the DNS endpoint and how to reach it matter.
+For example, given a node called `Claude Line`:
+
+```yaml
+mode: rule
+dns:
+  servers:
+    - {name: claude-doh, url: "https://1.1.1.1/dns-query", via: Claude}
+    - {name: domestic-doh, url: "https://223.5.5.5/dns-query", via: DIRECT}
+  policy:
+    - {match: corp.example.com, server: "10.0.0.53"}
+    - {match: my-tailnet.ts.net, server: "udp://100.100.100.100"}
+    - {match: anthropic.com, resolver: claude-doh}
+    - {match: claude.ai, resolver: claude-doh}
+    - {match: claude.com, resolver: claude-doh}
+    - {match: "GEOSITE:cn", resolver: domestic-doh}
+groups:
+  - {name: Claude, type: select, proxies: ["Claude Line", REJECT]}
+rules:
+  - DOMAIN-SUFFIX,corp.example.com,DIRECT
+  - DOMAIN-SUFFIX,my-tailnet.ts.net,DIRECT
+  - DOMAIN-SUFFIX,anthropic.com,Claude
+  - DOMAIN-SUFFIX,claude.ai,Claude
+  - DOMAIN-SUFFIX,claude.com,Claude
+  - GEOSITE,cn,DIRECT
+  - MATCH,DIRECT
+```
+
+- `name` is a unique identifier (up to 64 ASCII letters, digits, hyphens or
+  underscores, starting with a letter or digit; not `direct` or `remote`).
+  `url` needs an IP literal, with optional port. Schemes: `https`, `tls`,
+  `quic` (DoQ), `h3`, `udp` and `tcp`. An encrypted server must have a
+  certificate valid for its IP. DoH can have a path (default `/dns-query`);
+  hostname bootstrap, user info, query strings, fragments, `system`, and
+  inline `via` on `dns.policy` are not supported. Choosing `udp` or `tcp`
+  explicitly is plain DNS, not a fallback from an encrypted resolver.
+- `via` is required: name a node, `select`, `fallback` or `url-test` group,
+  or explicitly choose `DIRECT` (no proxy detour) or `REJECT`. A proxy
+  detour cannot reach `DIRECT`, even through a nested group or node
+  chain. `smart`, `load-balance` and `pick: speed` are not allowed in its
+  path: they could choose a different member for DNS and traffic or undo
+  a manual `REJECT`. Automatic groups can fail over **within that group**
+  and can select different members by network protocol; use `select`
+  for one fixed choice. A saved member that disappears blocks that
+  selector until it is picked again. The proxy must support the server's
+  network (for example UDP for DoQ).
+- A matched resolver has no backup DNS server. Transport errors return
+  `SERVFAIL` or fail the connection. An unreachable member never turns
+  its DNS query into `dns.direct`, `dns.remote`, system DNS or a query to
+  another destination. Linker bypasses its DNS cache for named
+  policies; proxy-bound answers have TTL zero. This does not invalidate
+  addresses already held by an app.
+- This binds **DNS**, not the business routing rule. Put the service
+  domain rules ahead of any broader rules that would match them, and
+  point them to the same group. Changing only `MATCH` does not affect the
+  DNS detour; switching the whole app to global or direct mode still
+  changes business routing. For a proxy request that provides a
+  hostname, Linker uses the named resolver before forwarding the
+  connection. An already-numeric connection is not resolved again.
+- Keep company DNS and MagicDNS explicit and before broad rules.
+  `tun_preserve_tailscale` keeps the existing interface-bound Quad100
+  UDP/TCP handling on macOS. The MagicDNS addresses do not accept a proxy
+  detour. A `RULE-SET` or `GEOSITE` match before or in a named policy
+  needs a downloaded **domain-only** rule set, so DNS packets and
+  connection lookups see the same matches. For the example, first run
+  `linker ruleset update --name geosite-cn` against that Linker instance.
+  For a custom list, register it, then use `linker rulelist update --name
+  <name>`. Linker validates and holds the checked data fixed for each
+  start; changed data is revalidated on reload.
+- Fixed IP entries in `dns.hosts` still take precedence. Linker rejects a
+  hosts alias that could overlap a named policy (including its target),
+  rather than pass a rewritten hostname to an unbound lookup. With a
+  set-based policy Linker cannot rule out overlap. Use a fixed hosts IP
+  or remove the alias before installing that policy.
+
+Edit named servers in **Settings → Advanced · DNS → Named DNS resolvers**,
+then select one in **DNS by domain**, or use
+`linker dns resolver-set --name claude-doh --url https://1.1.1.1/dns-query --via Claude`
+and `linker dns policy-add --match anthropic.com --resolver claude-doh`.
+Remove references before `linker dns resolver-remove --name claude-doh`.
+See the [setup walkthrough](named-dns-resolver-guide.md) for UI, profile and
+CLI instructions, and the [verification and migration guide](testing/named-dns-resolvers.md)
+for the compiled config, entry-point limits and bridge rollback steps.
 
 ### Order, and Fake IP
 
 Linker's DNS checks, in this order:
 
 1. `dns.hosts` (fixed answers);
-2. `dns.policy` (the chosen server's real answer);
+2. `dns.policy` (the chosen server's real answer, or failure);
 3. in enhanced mode with Fake IP: local names (`.lan`, `.local`, `.localdomain`, `.home.arpa`, `.ts.net`);
 4. names that `DOMAIN`, `DOMAIN-SUFFIX` or `GEOSITE` rules send `DIRECT`: the direct resolver;
 5. with Fake IP and IP rules: the direct resolver, keeping its answer only when an IP rule covers it;
 6. with Fake IP: a fake address; otherwise the remote resolver (or direct, without one).
 
-So hosts and per-domain names always get real answers, never fake ones (an alias gets a fake IP on purpose, see above). `linker dns query --name <domain>` (also in Settings and over MCP) shows which step answers a name, the server, the answer and whether it is a fake IP. `GEOSITE` and `RULE-SET` entries cannot be checked offline; the explanation lists them.
+So hosts and per-domain names can get real answers before Fake IP (an alias
+gets a fake IP on purpose, see above). `linker dns query --name <domain>` (also
+in Settings and over MCP) shows Linker's rule explanation and the active
+core's answer when available. It reports the configured `via`, not a
+measurement of the actual member. `GEOSITE` and `RULE-SET` entries cannot
+be checked by the offline explanation, which lists them under `uncertain`.
 
 Edit these in the app (Settings → Advanced · DNS) or with `linker dns host-set`, `dns host-remove`, `dns policy-add` and `dns policy-remove`.
 
@@ -589,8 +689,12 @@ are not opened. RULE-SET and DOMAIN-SET HTTP(S) resources become list-format rul
 sets, also when nested in logical conditions. A missing FINAL adds MATCH with a
 warning; entries after FINAL are skipped.
 
-Host address/alias entries map to dns.hosts; server: entries map to dns.policy.
-dns-server maps to dns.direct and proxy-test-url to test_url. These are settings
+Host address/alias entries map to `dns.hosts`; supported `server:` entries map
+to legacy `dns.policy`. `dns-server` maps to `dns.direct` and `proxy-test-url`
+to `test_url`. Global `encrypted-dns-server` and dynamic
+`encrypted-dns-follow-outbound-mode` settings are reported, not translated
+to an independent `via`; an affected encrypted `[Host]` entry is not
+imported as a direct resolver. These are settings
 of this computer: they are offered, not applied (see below). MITM,
 Script, Rewrite sections and unmapped parameters are reported with section/line
 locations. No diagnostic includes original credential or resource URL values.
@@ -603,7 +707,8 @@ Importing a whole Clash or Surge configuration (including migration) replaces th
 routing configuration only: nodes, groups, rules, rule sets and chains. Settings
 that belong to this computer are kept: mode, the global policy, listen and
 browser listen addresses, LAN access, enhanced mode (`tun`, `fake_ip`,
-`tun_preserve_tailscale`), `test_url`, DNS (remote, direct, hosts and policy),
+`tun_preserve_tailscale`), `test_url`, DNS (remote, direct, hosts, named
+servers and policies),
 nicknames, network policies, the sources in use (`lines_from`, `lines_off`) and the Android per-app VPN (`android`). Subscriptions are kept too, and so are [overrides](#overrides): they are applied to the imported routing, and the preview lists each with what of it no longer matches (a rule it deletes that the configuration does not have, say). An override that no longer fits at all (a rule naming a group the configuration does not have, a group name it now uses) does not stop the import: it is switched off (`enabled: false`, its operations kept) and the preview says why; fix it and switch it on again.
 
 When the imported configuration sets one of these to something else, the result
@@ -620,8 +725,20 @@ the `override` field of the API, or the checkbox in the app. Keys that can be ta
 | `dns.hosts` | `hosts` | `[Host]` addresses and aliases |
 | `dns.policy` | `dns.nameserver-policy` | `[Host]` `server:` entries |
 
-For `dns.hosts` and `dns.policy` the result shows entry counts; URLs are shown
-without user info or query. Listen addresses and LAN access are never taken from
+Taking `dns.policy` also takes the imported named servers it uses. If the
+existing DNS configuration is kept, imports that would break a resolver's
+outbound reference are refused; Linker does not redirect it to another
+group. For Clash/Mihomo, an IP-based `nameserver-policy` endpoint with a
+simple `#<known outbound>` or `#DIRECT` can become a named resolver.
+`#RULES`, NIC bindings, combined/unknown fragment options, dynamic egress
+without an explicit outbound, and multi-server entries with egress
+directives are reported and skipped, not imported with the outbound
+stripped. Legacy direct-only lists still take the first server, with a
+warning. Unsupported global DNS settings such as `proxy-server-nameserver`
+are reported separately.
+
+For `dns.hosts` and `dns.policy` the result shows entry counts. Listen
+addresses and LAN access are never taken from
 another configuration: its ports are rarely right for this computer.
 
 Before this, a Clash import reset mode, enhanced mode, the test URL and other

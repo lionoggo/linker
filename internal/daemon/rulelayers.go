@@ -1,5 +1,7 @@
 package daemon
 
+import "github.com/chenhg5/linker/internal/profile"
+
 // Which layer a connection's rule belongs to (GET /v1/requests): the core
 // reports the rule a connection matched by its text; the build knows, for
 // each of the config's route rules, its text (core.RuleChecker) and the
@@ -35,14 +37,18 @@ func ruleLayers(names []string, origin []int, layerOf func(int) string) map[stri
 //
 // A service check needs a core that stays up: a start or reload stops
 // it, so its lines do not come back failed (and cached so) mid-reload.
-func (s *Service) startCore(cfg []byte) error {
+func (s *Service) startCore(cfg []byte, previous ...*profile.Profile) error {
 	s.stopUnlockRun()
 	if err := s.core.Start(cfg); err != nil {
-		return err
+		return s.failDNSReload(err, s.builtNamedDNS, previous...)
 	}
 	s.noteGeoSets(s.builtGeo)
+	s.compiledFiles = s.builtFiles
 	m := s.builtRules
 	s.runRules.Store(&m)
+	s.runNamedDNS, s.runDNSRevision = s.builtNamedDNS, s.rev
+	s.dnsReloadSuspended = false
+	s.runDNSGeneration++
 	return nil
 }
 

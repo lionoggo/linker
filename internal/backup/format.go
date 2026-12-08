@@ -16,6 +16,7 @@ import (
 	"reflect"
 	"slices"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/chenhg5/linker/internal/node"
@@ -205,6 +206,10 @@ func urlFields(p *profile.Profile) map[string]*string {
 	for i := range p.DNS.Policy {
 		m[fmt.Sprintf("dns.policy.%d", i)] = &p.DNS.Policy[i].Server
 	}
+	for i := range p.DNS.Servers {
+		s := &p.DNS.Servers[i]
+		m["dns.servers:"+s.Name] = &s.URL
+	}
 	for i := range p.Groups {
 		m["group_url:"+p.Groups[i].Name] = &p.Groups[i].URL
 	}
@@ -212,12 +217,26 @@ func urlFields(p *profile.Profile) map[string]*string {
 }
 func isURL(v string) bool { u, err := url.Parse(v); return err == nil && u.Scheme != "" }
 
+func uniqueDNSResolverNames(p *profile.Profile) bool {
+	seen := make(map[string]bool, len(p.DNS.Servers))
+	for _, s := range p.DNS.Servers {
+		if seen[s.Name] {
+			return false
+		}
+		seen[s.Name] = true
+	}
+	return true
+}
+
 // Export makes a document of p, the group choices and the modules (nil:
 // none kept, as in a backup from before modules were).
 func Export(p *profile.Profile, selected map[string]string, mods []Module, secrets bool) (*Document, error) {
 	cp, err := normalize(p)
 	if err != nil {
 		return nil, err
+	}
+	if !uniqueDNSResolverNames(cp) {
+		return nil, errors.New("backup contains duplicate DNS resolver names")
 	}
 	d := &Document{Format: Format, Version: Version, CreatedAt: time.Now().UTC(), IncludesSecrets: secrets, Salt: ID(), Profile: cp, Selected: maps.Clone(selected), Modules: cloneModules(mods)}
 	if secrets {
@@ -244,7 +263,7 @@ func Export(p *profile.Profile, selected map[string]string, mods []Module, secre
 	keys := slices.Sorted(maps.Keys(fields))
 	for _, k := range keys {
 		v := fields[k]
-		if isURL(*v) {
+		if isURL(*v) || strings.HasPrefix(k, "dns.servers:") && *v != "" {
 			d.Omitted = append(d.Omitted, Omission{Kind: "url", Name: k, Identity: digest(d.Salt, *v)})
 			*v = ""
 		}
@@ -325,6 +344,9 @@ func prepareProfile(d *Document, current *profile.Profile) (*profile.Profile, []
 	var p profile.Profile
 	if err := json.Unmarshal(b, &p); err != nil {
 		return nil, nil, nil, errors.New("invalid profile in backup")
+	}
+	if !uniqueDNSResolverNames(&p) {
+		return nil, nil, nil, errors.New("backup contains duplicate DNS resolver names")
 	}
 	if d.IncludesSecrets {
 		if len(d.Omitted) != 0 {
@@ -407,8 +429,8 @@ func prepareProfile(d *Document, current *profile.Profile) (*profile.Profile, []
 	}
 	issues = append(issues, ovIssues...)
 	fields, old := urlFields(&p), urlFields(cur)
-	for _, v := range fields {
-		if isURL(*v) {
+	for key, v := range fields {
+		if isURL(*v) || strings.HasPrefix(key, "dns.servers:") && *v != "" {
 			return nil, nil, nil, errors.New("public backup contains an unredacted URL")
 		}
 	}
@@ -421,6 +443,11 @@ func prepareProfile(d *Document, current *profile.Profile) (*profile.Profile, []
 			return nil, nil, nil, errors.New("invalid URL omission metadata")
 		}
 		orig, found := old[o.Name]
+		if name, named := strings.CutPrefix(o.Name, "dns.servers:"); named {
+			from, _ := cur.DNS.Resolver(name)
+			to, _ := p.DNS.Resolver(name)
+			found = found && from.Via == to.Via
+		}
 		if !found || digest(d.Salt, *orig) != o.Identity {
 			issues = append(issues, "setting: "+o.Name)
 		} else {

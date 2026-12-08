@@ -77,7 +77,7 @@ func (s *Service) SetLinesFrom(req api.LinesFromRequest) (api.Change, error) {
 	}
 	main := p.MainGroup()
 	moved := ""
-	if g, ok := r.Group(main); ok && g.Type == profile.GroupSelect {
+	if g, ok := r.Group(main); ok && g.Type == profile.GroupSelect && !r.DNSDetourPolicies()[main] {
 		if cur := s.st.Selected[main]; cur != "" && !slices.Contains(g.Members, cur) {
 			moved = s.fastestLine(g.Members, r.Sources)
 		}
@@ -147,6 +147,9 @@ func (s *Service) keepMainLine() *api.Selection {
 		return nil
 	}
 	main := s.prof.MainGroup()
+	if r.DNSDetourPolicies()[main] {
+		return nil // a lost protected selection must remain blocked
+	}
 	if _, overlaid := s.netOv.sel[main]; overlaid {
 		return nil // a network policy chooses this group's line now
 	}

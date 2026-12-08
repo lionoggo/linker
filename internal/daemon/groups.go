@@ -87,6 +87,11 @@ func groupRefs(p *profile.Profile, g string) []string {
 	if p.Global == g {
 		refs = append(refs, "global policy")
 	}
+	for _, s := range p.DNS.Servers {
+		if s.Via == g {
+			refs = append(refs, "DNS resolver "+s.Name)
+		}
+	}
 	for _, np := range p.NetworkPolicies {
 		if _, ok := np.Select[g]; ok {
 			refs = append(refs, "network policy "+np.Name)

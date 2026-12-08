@@ -58,23 +58,30 @@ type DiagUnlock struct {
 // with their address but any URL path is masked (a DoH path can be an
 // account ID); hosts and per-domain DNS are counted, not listed.
 type DiagSettings struct {
-	Listen        string   `json:"listen"`
-	BrowserListen string   `json:"browser_listen,omitempty"`
-	SOCKSListen   string   `json:"socks_listen,omitempty"`
-	HTTPListen    string   `json:"http_listen,omitempty"`
-	IPv6          *bool    `json:"ipv6,omitempty"` // false when turned off; absent when on
-	TUNStack      string   `json:"tun_stack,omitempty"`
-	TUNMTU        int      `json:"tun_mtu,omitempty"`
-	TUNStrict     *bool    `json:"tun_strict_route,omitempty"` // false when turned off; absent when on
-	AllowLAN      bool     `json:"allow_lan"`
-	WebPassword   bool     `json:"web_password"` // a LAN web UI password is set
-	TestURL       string   `json:"test_url,omitempty"`
-	FakeIP        *bool    `json:"fake_ip,omitempty"`
-	DNSRemote     []string `json:"dns_remote"`
-	DNSDirect     []string `json:"dns_direct"`
-	DNSHosts      int      `json:"dns_hosts"`
-	DNSPolicy     int      `json:"dns_policy"`
-	LogLevel      string   `json:"log_level"`
+	Listen        string          `json:"listen"`
+	BrowserListen string          `json:"browser_listen,omitempty"`
+	SOCKSListen   string          `json:"socks_listen,omitempty"`
+	HTTPListen    string          `json:"http_listen,omitempty"`
+	IPv6          *bool           `json:"ipv6,omitempty"` // false when turned off; absent when on
+	TUNStack      string          `json:"tun_stack,omitempty"`
+	TUNMTU        int             `json:"tun_mtu,omitempty"`
+	TUNStrict     *bool           `json:"tun_strict_route,omitempty"` // false when turned off; absent when on
+	AllowLAN      bool            `json:"allow_lan"`
+	WebPassword   bool            `json:"web_password"` // a LAN web UI password is set
+	TestURL       string          `json:"test_url,omitempty"`
+	FakeIP        *bool           `json:"fake_ip,omitempty"`
+	DNSRemote     []string        `json:"dns_remote"`
+	DNSDirect     []string        `json:"dns_direct"`
+	DNSHosts      int             `json:"dns_hosts"`
+	DNSPolicy     int             `json:"dns_policy"`
+	DNSServers    []DiagDNSServer `json:"dns_servers,omitempty"`
+	LogLevel      string          `json:"log_level"`
+}
+
+// DiagDNSServer names the resolver and its policy, never its endpoint.
+type DiagDNSServer struct {
+	Name string `json:"name"`
+	Via  string `json:"via"`
 }
 
 // DiagProfile is the profile's shape: names and counts only.

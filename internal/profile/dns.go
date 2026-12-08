@@ -1,11 +1,13 @@
 package profile
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"net/netip"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -67,7 +69,130 @@ type DNSPolicy struct {
 	Match string `yaml:"match" json:"match"`
 	// Server is a DNS address as in dns.direct (udp, tcp, tls, https, quic,
 	// h3, or "system"), or "direct" / "remote" for those resolvers.
-	Server string `yaml:"server" json:"server"`
+	Server string `yaml:"server,omitempty" json:"server,omitempty"`
+	// Resolver names a dns.servers entry instead of a Server address.
+	// Older Linker builds reject this policy's missing server rather
+	// than accidentally treating the resolver name as a DNS hostname.
+	Resolver string `yaml:"resolver,omitempty" json:"resolver,omitempty"`
+}
+
+func (p *DNSPolicy) UnmarshalYAML(n *yaml.Node) error {
+	if err := dnsYAMLFields(n, "DNS policy", "match", "server", "resolver"); err != nil {
+		return err
+	}
+	type fields DNSPolicy
+	if err := n.Decode((*fields)(p)); err != nil {
+		return fmt.Errorf("DNS policy fields must be strings")
+	}
+	return nil
+}
+
+func (p *DNSPolicy) UnmarshalJSON(b []byte) error {
+	type fields DNSPolicy
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode((*fields)(p)); err != nil {
+		return fmt.Errorf("DNS policy: expected match and either server or resolver")
+	}
+	return nil
+}
+
+// DNSServer is a named resolver with an explicit outbound, independent of
+// the traffic final policy. URL is sensitive configuration, not a label.
+type DNSServer struct {
+	Name string `yaml:"name" json:"name"`
+	URL  string `yaml:"url" json:"url"`
+	Via  string `yaml:"via" json:"via"`
+}
+
+func (s *DNSServer) UnmarshalYAML(n *yaml.Node) error {
+	if err := dnsYAMLFields(n, "DNS resolver", "name", "url", "via"); err != nil {
+		return err
+	}
+	type fields DNSServer
+	if err := n.Decode((*fields)(s)); err != nil {
+		return fmt.Errorf("DNS resolver fields must be strings")
+	}
+	return nil
+}
+
+func (s *DNSServer) UnmarshalJSON(b []byte) error {
+	type fields DNSServer
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode((*fields)(s)); err != nil {
+		return fmt.Errorf("DNS resolver: expected name, url and via")
+	}
+	return nil
+}
+
+func (d *DNS) UnmarshalYAML(n *yaml.Node) error {
+	if err := dnsYAMLFields(n, "dns", "direct", "remote", "hosts", "servers", "policy"); err != nil {
+		return err
+	}
+	type fields DNS
+	if err := n.Decode((*fields)(d)); err != nil {
+		if _, badType := err.(*yaml.TypeError); badType {
+			// yaml.v3 quotes malformed scalar values, which may be private URLs.
+			return fmt.Errorf("dns on line %d: expected lists for direct, remote, servers and policy, and a mapping for hosts", n.Line)
+		}
+		return err
+	}
+	return nil
+}
+
+func (d *DNS) UnmarshalJSON(b []byte) error {
+	type fields DNS
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode((*fields)(d)); err != nil {
+		return fmt.Errorf("dns: expected only direct, remote, hosts, servers and policy")
+	}
+	return nil
+}
+
+func dnsYAMLFields(n *yaml.Node, what string, fields ...string) error {
+	seen := map[*yaml.Node]bool{}
+	var check func(*yaml.Node) error
+	check = func(n *yaml.Node) error {
+		if seen[n] {
+			return nil // yaml.v3 itself rejects circular aliases when decoding.
+		}
+		seen[n] = true
+		if n.Kind != yaml.MappingNode {
+			return fmt.Errorf("%s on line %d must be a mapping", what, n.Line)
+		}
+		for i := 0; i < len(n.Content); i += 2 {
+			key := n.Content[i]
+			if key.Tag == "!!merge" {
+				items := []*yaml.Node{n.Content[i+1]}
+				if items[0].Kind == yaml.SequenceNode {
+					items = items[0].Content
+				}
+				for _, item := range items {
+					if item.Kind == yaml.AliasNode {
+						item = item.Alias
+					}
+					if err := check(item); err != nil {
+						return err
+					}
+				}
+			} else if !slices.Contains(fields, key.Value) {
+				return fmt.Errorf("%s on line %d: expected only %s", what, key.Line, strings.Join(fields, ", "))
+			}
+		}
+		return nil
+	}
+	return check(n)
+}
+
+func (d DNS) Resolver(name string) (DNSServer, bool) {
+	for _, s := range d.Servers {
+		if s.Name == name {
+			return s, true
+		}
+	}
+	return DNSServer{}, false
 }
 
 // DNS policy match kinds.
@@ -114,7 +239,8 @@ func NormalizeDNSMatch(m string) string {
 	m = strings.ToLower(m)
 	for _, p := range []string{"+.", "*.", "."} {
 		if strings.HasPrefix(m, p) {
-			return strings.TrimPrefix(m, p)
+			m = strings.TrimPrefix(m, p)
+			break
 		}
 	}
 	return strings.TrimSuffix(m, ".")
@@ -144,6 +270,11 @@ func (d *DNS) Normalize() {
 	for i := range d.Policy {
 		d.Policy[i].Match = NormalizeDNSMatch(d.Policy[i].Match)
 		d.Policy[i].Server = strings.TrimSpace(d.Policy[i].Server)
+		d.Policy[i].Resolver = strings.TrimSpace(d.Policy[i].Resolver)
+	}
+	for i := range d.Servers {
+		s := &d.Servers[i]
+		s.Name, s.URL, s.Via = strings.TrimSpace(s.Name), strings.TrimSpace(s.URL), strings.TrimSpace(s.Via)
 	}
 }
 
@@ -334,14 +465,128 @@ func CheckDNSServer(addr string) error {
 	}
 	u, err := url.Parse(addr)
 	if err != nil || u.Hostname() == "" {
-		return fmt.Errorf("DNS server %q: want an address such as 1.1.1.1, tls://8.8.8.8 or https://1.1.1.1/dns-query", addr)
+		return fmt.Errorf("want a DNS address such as 1.1.1.1, tls://8.8.8.8 or https://1.1.1.1/dns-query")
 	}
 	switch u.Scheme {
 	case "udp", "tcp", "tls", "https", "quic", "h3":
 	default:
-		return fmt.Errorf("DNS server %q: scheme %q, want udp, tcp, tls, https, quic or h3", addr, u.Scheme)
+		return fmt.Errorf("unsupported DNS scheme %q; want udp, tcp, tls, https, quic or h3", u.Scheme)
 	}
 	return nil
+}
+
+func validDNSResolverName(s string) bool {
+	if s == "" || len(s) > 64 || strings.EqualFold(s, DNSServerDirect) || strings.EqualFold(s, DNSServerRemote) {
+		return false
+	}
+	for i, ch := range s {
+		if !(ch >= 'a' && ch <= 'z' || ch >= 'A' && ch <= 'Z' || ch >= '0' && ch <= '9' || i > 0 && (ch == '-' || ch == '_')) {
+			return false
+		}
+	}
+	return true
+}
+
+func dnsURLScheme(raw string) string {
+	scheme, _, ok := strings.Cut(raw, "://")
+	if !ok {
+		return ""
+	}
+	return strings.ToLower(scheme)
+}
+
+// ParseDNSResolverURL accepts the dialable transports with an IP literal.
+// A hostname would need another resolver, independently of the DNS policy.
+// Do not include the URL (even malformed) in errors: its path can be secret.
+func ParseDNSResolverURL(raw, via string) (*url.URL, error) {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" || u.User != nil || u.ForceQuery || u.RawQuery != "" || strings.Contains(raw, "#") {
+		return nil, fmt.Errorf("want a DNS URL without user info, query or fragment")
+	}
+	switch u.Scheme {
+	case "udp", "tcp", "tls", "quic", "https", "h3":
+	default:
+		return nil, fmt.Errorf("want a udp, tcp, tls, quic, https or h3 DNS URL")
+	}
+	ip, err := netip.ParseAddr(u.Hostname())
+	if err != nil || ip.Zone() != "" || ip.Is6() && !strings.HasPrefix(u.Host, "[") {
+		return nil, fmt.Errorf("want a unicast IP literal in the DNS URL (no bootstrap resolver)")
+	}
+	ip = ip.Unmap()
+	if ip.IsUnspecified() || ip.IsMulticast() || ip.String() == "255.255.255.255" {
+		return nil, fmt.Errorf("want a unicast IP literal in the DNS URL (no bootstrap resolver)")
+	}
+	if ip == netip.MustParseAddr("100.100.100.100") || ip == netip.MustParseAddr("fd7a:115c:a1e0::53") {
+		if via != PolicyDirect || (u.Scheme != "udp" && u.Scheme != "tcp") {
+			return nil, fmt.Errorf("Tailscale MagicDNS requires UDP or TCP and via DIRECT")
+		}
+	}
+	if port := u.Port(); port != "" || strings.HasSuffix(u.Host, ":") {
+		if n, err := strconv.ParseUint(port, 10, 16); err != nil || n == 0 {
+			return nil, fmt.Errorf("DNS port must be between 1 and 65535")
+		}
+	}
+	if u.Path != "" && u.Scheme != "https" && u.Scheme != "h3" {
+		return nil, fmt.Errorf("only HTTPS and HTTP/3 DNS URLs may contain a path")
+	}
+	if u.Path == "/…" {
+		return nil, fmt.Errorf("enter the full DNS URL, not its masked display value")
+	}
+	return u, nil
+}
+
+// DNSDetourPolicies returns the nodes and groups a named DNS detour can
+// dial, including nested members and node chains. It also visits built-ins
+// so validation can detect a path to DIRECT, not just a top-level member.
+func (r *Resolved) DNSDetourPolicies() map[string]bool {
+	next := make(map[string][]string, len(r.Groups)+len(r.Chains))
+	for _, g := range r.Groups {
+		next[g.Name] = g.Members
+	}
+	for node, via := range r.Chains {
+		next[node] = []string{via}
+	}
+	seen := map[string]bool{}
+	var visit func(string)
+	visit = func(name string) {
+		if seen[name] {
+			return
+		}
+		seen[name] = true
+		for _, n := range next[name] {
+			visit(n)
+		}
+	}
+	for _, s := range r.DNS.Servers {
+		if s.Via != "" && s.Via != PolicyDirect {
+			visit(s.Via)
+		}
+	}
+	return seen
+}
+
+func (r *Resolved) checkDNSDetours(policies map[string]string) []error {
+	var errs []error
+	for i, s := range r.DNS.Servers {
+		if s.Via == "" {
+			errs = append(errs, fmt.Errorf("dns.servers[%d]: via is required (a node, group, DIRECT or REJECT)", i))
+		} else if _, ok := policies[s.Via]; !ok {
+			errs = append(errs, fmt.Errorf("dns.servers[%d]: via does not name a known node or group", i))
+		}
+	}
+	protected := r.DNSDetourPolicies()
+	if protected[PolicyDirect] {
+		errs = append(errs, fmt.Errorf("dns.servers: a proxy detour can reach DIRECT through a group or node chain; remove that member or set via: DIRECT explicitly"))
+	}
+	for _, g := range r.Groups {
+		if protected[g.Name] && (g.Type == GroupLoadBalance || g.Type == GroupSmart) {
+			errs = append(errs, fmt.Errorf("dns.servers: group %q chooses by destination; use a node or a select, fallback or url-test group for shared DNS and traffic egress", g.Name))
+		}
+		if protected[g.Name] && g.Pick == PickSpeed {
+			errs = append(errs, fmt.Errorf("dns.servers: group %q uses background speed picking; remove pick: speed to keep an explicit REJECT selection", g.Name))
+		}
+	}
+	return errs
 }
 
 // checkDNS validates hosts and DNS policies of p.
@@ -357,6 +602,19 @@ func (p *Profile) checkDNS(ruleSets map[string]bool) ([]HostEntry, []error) {
 			errs = append(errs, fmt.Errorf("dns.direct: %w", err))
 		}
 	}
+	servers := map[string]bool{}
+	for i, s := range p.DNS.Servers {
+		switch {
+		case !validDNSResolverName(s.Name):
+			errs = append(errs, fmt.Errorf("dns.servers[%d]: name must be a unique short identifier (letters, digits, hyphen or underscore; not direct or remote)", i))
+		case servers[s.Name]:
+			errs = append(errs, fmt.Errorf("dns.servers[%d]: duplicate resolver name %q", i, s.Name))
+		}
+		servers[s.Name] = true
+		if _, err := ParseDNSResolverURL(s.URL, s.Via); err != nil {
+			errs = append(errs, fmt.Errorf("dns.servers[%d]: %w", i, err))
+		}
+	}
 	for i, pol := range p.DNS.Policy {
 		kind, v := pol.SplitMatch()
 		switch {
@@ -367,9 +625,18 @@ func (p *Profile) checkDNS(ruleSets map[string]bool) ([]HostEntry, []error) {
 		case kind == DNSMatchRuleSet && !ruleSets[v]:
 			errs = append(errs, fmt.Errorf("dns.policy[%d]: unknown rule set %q", i, v))
 		}
-		switch pol.Server {
-		case DNSServerDirect, DNSServerRemote:
-		default:
+		switch {
+		case pol.Resolver != "" && pol.Server != "":
+			errs = append(errs, fmt.Errorf("dns.policy[%d]: set only one of server or resolver", i))
+		case pol.Resolver != "":
+			if !servers[pol.Resolver] {
+				errs = append(errs, fmt.Errorf("dns.policy[%d]: unknown resolver", i))
+			}
+		case pol.Server != DNSServerDirect && pol.Server != DNSServerRemote:
+			if _, fragment, ok := strings.Cut(pol.Server, "#"); ok && fragment != "" {
+				errs = append(errs, fmt.Errorf("dns.policy[%d]: URL fragments do not select an outbound; use a named resolver with via, or remove the fragment to keep the previous direct behavior", i))
+				continue
+			}
 			if err := CheckDNSServer(pol.Server); err != nil {
 				errs = append(errs, fmt.Errorf("dns.policy[%d]: %w", i, err))
 			}

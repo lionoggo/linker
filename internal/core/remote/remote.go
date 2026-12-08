@@ -60,7 +60,8 @@ type (
 		Running       bool
 		// Linker is the helper's Linker version: an app of another
 		// version reinstalls it.
-		Linker string
+		Linker   string
+		NamedDNS bool `json:",omitempty"`
 	}
 	errResp struct{ Error string }
 	logsReq struct {
@@ -114,7 +115,8 @@ func Handler(c core.Core) http.Handler {
 		return s, nil
 	}
 	h("/info", func(*http.Request) (any, error) {
-		return infoResp{Name: c.Name(), Version: c.Version(), Running: c.Running(), Linker: version.Version}, nil
+		dns, ok := c.(core.NamedDNSCapability)
+		return infoResp{Name: c.Name(), Version: c.Version(), Running: c.Running(), Linker: version.Version, NamedDNS: ok && dns.SupportsNamedDNS()}, nil
 	})
 	h("/network-state", func(*http.Request) (any, error) {
 		if n, ok := c.(interface {
@@ -145,6 +147,12 @@ func Handler(c core.Core) http.Handler {
 		return struct{}{}, c.Start(q.Config)
 	})
 	h("/stop", func(*http.Request) (any, error) { return struct{}{}, c.Stop() })
+	h("/suspend-dns-reload", func(*http.Request) (any, error) {
+		if s, ok := c.(core.DNSReloadSuspender); ok {
+			return struct{}{}, s.SuspendDNSReload()
+		}
+		return nil, errors.New("core cannot suspend DNS after a failed reload")
+	})
 	h("/groups", func(*http.Request) (any, error) { return c.Groups() })
 	h("/select", func(r *http.Request) (any, error) {
 		var q selectReq
@@ -379,6 +387,13 @@ func (c *Client) Logs(ctx context.Context, since int64, level string) ([]core.Nu
 // Ping reports whether the helper answers.
 func (c *Client) Ping(ctx context.Context) error { return c.call(ctx, "/info", nil, nil) }
 
+// SupportsNamedDNSContext is false for helpers released before this capability.
+func (c *Client) SupportsNamedDNSContext(ctx context.Context) (bool, error) {
+	var i infoResp
+	err := c.call(ctx, "/info", nil, &i)
+	return i.NamedDNS, err
+}
+
 func (c *Client) info() infoResp {
 	var i infoResp
 	_ = c.quick("/info", nil, &i)
@@ -395,6 +410,17 @@ func (c *Client) Name() string {
 func (c *Client) Version() string { return c.info().Version }
 
 func (c *Client) Running() bool { return c.info().Running }
+
+func (c *Client) RunningContext(ctx context.Context) (bool, error) {
+	var i struct{ Running *bool }
+	if err := c.call(ctx, "/info", nil, &i); err != nil {
+		return false, err
+	}
+	if i.Running == nil {
+		return false, errors.New("Linker Helper: missing core status")
+	}
+	return *i.Running, nil
+}
 
 // StartTimeout bounds a start (and a config check) in the helper. The
 // first start there can take a while: the helper keeps its own cache, so
@@ -413,6 +439,8 @@ func (c *Client) Check(config []byte) error { return c.slow("/check", startReq{C
 func (c *Client) Start(config []byte) error { return c.slow("/start", startReq{Config: config}, nil) }
 
 func (c *Client) Stop() error { return c.quick("/stop", nil, nil) }
+
+func (c *Client) SuspendDNSReload() error { return c.quick("/suspend-dns-reload", nil, nil) }
 
 func (c *Client) Groups() ([]core.GroupState, error) {
 	var g []core.GroupState

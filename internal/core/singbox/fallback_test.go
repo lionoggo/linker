@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/sagernet/sing-box/adapter"
+	"github.com/sagernet/sing-box/common/interrupt"
 	"github.com/sagernet/sing-box/log"
 	N "github.com/sagernet/sing/common/network"
 
@@ -96,6 +98,27 @@ func TestFallbackSelection(t *testing.T) {
 	}
 	if g.Selected("").Tag() != "A" {
 		t.Fatal("canceled connections counted as failures")
+	}
+}
+
+func TestNamedDNSFallbackClosesPreviousMember(t *testing.T) {
+	f := newTestFallback("A", "B")
+	f.dnsConns = map[string]*interrupt.Group{N.NetworkTCP: interrupt.NewGroup(), N.NetworkUDP: interrupt.NewGroup()}
+	i, _, old := f.use(context.Background(), N.NetworkTCP)
+	conn, peer := net.Pipe()
+	defer peer.Close()
+	pool := old.NewConn(conn, false)
+	defer pool.Close()
+	for j := 0; j < fallbackMaxFailures; j++ {
+		f.result(context.Background(), i, N.NetworkTCP, errors.New("connection refused"))
+	}
+	i, ob, next := f.use(context.Background(), N.NetworkTCP)
+	if i != 1 || ob.Tag() != "B" || next == old {
+		t.Fatal("DNS would still use the previous fallback generation")
+	}
+	_ = peer.SetReadDeadline(time.Now().Add(time.Second))
+	if _, err := peer.Read(make([]byte, 1)); err != io.EOF {
+		t.Fatalf("pooled DNS connection through previous member was not closed: %v", err)
 	}
 }
 

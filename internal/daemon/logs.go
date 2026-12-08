@@ -238,6 +238,9 @@ func (s *Service) updateLogSecrets() {
 			parts = append(parts, tokenURLParts(d)...)
 			parts = append(parts, dnsAccountID(d)...)
 		}
+		for _, resolver := range s.prof.DNS.Servers {
+			parts = append(parts, urlSecretParts(resolver.URL)...)
+		}
 	}
 	for _, m := range s.st.Modules {
 		parts = append(parts, urlSecretParts(m.URL)...)

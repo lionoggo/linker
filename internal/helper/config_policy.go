@@ -143,6 +143,7 @@ func helperConfigShape() *configShape {
 	for _, typ := range strings.Fields("selector urltest linker-fallback linker-load-balance linker-smart") {
 		outbounds[typ] = configObject("type tag outbounds default url interval idle_timeout tolerance timeout strategy interrupt_exist_connections", nil)
 	}
+	outbounds["linker-fallback"].fields["interrupt_dns_connections"] = configLeaf
 	inbound := configVariants(map[string]*configShape{
 		// The isolated Linux TUN acceptance server also uses this basic inbound.
 		"shadowsocks": configObject("type tag listen listen_port method password", nil),

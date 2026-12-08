@@ -7,7 +7,7 @@ import { useT, type LangPref } from "../i18n";
 import { PageHeader, PageLoad, Segmented, Switch, useToast } from "../components/ui";
 import { EnhancedState, EnhancedSwitch } from "../components/Enhanced";
 import { UpdateRow } from "../components/Update";
-import { DnsHosts, DnsLookup, DnsPolicyList } from "../components/DnsSettings";
+import { DnsHosts, DnsLookup, DnsPolicyList, DnsResolverList } from "../components/DnsSettings";
 import { accents, chooseAccent, getAccent, getTheme, isAccent, setTheme, type Accent, type Theme } from "../theme";
 
 // Field edits a text setting and saves it when the field loses focus or on
@@ -217,14 +217,19 @@ export default function Settings() {
   const save = async (patch: Partial<S>): Promise<boolean> => {
     setBusy(true);
     try {
+      const dnsEdit = "dns_servers" in patch || "dns_policy" in patch;
       const body: S = { ...s, ...patch };
       if (!("launch_at_login" in patch)) delete body.launch_at_login;
       if (!("menu_bar_speed" in patch)) delete body.menu_bar_speed;
       if (!("quick_links_trusted" in patch)) delete body.quick_links_trusted;
       if (!("launch_silently" in patch)) delete body.launch_silently;
       if (!("lightweight_window" in patch)) delete body.lightweight_window;
-      setS({ ...s, ...patch });
-      const ch = await api.putSettings(body);
+      if (!("dns_servers" in patch)) delete body.dns_servers;
+      if (!("dns_policy" in patch)) delete body.dns_policy;
+      // Do not optimistically render a resolver's private URL in the
+      // list. Load the masked response after saving the DNS collections.
+      if (!dnsEdit) setS({ ...s, ...patch });
+      const ch = dnsEdit ? await api.patchSettings({ ...patch, profile_revision: s.profile_revision }) : await api.putSettings(body);
       if (ch.summary_code !== "settings.unchanged" && ch.summary !== "settings unchanged") toast.ok(t("set.saved") + (ch.reloaded ? ` · ${t("prof.reloaded")}` : ""));
       ch.warnings?.forEach((w) => toast.fail(w));
       await load();
@@ -450,6 +455,7 @@ export default function Settings() {
             <Field value={list(s.dns_direct)} width="w-72" label={t("set.dnsDirect")} onCommit={(v) => save({ dns_direct: parse(v) })} />
           </Row>
           <DnsHosts s={s} save={save} busy={busy} />
+          <DnsResolverList s={s} save={save} busy={busy} />
           <DnsPolicyList s={s} save={save} busy={busy} />
           <DnsLookup />
         </section>

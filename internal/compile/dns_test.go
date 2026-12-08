@@ -182,6 +182,113 @@ func TestDNSPolicyServers(t *testing.T) {
 	}
 }
 
+func TestNamedDNSPolicyCompilesIndependentOutbound(t *testing.T) {
+	const y = `
+dns:
+  direct: [system]
+  remote: [https://192.0.2.10/dns-query]
+  servers:
+    - {name: protected-doh, url: "https://192.0.2.11/private%%2Fpath", via: Protected}
+    - {name: direct-doh, url: "https://192.0.2.12/dns-query", via: DIRECT}
+    - {name: tail, url: "udp://100.100.100.100", via: DIRECT}
+  policy:
+    - {match: tail.test, resolver: tail}
+    - {match: corp.test, server: "10.0.0.53"}
+    - {match: service.test, resolver: protected-doh}
+    - {match: local.test, resolver: direct-doh}
+tun_preserve_tailscale: true
+proxies:
+  - {name: A, type: http, server: 192.0.2.1, port: 1080}
+  - {name: B, type: http, server: 192.0.2.2, port: 1080}
+groups:
+  - {name: Protected, type: select, proxies: [A, REJECT]}
+rules:
+  - DOMAIN-SUFFIX,service.test,Protected
+  - MATCH,%s
+`
+	for _, final := range []string{"DIRECT", "B"} {
+		m := build(t, fmt.Sprintf(y, final), Options{Platform: PlatformDarwin})
+		byTag := map[string]obj{}
+		for _, raw := range m["dns"].(obj)["servers"].([]any) {
+			s := raw.(obj)
+			byTag[s["tag"].(string)] = s
+		}
+		protected := byTag[TagDNSResolver+"protected-doh"]
+		direct, tail := byTag[TagDNSResolver+"direct-doh"], byTag[TagDNSResolver+"tail"]
+		if protected["type"] != "https" || protected["detour"] != "Protected" || protected["path"] != "/private%2Fpath" ||
+			protected["domain_resolver"] != nil || direct["detour"] != nil || tail["detour"] != nil || tail["type"] != TypeTailscaleDNS ||
+			byTag[TagDNSPolicy+"1"]["detour"] != nil {
+			t.Fatal("named resolver lost its independent transport, detour or path")
+		}
+		rs := dnsRules(m)
+		if rule := rs[2]; rule["action"] != "route" || rule["server"] != TagDNSResolver+"protected-doh" ||
+			rule["disable_cache"] != true || rule["disable_optimistic_cache"] != true || rule["rewrite_ttl"] != float64(0) {
+			t.Fatalf("a protected DNS policy must choose a single terminal route, without cached answers: %v", rule)
+		}
+		if !strings.Contains(mustJSON(t, m["route"]), `"action":"resolve"`) ||
+			!strings.Contains(mustJSON(t, m["route"]), `"server":"dns-resolver-protected-doh"`) ||
+			m["route"].(obj)["default_domain_resolver"].(obj)["server"] != TagDNSDirect {
+			t.Fatal("connection lookup did not explicitly use the resolver, or changed the bootstrap resolver")
+		}
+	}
+}
+
+func TestNamedDNSRequiresPolicyListData(t *testing.T) {
+	const y = `
+dns:
+  servers: [{name: work, url: "https://192.0.2.1/dns-query", via: REJECT}]
+  policy:
+    - {match: "RULE-SET:work", resolver: work}
+rule_sets:
+  - {name: work, url: "https://example.test/list", format: list}
+`
+	p, err := profile.Parse([]byte(y))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := p.Resolve(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SingBox(r, Options{}); err == nil || !strings.Contains(err.Error(), "download DNS rule set") {
+		t.Fatalf("an empty rule-set stand-in would permit DNS fallback: %v", err)
+	}
+	if _, err := SingBox(r, Options{RuleSetFiles: map[string]LocalRuleSet{"work": {Path: "/test/work.json", Format: "source"}}}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestNamedDNSRejectsOverlappingHostsAlias(t *testing.T) {
+	const y = `
+dns:
+  hosts: {%s}
+  servers: [{name: work, url: "https://192.0.2.1/dns-query", via: REJECT}]
+  policy: [{match: bound.test, resolver: work}]
+`
+	for _, tc := range []struct {
+		hosts string
+		ok    bool
+	}{
+		{`alias.bound.test: upstream.bound.test`, false},
+		{`local.test: upstream.bound.test`, false},
+		{`"*.test": other.invalid`, false},
+		{`local.test: other.invalid`, true},
+		{`alias.bound.test: "192.0.2.9"`, true},
+	} {
+		p, err := profile.Parse([]byte(fmt.Sprintf(y, tc.hosts)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		r, err := p.Resolve(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = SingBox(r, Options{}); (err == nil) != tc.ok || err != nil && !strings.Contains(err.Error(), "hosts alias") {
+			t.Fatalf("alias validation for %s: %v", tc.hosts, err)
+		}
+	}
+}
+
 func TestHostsRouteRules(t *testing.T) {
 	m := build(t, base+dnsProfile, Options{})
 	rs := rules(m)

@@ -459,6 +459,9 @@ func (s *Service) ruleSetFiles(p *profile.Profile) map[string]compile.LocalRuleS
 	for tag := range s.geoIndex() {
 		names = append(names, profile.GeoRuleSetName(tag))
 	}
+	for key := range dnsPolicyRuleSets(p) {
+		names = append(names, key) // includes GeoSite before first start
+	}
 	for _, name := range names {
 		m := s.ruleListMeta(name)
 		if m.Format == "" {
@@ -565,9 +568,9 @@ func writeFileSynced(f string, data []byte) error {
 	return err
 }
 
-// UpdateRuleLists downloads the named lists (all when empty). It reloads
-// the core only when a list gets its first copy or changes format; the
-// core picks up a changed file by itself.
+// UpdateRuleLists downloads the named lists (all when empty). Like
+// UpdateRuleSets it reloads when a list gets its first copy or changes
+// format, or a set frozen for DNS policy changes.
 func (s *Service) UpdateRuleLists(ctx context.Context, names []string) ([]api.RuleListUpdateResult, error) {
 	s.updMu.Lock()
 	defer s.updMu.Unlock()
@@ -583,6 +586,7 @@ func (s *Service) UpdateRuleLists(ctx context.Context, names []string) ([]api.Ru
 		return nil, errorf(api.CodeNotFound, "`linker site list` shows rule lists", "no matching rule list")
 	}
 	results := make([]api.RuleListUpdateResult, 0, len(todo))
+	changed := map[string]bool{}
 	for _, rs := range todo {
 		res := api.RuleListUpdateResult{Name: rs.Name}
 		body, err := s.downloadAny(ctx, rs.URL)
@@ -604,43 +608,15 @@ func (s *Service) UpdateRuleLists(ctx context.Context, names []string) ([]api.Ru
 			s.saveRuleListMeta(rs.Name, m)
 			s.event("rules", "rule list %s: update failed: %s", rs.Name, res.Error)
 		} else {
+			changed[rs.Name] = res.Changed
 			s.event("rules", "rule list %s updated: %d rules (%s)", rs.Name, l.Rules, l.Kind)
 		}
 		results = append(results, res)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	// Only the rule lists count here: new geo copies wait for the next
-	// reload (rulesets.go).
-	if s.compiledFiles != nil && !sameFiles(withoutGeo(s.compiledFiles), withoutGeo(s.ruleSetFiles(s.prof))) {
-		if _, err := s.apply(s.prof, false, sum(api.SumRuleListsUpdated, "rule lists downloaded")); err != nil {
-			return results, err
-		}
-	}
-	return results, nil
-}
-
-// withoutGeo is files without the geo sets' copies.
-func withoutGeo(files map[string]compile.LocalRuleSet) map[string]compile.LocalRuleSet {
-	out := make(map[string]compile.LocalRuleSet, len(files))
-	for k, v := range files {
-		if !profile.IsGeoRuleSet(k) {
-			out[k] = v
-		}
-	}
-	return out
-}
-
-func sameFiles(a, b map[string]compile.LocalRuleSet) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for k, v := range a {
-		if b[k] != v {
-			return false
-		}
-	}
-	return true
+	_, _, err := s.reloadForRuleSetCopies(s.ruleSetTargets(s.prof), changed, false)
+	return results, err
 }
 
 // dueRuleLists are lists to download now: never downloaded, or older than
