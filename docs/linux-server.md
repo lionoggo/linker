@@ -107,6 +107,21 @@ you trust: anyone who reaches it can use your lines.
 Enhanced mode (TUN) is not available for the service: it runs as an
 unprivileged user without capabilities.
 
+## The built-in tailnet on a server
+
+The [built-in tailnet](profile.md#tailnet) runs on a server in normal mode,
+as it does on a desktop without enhanced mode. A login key is kept in the
+secret store; a server has no keychain, so Linker keeps it in its encrypted
+file store under the service's home (`/var/lib/linker`, mode 0600) instead.
+Log in as the service's user, with the key on standard input:
+
+```sh
+sudo -u linker linker --home /var/lib/linker tailscale login --auth-key-stdin < key.txt
+```
+
+The node's identity lives in `/var/lib/linker/tailscale/<name>/state` (0700)
+and is never part of a backup or a diagnostics export.
+
 ## What the web UI shows on a server
 
 The service runs with `--server`, so the web UI hides what needs a desktop:

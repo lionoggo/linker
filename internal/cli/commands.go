@@ -324,7 +324,7 @@ func init() {
 					return nil, &api.Error{Code: api.CodeUnsupported, Message: "the Linker Helper runs on macOS and Linux"}
 				}
 				log.SetOutput(os.Stderr)
-				return nil, helper.Serve(ctx, helper.Options{Socket: paths.Socket, Dir: paths.Dir, OwnerUID: uid, OwnerHome: home, Core: NewCore()})
+				return nil, helper.Serve(ctx, helper.Options{Socket: paths.Socket, Dir: paths.Dir, OwnerUID: uid, OwnerHome: home, Core: NewCore(), Resolver: net.DefaultResolver})
 			},
 		},
 		{
@@ -415,7 +415,34 @@ func init() {
 					}
 					return c.Do(ctx, method, path, in, out)
 				}
-				return nil, mcp.Serve(ctx, e.Stdin, e.Stdout, call)
+				// Sending a local file (send_taildrop) streams it from here,
+				// as the user: the daemon never opens a path of yours.
+				upload := func(ctx context.Context, path string, q url.Values, file string, out any) error {
+					c, err := client.New(e.Home)
+					if err != nil {
+						return err
+					}
+					fi, err := os.Stat(file)
+					if err != nil {
+						return &api.Error{Code: api.CodeNotFound, Message: err.Error(), Suggestion: "pass the path of a regular file"}
+					}
+					if !fi.Mode().IsRegular() {
+						return &api.Error{Code: api.CodeBadRequest, Message: "not a regular file"}
+					}
+					if q.Get("name") == "" {
+						q.Set("name", filepath.Base(file))
+					}
+					if q.Get("dry_run") == "true" {
+						return c.Upload(ctx, path, q, nil, -1, out)
+					}
+					f, err := os.Open(file)
+					if err != nil {
+						return &api.Error{Code: api.CodeNotFound, Message: err.Error()}
+					}
+					defer f.Close()
+					return c.Upload(ctx, path, q, f, fi.Size(), out)
+				}
+				return nil, mcp.Serve(ctx, e.Stdin, e.Stdout, call, mcp.WithUploader(upload))
 			},
 		},
 		{
@@ -1097,6 +1124,7 @@ func init() {
 				{Name: "modules", Kind: KindOnOff, Usage: "a module has a newer version to look at"},
 				{Name: "smart", Kind: KindOnOff, Usage: "a smart group moved to a member that scores better"},
 				{Name: "backup", Kind: KindOnOff, Usage: "scheduled backups keep failing (said once, until one works)"},
+				{Name: "tailnet", Kind: KindOnOff, Usage: "a file arrived over the tailnet, or the tailnet waits for a login"},
 			},
 			Example: "linker notification set --failover --no-temporary",
 			Run: func(ctx context.Context, e *Env) (any, error) {
@@ -1386,7 +1414,7 @@ func init() {
 			Run: get[api.DeviceList]("/v1/devices"),
 			Human: func(w io.Writer, v any) {
 				for _, d := range v.(api.DeviceList).Devices {
-					fmt.Fprintf(w, "%-39s %-20s %d open  ↑%-9s ↓%-9s %s\n", d.IP, d.Name, d.Active, bytes(d.Up), bytes(d.Down), d.Route)
+					fmt.Fprintf(w, "%-39s %-20s %-7s %d open  ↑%-9s ↓%-9s %s\n", d.IP, d.Name, d.Source, d.Active, bytes(d.Up), bytes(d.Down), d.Route)
 				}
 			},
 		},
@@ -1409,6 +1437,255 @@ func init() {
 			Example: "linker device route --ip 192.168.1.50 --via direct --dry-run",
 			Run: func(ctx context.Context, e *Env) (any, error) {
 				return do[api.Change](ctx, e, http.MethodPost, "/v1/devices/route", api.DeviceRoute{IP: e.Str("ip"), Via: e.Str("via"), DryRun: dry(e)})
+			},
+			Human: humanChange,
+		},
+		{
+			Noun: "tailscale", Verb: "status", Summary: "the built-in tailnet: state, login page, this node, peers, exit node, Taildrop folder and settings",
+			Run:   get[api.TailscaleStatus]("/v1/tailscale"),
+			Human: humanTailscale,
+		},
+		{
+			Noun: "tailscale", Verb: "set", DryRun: true,
+			Summary: "change the profile's tailscale block: only the flags given change, a list flag replaces its list; --off removes the block and keeps the node's identity",
+			Flags: []FlagSpec{
+				{Name: "control-url", Kind: KindString, Usage: "coordination server (http:// or https://); empty uses Tailscale's own"},
+				{Name: "hostname", Kind: KindString, Usage: "this node's name in the tailnet (empty: the machine name)"},
+				{Name: "ephemeral", Kind: KindOnOff, Usage: "leave the tailnet when this computer goes offline"},
+				{Name: "accept-routes", Kind: KindOnOff, Usage: "use the subnets other nodes advertise"},
+				{Name: "accept-search-domain", Kind: KindOnOff, Usage: "resolve short MagicDNS names"},
+				{Name: "exit-node", Kind: KindString, Usage: "default exit node: a device name or tailnet address (empty: none)"},
+				{Name: "exit-node-allow-lan-access", Kind: KindOnOff, Usage: "keep the local network reachable while an exit node is in use"},
+				{Name: "advertise-routes", Kind: KindStrings, Usage: "subnet this computer offers the tailnet, e.g. 192.168.1.0/24 (repeatable; '' clears the list)"},
+				{Name: "advertise-exit-node", Kind: KindOnOff, Usage: "offer this computer as an exit node"},
+				{Name: "advertise-tags", Kind: KindStrings, Usage: "ACL tag this node asks for, tag:name (repeatable; '' clears the list)"},
+				{Name: "allow-local-ports", Kind: KindStrings, Usage: "local port tailnet peers may reach (repeatable; '' clears the list)"},
+				{Name: "taildrop-dir", Kind: KindString, Usage: "folder for received files (absolute, or starting with ~/)"},
+				{Name: "off", Kind: KindBool, Usage: "remove the tailscale block from the profile; the node's identity stays until `linker tailscale logout`"},
+			},
+			Example: "linker tailscale set --accept-routes on --allow-local-ports 8080 --dry-run",
+			Run: func(ctx context.Context, e *Env) (any, error) {
+				off := e.Bool("off")
+				for _, name := range []string{"control-url", "hostname", "ephemeral", "accept-routes", "accept-search-domain", "exit-node",
+					"exit-node-allow-lan-access", "advertise-routes", "advertise-exit-node", "advertise-tags", "allow-local-ports", "taildrop-dir"} {
+					if off && e.Has(name) {
+						return nil, &api.Error{Code: api.CodeBadRequest, Message: "--off removes the tailscale block; pass it alone",
+							Suggestion: "run `linker tailscale set --off`, or `linker tailscale logout` to delete this node's identity too"}
+					}
+				}
+				st, err := do[api.TailscaleStatus](ctx, e, http.MethodGet, "/v1/tailscale", nil)
+				if err != nil {
+					return nil, err
+				}
+				status := st.(api.TailscaleStatus)
+				req := api.TailscaleSet{ProfileRevision: status.ProfileRevision, DryRun: dry(e)}
+				if off {
+					req.Off = true
+					return do[api.Change](ctx, e, http.MethodPut, "/v1/tailscale", req)
+				}
+				cfg := profile.Tailscale{}
+				if status.Config != nil {
+					cfg = *status.Config
+				}
+				for _, f := range []struct {
+					name string
+					dst  *bool
+				}{
+					{"ephemeral", &cfg.Ephemeral}, {"accept-routes", &cfg.AcceptRoutes}, {"accept-search-domain", &cfg.AcceptSearchDomain},
+					{"exit-node-allow-lan-access", &cfg.ExitNodeAllowLANAccess}, {"advertise-exit-node", &cfg.AdvertiseExitNode},
+				} {
+					if !e.Has(f.name) {
+						continue
+					}
+					v := e.Str(f.name)
+					if v != "true" && v != "false" {
+						return nil, &api.Error{Code: api.CodeBadRequest, Message: "--" + f.name + " must be on or off"}
+					}
+					*f.dst = v == "true"
+				}
+				if e.Has("control-url") {
+					cfg.ControlURL = e.Str("control-url")
+				}
+				if e.Has("hostname") {
+					cfg.Hostname = e.Str("hostname")
+				}
+				if e.Has("exit-node") {
+					cfg.ExitNode = e.Str("exit-node")
+				}
+				if e.Has("taildrop-dir") {
+					cfg.TaildropDir = e.Str("taildrop-dir")
+				}
+				list := func(name string) []string {
+					var out []string
+					for _, v := range e.Strs(name) {
+						if v = strings.TrimSpace(v); v != "" {
+							out = append(out, v)
+						}
+					}
+					return out
+				}
+				if e.Has("advertise-routes") {
+					cfg.AdvertiseRoutes = list("advertise-routes")
+				}
+				if e.Has("advertise-tags") {
+					cfg.AdvertiseTags = list("advertise-tags")
+				}
+				if e.Has("allow-local-ports") {
+					var ports []int
+					for _, p := range list("allow-local-ports") {
+						n, err := strconv.Atoi(p)
+						if err != nil {
+							return nil, &api.Error{Code: api.CodeBadRequest, Message: "--allow-local-ports takes port numbers",
+								Suggestion: "for example --allow-local-ports 8080 --allow-local-ports 8081"}
+						}
+						ports = append(ports, n)
+					}
+					cfg.AllowLocalPorts = ports
+				}
+				req.Config = &cfg
+				return do[api.Change](ctx, e, http.MethodPut, "/v1/tailscale", req)
+			},
+			Human: humanChange,
+		},
+		{
+			Noun: "tailscale", Verb: "login", DryRun: true,
+			Summary: "log in to the tailnet: with a key it is saved and used once; without one the status shows the login page",
+			Flags:   []FlagSpec{{Name: "auth-key-stdin", Kind: KindBool, Usage: "read the login key from the first line of stdin (it is never passed on the command line)"}},
+			Example: "linker tailscale login --auth-key-stdin < key.txt",
+			Run: func(ctx context.Context, e *Env) (any, error) {
+				req := api.TailscaleLogin{DryRun: dry(e)}
+				if e.Bool("auth-key-stdin") {
+					b, err := io.ReadAll(io.LimitReader(e.Stdin, 4096))
+					if err != nil {
+						return nil, &api.Error{Code: api.CodeBadRequest, Message: "read the login key from stdin: " + err.Error()}
+					}
+					req.AuthKey = strings.TrimSpace(strings.SplitN(string(b), "\n", 2)[0])
+					if req.AuthKey == "" {
+						return nil, &api.Error{Code: api.CodeBadRequest, Message: "no login key on stdin",
+							Suggestion: "pipe it: linker tailscale login --auth-key-stdin < key.txt"}
+					}
+				}
+				return do[api.TailscaleLoginResult](ctx, e, http.MethodPost, "/v1/tailscale/login", req)
+			},
+			Human: humanChange,
+		},
+		{
+			Noun: "tailscale", Verb: "logout", DryRun: true,
+			Summary: "leave the tailnet: deletes this computer's node identity and the saved login key; the next login is a new device",
+			Run: func(ctx context.Context, e *Env) (any, error) {
+				return do[api.Change](ctx, e, http.MethodPost, "/v1/tailscale/logout", api.TailscaleLogout{DryRun: dry(e)})
+			},
+			Human: humanChange,
+		},
+		{
+			Noun: "tailscale", Verb: "exit-node", DryRun: true,
+			Summary: "use a tailnet device as exit node, live (no restart), or none; the choice is kept like a group's",
+			Flags: []FlagSpec{
+				{Name: "peer", Kind: KindString, Usage: "device name, MagicDNS name or tailnet address"},
+				{Name: "none", Kind: KindBool, Usage: "use no exit node"},
+			},
+			Example: "linker tailscale exit-node --peer exit --dry-run",
+			Run: func(ctx context.Context, e *Env) (any, error) {
+				peer, none := strings.TrimSpace(e.Str("peer")), e.Bool("none")
+				if (peer == "") == !none {
+					return nil, &api.Error{Code: api.CodeBadRequest, Message: "pass --peer <device> or --none, exactly one of them",
+						Suggestion: "`linker tailscale status` lists the devices"}
+				}
+				if none {
+					peer = ""
+				}
+				return do[api.Change](ctx, e, http.MethodPut, "/v1/tailscale/exit-node", api.TailscaleExitNode{Peer: peer, DryRun: dry(e)})
+			},
+			Human: humanChange,
+		},
+		{
+			Noun: "taildrop", Verb: "list", Summary: "files received over the tailnet and transfers in progress",
+			Run: get[api.TaildropList]("/v1/taildrop"),
+			Human: func(w io.Writer, v any) {
+				l := v.(api.TaildropList)
+				fmt.Fprintf(w, "%s\n", l.Dir)
+				for _, f := range l.Files {
+					fmt.Fprintf(w, "%-40s %10s  %s\n", f.Name, bytes(f.Size), f.Sender)
+				}
+				for _, f := range l.Receiving {
+					fmt.Fprintf(w, "%-40s %10s  receiving from %s\n", f.Name, bytes(f.Size), f.Sender)
+				}
+			},
+		},
+		{
+			Noun: "taildrop", Verb: "send", DryRun: true,
+			Summary: "send a file to a tailnet device of the same Tailscale user; it is streamed from the file, never stored by Linker; a device the control server reports offline is tried anyway (with a warning)",
+			Flags: []FlagSpec{
+				{Name: "peer", Kind: KindString, Required: true, Usage: "device name, MagicDNS name or tailnet address"},
+				{Name: "file", Kind: KindString, Required: true, Usage: "path of a regular file"},
+				{Name: "name", Kind: KindString, Usage: "name the device receives it under (default: the file's name)"},
+			},
+			Example: "linker taildrop send --peer laptop --file ./report.pdf --dry-run",
+			Run: func(ctx context.Context, e *Env) (any, error) {
+				path := e.Str("file")
+				fi, err := os.Stat(path)
+				if err != nil {
+					return nil, &api.Error{Code: api.CodeNotFound, Message: err.Error(), Suggestion: "pass the path of a regular file"}
+				}
+				if !fi.Mode().IsRegular() {
+					return nil, &api.Error{Code: api.CodeBadRequest, Message: "not a regular file",
+						Suggestion: "send a regular file (a folder or a device cannot be sent)"}
+				}
+				name := strings.TrimSpace(e.Str("name"))
+				if name == "" {
+					name = filepath.Base(path)
+				}
+				q := url.Values{"peer": {e.Str("peer")}, "name": {name}}
+				c, err := e.Client()
+				if err != nil {
+					return nil, err
+				}
+				var out api.Change
+				if dry(e) {
+					q.Set("dry_run", "true")
+					if err := c.Upload(ctx, "/v1/taildrop/send", q, nil, -1, &out); err != nil {
+						return nil, err
+					}
+					return out, nil
+				}
+				f, err := os.Open(path)
+				if err != nil {
+					return nil, &api.Error{Code: api.CodeNotFound, Message: err.Error()}
+				}
+				defer f.Close()
+				var progress io.Writer
+				if isTerminal(os.Stderr) {
+					progress = os.Stderr
+				}
+				body := &progressReader{r: f, total: fi.Size(), last: time.Now(), w: progress}
+				if err := c.Upload(ctx, "/v1/taildrop/send", q, body, fi.Size(), &out); err != nil {
+					return nil, err
+				}
+				body.done()
+				return out, nil
+			},
+			Human: humanChange,
+		},
+		{
+			Noun: "taildrop", Verb: "delete", DryRun: true,
+			Summary: "delete a file received over the tailnet",
+			Flags:   []FlagSpec{{Name: "name", Kind: KindString, Required: true, Usage: "the received file's name"}},
+			Example: "linker taildrop delete --name hello.txt --dry-run",
+			Run: func(ctx context.Context, e *Env) (any, error) {
+				return do[api.Change](ctx, e, http.MethodPost, "/v1/taildrop/delete", api.TaildropFileRequest{Name: e.Str("name"), DryRun: dry(e)})
+			},
+			Human: humanChange,
+		},
+		{
+			Noun: "taildrop", Verb: "cancel", DryRun: true,
+			Summary: "stop receiving a file",
+			Flags: []FlagSpec{
+				{Name: "name", Kind: KindString, Required: true, Usage: "the file being received"},
+				{Name: "sender", Kind: KindString, Usage: "the sender's device id, when several send the same name"},
+			},
+			Example: "linker taildrop cancel --name big.zip --dry-run",
+			Run: func(ctx context.Context, e *Env) (any, error) {
+				return do[api.Change](ctx, e, http.MethodPost, "/v1/taildrop/cancel", api.TaildropFileRequest{Name: e.Str("name"), Sender: e.Str("sender"), DryRun: dry(e)})
 			},
 			Human: humanChange,
 		},
@@ -2609,6 +2886,86 @@ func bytes(n int64) string {
 		return fmt.Sprintf("%.1f KB", float64(n)/(1<<10))
 	}
 	return fmt.Sprintf("%d B", n)
+}
+
+// humanTailscale prints the built-in tailnet's status for a person.
+func humanTailscale(w io.Writer, v any) {
+	st := v.(api.TailscaleStatus)
+	if !st.Configured {
+		fmt.Fprintln(w, "no tailnet is set up: add a tailscale block to the profile (docs/profile.md, Tailnet)")
+		return
+	}
+	state := st.State
+	if state == "" {
+		state = "not running"
+	}
+	fmt.Fprintf(w, "policy %s  state %s  joined %t  key saved %t\n", st.Policy, state, st.Joined, st.KeySaved)
+	if st.AuthURL != "" {
+		fmt.Fprintf(w, "login page: %s\n", st.AuthURL)
+	}
+	if st.Error != "" {
+		fmt.Fprintf(w, "error: %s\n", st.Error)
+	}
+	if st.ExternalClient != "" {
+		fmt.Fprintf(w, "a Tailscale app is connected on this computer (%s); enhanced mode is refused until you disconnect it in its menu (quitting the app is not enough)\n", st.ExternalClient)
+	}
+	if st.Self != nil {
+		fmt.Fprintf(w, "self  %-20s %s\n", st.Self.Name(), strings.Join(st.Self.IPs, ", "))
+	}
+	for _, p := range st.Peers {
+		online := "offline"
+		if p.Online {
+			online = "online"
+		}
+		marks := []string{online}
+		if p.ExitNodeOption {
+			marks = append(marks, "exit node")
+		}
+		if p.CanReceiveFiles {
+			marks = append(marks, "files")
+		}
+		fmt.Fprintf(w, "peer  %-20s %-40s %s\n", p.Name(), strings.Join(p.IPs, ", "), strings.Join(marks, ", "))
+	}
+	switch {
+	case st.ExitNode != nil:
+		fmt.Fprintf(w, "exit node: %s (wanted %s, from %s)\n", st.ExitNode.Name(), st.ExitNodeWant, st.ExitNodeFrom)
+	case st.ExitNodeWant != "":
+		fmt.Fprintf(w, "exit node: none in use (wanted %s, from %s): %s\n", st.ExitNodeWant, st.ExitNodeFrom, st.ExitNodeError)
+	default:
+		fmt.Fprintln(w, "exit node: none")
+	}
+	if st.TaildropDir != "" {
+		fmt.Fprintf(w, "taildrop folder: %s\n", st.TaildropDir)
+	}
+	if st.TaildropError != "" {
+		fmt.Fprintf(w, "taildrop: %s\n", st.TaildropError)
+	}
+}
+
+// progressReader counts what a streamed file has sent and, on a terminal,
+// says so on standard error now and then.
+type progressReader struct {
+	r     io.Reader
+	total int64
+	sent  int64
+	last  time.Time
+	w     io.Writer
+}
+
+func (p *progressReader) Read(b []byte) (int, error) {
+	n, err := p.r.Read(b)
+	p.sent += int64(n)
+	if p.w != nil && time.Since(p.last) >= time.Second {
+		p.last = time.Now()
+		fmt.Fprintf(p.w, "\rsending %s of %s", bytes(p.sent), bytes(p.total))
+	}
+	return n, err
+}
+
+func (p *progressReader) done() {
+	if p.w != nil && p.sent > 0 {
+		fmt.Fprintln(p.w)
+	}
 }
 
 func humanStatus(w io.Writer, v any) {

@@ -151,6 +151,8 @@ type Options struct {
 	// url-test, for a core that does not know Linker's own outbounds (an
 	// older Linker Helper).
 	NoLinkerGroups bool
+	// Tailnet is the runtime state of the profile's tailscale block.
+	Tailnet TailnetOptions
 }
 
 // Result is the compiled config plus notes about approximations.
@@ -357,6 +359,14 @@ func (c *compiler) run() (*Result, error) {
 		if nc.Endpoint != nil {
 			endpoints = append(endpoints, nc.Endpoint)
 		}
+	}
+	tailnet, err := c.tailnetEndpoint()
+	if err != nil {
+		return nil, err
+	}
+	if tailnet != nil {
+		endpoints = append(endpoints, tailnet)
+		c.tailnetWarnings()
 	}
 	usesReject := c.protectedDNSOutbounds[profile.PolicyReject]
 	for _, g := range r.Groups {
@@ -761,7 +771,13 @@ func (c *compiler) mobileInbounds() []any {
 func (c *compiler) route() (obj, error) {
 	r := c.r
 	named := c.namedPolicyResolves()
-	rules := append([]any(nil), named...)
+	var rules []any
+	if r.Tailscale != nil {
+		// Before anything else, sniffing and DNS hijacking included: what
+		// tailnet peers may reach through this node.
+		rules = append(rules, c.tailnetGuardRules()...)
+	}
+	rules = append(rules, named...)
 	rules = append(rules, obj{"action": "sniff"}, obj{"protocol": "dns", "action": "hijack-dns"})
 	if (r.TUN && c.opt.TUNDNS != "") || r.GatewayOn() {
 		rules = append(rules, obj{"inbound": TagDNSIn, "action": "hijack-dns"})
@@ -783,6 +799,10 @@ func (c *compiler) route() (obj, error) {
 			obj{"ip_version": 6},
 			obj{"ip_is_private": true, "invert": true},
 		}, "action": "reject"})
+	}
+	if r.Tailscale != nil {
+		// The tailnet's own names and addresses, in every mode.
+		rules = append(rules, c.tailnetRouteRules()...)
 	}
 	route := obj{"auto_detect_interface": true, "default_domain_resolver": obj{"server": TagDNSDirect}}
 	if r.GatewayOn() {
@@ -1240,6 +1260,9 @@ func (c *compiler) dns() (obj, error) {
 		return nil, err
 	}
 	servers = append(servers, named...)
+	if r.Tailscale != nil {
+		servers = append(servers, c.tailnetDNSServer())
+	}
 	policy, err := c.policyDNSRules(&servers, final)
 	if err != nil {
 		return nil, err
@@ -1251,6 +1274,10 @@ func (c *compiler) dns() (obj, error) {
 	//  4. IP rules: the direct resolver's answer when it falls under one;
 	//  5. fake IPs (enhanced mode), else the final resolver.
 	rules := hostsDNSRules(r.Hosts)
+	if r.Tailscale != nil {
+		// The tailnet's MagicDNS names: real tailnet addresses, never fake.
+		rules = append(rules, obj{"preferred_by": []string{TagDNSTailnet}, "server": TagDNSTailnet})
+	}
 	if fake {
 		// An alias name gets a fake IP like any proxied name: the
 		// connection then carries the name, and the route sends it to the
@@ -1305,6 +1332,11 @@ func (c *compiler) dns() (obj, error) {
 				evaluate := obj{"query_type": []string{"A", "AAAA"}, "action": "evaluate", "server": TagDNSDirect}
 				rules = append(append(rules, evaluate), byIP...)
 			}
+		}
+		if r.Tailscale != nil {
+			// Tailnet peers using this node as exit node get real answers:
+			// a fake address means nothing on their side.
+			rules = append(rules, obj{"inbound": []string{c.tailnetTag()}, "query_type": []string{"A", "AAAA"}, "server": final})
 		}
 		rules = append(rules, obj{"query_type": []string{"A", "AAAA"}, "server": TagDNSFake, "rewrite_ttl": fakeIPTTL})
 	}

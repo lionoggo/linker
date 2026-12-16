@@ -63,6 +63,7 @@ var helpGroups = []struct {
 	{"Lines and groups", []string{"node", "group", "sub", "override", "unlock"}},
 	{"Where traffic goes", []string{"mode", "site", "rule", "rulelist", "ruleset", "route", "temp", "module", "netpolicy", "dns"}},
 	{"Turn things on and off", []string{"core", "tun", "sysproxy", "gateway", "settings", "notification", "update"}},
+	{"The built-in tailnet", []string{"tailscale", "taildrop"}},
 	{"The configuration", []string{"profile", "autobackup", "webdav"}},
 	{"For agents and setup", []string{"schema", "skill", "mcp", "version", "daemon", "helper", "web", "server"}},
 }

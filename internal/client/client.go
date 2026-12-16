@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"time"
 
@@ -21,6 +22,10 @@ type Client struct {
 	base  string
 	token string
 	http  *http.Client
+	// upload has no total timeout: sending a large file with Taildrop can
+	// take longer than the five minutes Do allows, and only the caller's
+	// context bounds it.
+	upload *http.Client
 }
 
 // New connects to the daemon recorded under home.
@@ -34,12 +39,12 @@ func New(home string) (*Client, error) {
 		}
 		return nil, &api.Error{Code: api.CodeUnavailable, Message: "cannot read daemon file: " + err.Error(), Retryable: true}
 	}
-	return &Client{base: "http://" + ep.Addr, token: ep.Token, http: &http.Client{Timeout: 5 * time.Minute}}, nil
+	return &Client{base: "http://" + ep.Addr, token: ep.Token, http: &http.Client{Timeout: 5 * time.Minute}, upload: &http.Client{}}, nil
 }
 
 // NewWith builds a client for an explicit address and token.
 func NewWith(addr, token string) *Client {
-	return &Client{base: "http://" + addr, token: token, http: &http.Client{Timeout: 5 * time.Minute}}
+	return &Client{base: "http://" + addr, token: token, http: &http.Client{Timeout: 5 * time.Minute}, upload: &http.Client{}}
 }
 
 // Do sends a request; in is JSON-encoded when non-nil; out receives the response.
@@ -61,6 +66,33 @@ func (c *Client) Do(ctx context.Context, method, path string, in, out any) error
 		req.Header.Set("Content-Type", "application/json")
 	}
 	resp, err := c.http.Do(req)
+	return c.finish(resp, err, out)
+}
+
+// Upload POSTs body (size bytes, -1 when unknown) to path with the query
+// string, as application/octet-stream. Unlike Do it has no total timeout:
+// sending a large file with Taildrop can take longer than five minutes, and
+// only the context bounds it.
+func (c *Client) Upload(ctx context.Context, path string, query url.Values, body io.Reader, size int64, out any) error {
+	target := c.base + path
+	if len(query) > 0 {
+		target += "?" + query.Encode()
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, body)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+c.token)
+	req.Header.Set("Content-Type", "application/octet-stream")
+	if size >= 0 {
+		req.ContentLength = size
+	}
+	resp, err := c.upload.Do(req)
+	return c.finish(resp, err, out)
+}
+
+// finish reads a response into out and maps errors to the API's.
+func (c *Client) finish(resp *http.Response, err error, out any) error {
 	if err != nil {
 		return &api.Error{Code: api.CodeUnavailable, Message: "cannot reach linker daemon: " + err.Error(),
 			Suggestion: "start it with `linker daemon run`", Retryable: true}

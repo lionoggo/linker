@@ -327,7 +327,14 @@ func (s *Service) moveSelectionsLocked(old, ov netOverlay) {
 			want[g] = m
 		}
 	}
+	if name := s.prof.TailnetPolicy(); name != "" && (old.sel[name] != ov.sel[name]) {
+		// The tailnet's exit node is not a group: the tailnet loop moves it.
+		s.kickTailnet()
+	}
 	for g, m := range want {
+		if g == s.prof.TailnetPolicy() {
+			continue
+		}
 		if err := s.core.Select(g, m); err != nil {
 			continue
 		}

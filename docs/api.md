@@ -127,7 +127,7 @@ added, so treat an unknown one as absent.
 
 | Method and path | Body | Returns |
 |---|---|---|
-| `GET /v1/status[?brief=true]` | | version, core, running, mode, listen, system proxy, groups (with `brief=true` each group's `members` is empty and `member_count` says how many it has, and smart-group `scores` are left out: a status that stays small with thousands of lines; CLI `linker status --brief`, MCP `status {brief}`), `nicknames`, `via` (node → node or group it connects through), last error; `tun` (enhanced mode on) and `helper` (`ready`, `outdated` when it runs another Linker version, `missing`, or empty where enhanced mode is not available); `helper_setup` (`{"command", "mode"}`) where this Linker cannot install the helper itself (the CLI daemon on macOS; Linux without systemd, or without polkit in a desktop session): the command a person runs, `mode` `install` (a service) or `run` (keeps running in the foreground); `start_issue` (`{"reason", "setting", "listen", "free_listen"}`) while the last start failed on a busy listen address and that setting is unchanged; `lines_from` (the current subscription, as for `POST /v1/lines/from` without `enabled`; absent otherwise) and `sources` (`[{"id", "name"?, "lines", "enabled"}]`: the lines added by hand, id `profile`, when there are any, then each subscription, id `subscription:<name>`; `enabled` says whether the source's lines are in use, which is how several sources in use show; older daemons leave it out); `features` (`{"network_audit", "platform", "unlock"}`): optional parts this build and platform offer (the tunnel audit works on macOS only), which clients hide when false; `platform` is `ios` or `android` inside a phone app (the core runs in the system VPN; no system proxy, helper, LAN port or update check) and absent on a desktop; `unlock` is true on a desktop and false inside a phone app, where the `/v1/unlock` endpoints answer `unsupported`; `accent` and `accent_chosen`: the UI's accent colour (see below) |
+| `GET /v1/status[?brief=true]` | | version, core, running, mode, listen, system proxy, groups (with `brief=true` each group's `members` is empty and `member_count` says how many it has, and smart-group `scores` are left out: a status that stays small with thousands of lines; CLI `linker status --brief`, MCP `status {brief}`), `nicknames`, `via` (node → node or group it connects through), last error; `tun` (enhanced mode on) and `helper` (`ready`, `outdated` when it runs another Linker version, `missing`, or empty where enhanced mode is not available); `helper_setup` (`{"command", "mode"}`) where this Linker cannot install the helper itself (the CLI daemon on macOS; Linux without systemd, or without polkit in a desktop session): the command a person runs, `mode` `install` (a service) or `run` (keeps running in the foreground); `start_issue` (`{"reason", "setting", "listen", "free_listen"}`) while the last start failed on a busy listen address and that setting is unchanged; `lines_from` (the current subscription, as for `POST /v1/lines/from` without `enabled`; absent otherwise) and `sources` (`[{"id", "name"?, "lines", "enabled"}]`: the lines added by hand, id `profile`, when there are any, then each subscription, id `subscription:<name>`; `enabled` says whether the source's lines are in use, which is how several sources in use show; older daemons leave it out); `features` (`{"network_audit", "platform", "unlock", "tailscale"}`): optional parts this build and platform offer (the tunnel audit works on macOS only), which clients hide when false; `platform` is `ios` or `android` inside a phone app (the core runs in the system VPN; no system proxy, helper, LAN port or update check) and absent on a desktop; `unlock` is true on a desktop and false inside a phone app, where the `/v1/unlock` endpoints answer `unsupported`; `tailscale` is true where this build can run the built-in tailnet (profile `tailscale`; desktops built with `with_tailscale`), absent otherwise; `accent` and `accent_chosen`: the UI's accent colour (see below) |
 | `POST /v1/core/start` | `{"system_proxy": bool, "dry_run"?}` | Change; a dry run builds the config and has the core check it, without starting |
 | `POST /v1/core/stop` | `{"dry_run"?}` (or no body) | Change (also restores the OS proxy if Linker set it); a dry run says so without stopping |
 | `GET /v1/profile` | `?secrets=true` | `{"yaml", "revision", "secrets_hidden"?}`. Without `secrets=true`, node passwords, UUIDs and keys, and `transport.headers` values (all but `Host`) are `***`, share links (`uri:`) have their credentials as `***` (links whose credentials are encoded keep only the scheme and `#name`), and subscription URLs are `scheme://host/…`; `secrets_hidden` is then true. The revision is the saved profile's either way |
@@ -169,7 +169,7 @@ added, so treat an unknown one as absent.
 | `GET /v1/apps` | | apps that used the network recently, one row per app: `name`, `path`, `match` and `matches` (every process name it runs as, e.g. `ChatGPT` and `ChatGPT Helper`; a per-app choice needs a `PROCESS-NAME` rule for each), `last_host`, `via`, `rule`, `route`, `routes` (open connections by where they go: `via`, `count`, a few `hosts`), and `background` for command-line tools and system services (the app hides those by default). Sorted by name, so the order stays put |
 | `POST /v1/check` | `{"sites"?}` | whether common sites open through Linker right now |
 | `GET /v1/events?limit=N` | | recent routing decisions with reasons, oldest first: `kind` (start, stop, reload, select, route, speed) and `text`, e.g. "Auto → la (fastest download, 866 KB/s); moved 3 open connections". Events worth telling people about also have `code` and `args`: `sub.expired` (name, date), `sub.exhausted` (name), `sub.expiring` (name, date), `sub.low` (name), `group.failover` (group, from, to), `group.smart` (group, from, to, reason: a smart group moved to a member that scores better), `update.available` (version, current), `tun.failed` (error), `helper.lost`, `netpolicy.applied` (name), `temp.expired` (subject), `module.update` (name), `backup.failed` (count: scheduled backups that failed in a row; once per run of failures). Kept in memory (last 300) |
-| `GET /v1/diagnostics` | query: `format` (`json`, the default, or `zip`) | a report for support with no secret in it: `version`, `core`, `core_version`, `os`, `arch`, `go_version`, `platform`, `running`, `mode`, `tun`, `system_proxy`, `helper`; `settings` (`listen`, `browser_listen`, `socks_listen`, `http_listen`, `allow_lan`, `web_password`: whether a LAN web UI password is set, `test_url` and DNS servers with any URL path masked, `dns_hosts` and `dns_policy` as counts, `log_level`); `profile` (`nodes` as name, type and source; `groups` as name, type and member count; `subscriptions` as name, node count, update time and last error, no URL; `rule_sets` and `modules` by name; `rules` as a count); `last_error`, `last_error_code`, `start_issue`, `warnings`, `last_diagnosis` (the last `POST /v1/diagnose` since the daemon started); the recent `notifications`, the last 100 `events` and the last 500 `logs`; `unlock` (service checks in counts only: `list` `builtin` or `downloaded`, `services`, `lines` and `results` kept, `rate_limited` and `errors` among them, `last_check`; never a line, a region or a per-line result; absent in the phone apps). Free text passes through the same masking as `GET /v1/logs`. `format=zip` answers `application/zip` with `diagnostics.json` and `logs.txt`. `linker diag export` writes either (mode 0600; on Windows, where file modes do not apply, the folder's permissions), replacing a file of that name, and refuses a name that ends in neither `.zip` nor `.json`. In the report, besides the log's masking, every node's server address (with or without its port) becomes `server#N`, and an encrypted DNS server's account ID label (NextDNS `tls://<id>.dns.nextdns.io`) becomes `***`. Unknown `format`: `bad_request` |
+| `GET /v1/diagnostics` | query: `format` (`json`, the default, or `zip`) | a report for support with no secret in it: `version`, `core`, `core_version`, `os`, `arch`, `go_version`, `platform`, `running`, `mode`, `tun`, `system_proxy`, `helper`; `settings` (`listen`, `browser_listen`, `socks_listen`, `http_listen`, `allow_lan`, `web_password`: whether a LAN web UI password is set, `test_url` and DNS servers with any URL path masked, `dns_hosts` and `dns_policy` as counts, `log_level`); `profile` (`nodes` as name, type and source; `groups` as name, type and member count; `subscriptions` as name, node count, update time and last error, no URL; `rule_sets` and `modules` by name; `rules` as a count); `last_error`, `last_error_code`, `start_issue`, `warnings`, `last_diagnosis` (the last `POST /v1/diagnose` since the daemon started); the recent `notifications`, the last 100 `events` and the last 500 `logs`; `unlock` (service checks in counts only: `list` `builtin` or `downloaded`, `services`, `lines` and `results` kept, `rate_limited` and `errors` among them, `last_check`; never a line, a region or a per-line result; absent in the phone apps); `tailnet` (the built-in tailnet, when the profile has one, in counts and states only: `control` `tailscale` or `custom`, `state`, `joined`, `key_saved`, `peers`, `peers_online`, `exit_node` (one is chosen), `exit_node_from`, `exit_node_in_use`, `exit_node_error_code`, `accept_routes`, `advertise_routes` and `allow_local_ports` as counts, `advertise_exit_node`, `external_client` (a Tailscale app runs too); never an address, a device name, a login page or a key). Free text passes through the same masking as `GET /v1/logs`. `format=zip` answers `application/zip` with `diagnostics.json` and `logs.txt`. `linker diag export` writes either (mode 0600; on Windows, where file modes do not apply, the folder's permissions), replacing a file of that name, and refuses a name that ends in neither `.zip` nor `.json`. In the report, besides the log's masking, every node's server address (with or without its port) becomes `server#N`, and an encrypted DNS server's account ID label (NextDNS `tls://<id>.dns.nextdns.io`) becomes `***`. Unknown `format`: `bad_request` |
 | `GET /v1/logs` | query: `level` (`trace`, `debug`, `info`, `warn`, `error`: that level and above), `source` (`core` or `linker`), `q` (text, any case), `since` (the `next` of an earlier answer), `limit` (default 200, at most 2000); `follow=true` streams | `{logs: [{id, time, level, source, text}], next, level, boot}`: the latest lines, oldest first, from the core (sing-box; the Linker Helper's too in enhanced mode) and from Linker itself; `level` is the one the buffer keeps now; `boot` changes when the daemon restarts (lines are numbered from 1 again: start over with `since=0`, and a `since` beyond the last line reads every line). Linker keeps the last 2000 lines (at most 1 MB) in memory. Secrets are masked as lines come in, so no answer, copy or export holds them: node passwords, UUIDs and keys, share links' user part, subscription URLs and their tokens, and the path and query of any URL (`https://host/…`). With `follow=true` the answer is `application/x-ndjson`: one entry per line, new ones as they come, until the client goes away. Unknown `level` or `source`, or a bad `since`/`limit`: `bad_request`. `linker log list` and `linker log tail` (which asks again with `since` every second rather than using `follow=true`) and the MCP tool `get_logs` read it. |
 | `GET /v1/temporary` | | `{"rules": [{"id", "subject", "code", "args", "text", "via", "rules", "created", "expires", "switches_live", "fallback"?}]}`: temporary rules in force, the soonest to end first. `code`/`args`/`text` say what each does (a summary, as the Change that made it). `switches_live`: when it ends, its sites switch to `fallback` (where they went before) without restarting other connections; otherwise the core reloads, and those ending within 30 s end with it |
 | `POST /v1/temporary/extend` | `{"id", "for"? \| "until"?, "dry_run"?}` | Change; the rule's new end (`for` from now). No reload |
@@ -181,7 +181,7 @@ added, so treat an unknown one as absent.
 | `POST /v1/modules/enable`, `/disable` | `{"name", "dry_run"?}` | Change |
 | `POST /v1/modules/set` | `{"name", "via"?, "interval"?, "position"?, "dry_run"?}` | Change; `position` 0 is first (applies first) |
 | `POST /v1/modules/remove` | `{"name", "dry_run"?}` | Change |
-| `GET /v1/notifications?since=ID` | | `{"settings": {kind: bool}, "recent": [{"id", "time", "category", "code", "args", "text", "page"}]}`: the notifications made from coded events, oldest first, newer than `since`; `text` is English, `page` the app page that shows more (`whats-new`: Settings with the new version's release notes open). Kinds: `subscription`, `enhanced`, `update`, `modules`, `backup` (on by default), `failover`, `network`, `temporary`, `smart` (off by default). The same thing is notified at most once an hour. Texts carry names, never addresses or secrets. Kept in memory (last 50); the switches are kept |
+| `GET /v1/notifications?since=ID` | | `{"settings": {kind: bool}, "recent": [{"id", "time", "category", "code", "args", "text", "page"}]}`: the notifications made from coded events, oldest first, newer than `since`; `text` is English, `page` the app page that shows more (`whats-new`: Settings with the new version's release notes open). Kinds: `subscription`, `enhanced`, `update`, `modules`, `backup`, `tailnet` (a file arrived over the built-in tailnet with Taildrop, or the tailnet waits for a login) (on by default), `failover`, `network`, `temporary`, `smart` (off by default). The same thing is notified at most once an hour. Texts carry names, never addresses or secrets. Kept in memory (last 50); the switches are kept |
 | `PATCH /v1/notifications` | `{"settings": {kind: bool}, "dry_run"?}` | the same as GET with every kind; kinds not given keep their value; `bad_request` for an unknown kind |
 | `GET /v1/requests` | query: `app`, `host`, `via` (`direct`, `proxy`, `reject`), `state` (`active`, `closed`, `failed`), `q`, `limit` (default 200, at most 1000) | request history, newest first: open connections (`active`) and the last 1000 closed ones, each with `host`, `dest_ip`, `dest_port`, `process`, `app` (display name), `rule`, `chain` (group → node), `via`, `upload`, `download`, `start` and `end`. `layer` says where the matched rule comes from, as in route explain: `override:<name>`, `module:<name>` or a temporary rule's id; it is left out for the profile's own rules and the final rule. An open connection gets it from the running configuration; a closed one keeps the layer it had when the daemon recorded it (within about two seconds of closing), so a later configuration does not relabel it. A connection the core could not open (the node refused it, its TLS handshake failed, …) has `error_code` (`conn.timeout`, `conn.refused`, `conn.dns`, `conn.tls`, `conn.closed`, `conn.unreachable` or `conn.failed`) and `error`, the node and the kind of failure in English (`jp-01: connection refused`), never an address or a secret. A direct connection to a name has `dest_ip`, the address it reached. `total` counts matches before `limit`. Kept in memory by the daemon, so it survives core restarts and switching enhanced mode; `app`/`host` match substrings, `q` searches host, app, rule and route |
 | `GET /v1/stats?days=N` | | data used, counted by the daemon from every connection: `days` (the last N days, local time, default 30, at most 90) and `months` (every month still kept), oldest first, each `{date, up, down, apps, vias}` where `apps` and `vias` (the line: a node name, `DIRECT` or `REJECT`) are `{name, up, down}`, largest first; connections without a known program count under app `Other`. Kept per day in `stats.json` in the home directory (saved every minute and when the daemon stops) for 90 days |
@@ -209,7 +209,7 @@ added, so treat an unknown one as absent.
 | `POST /v1/unlock/cancel` | | stops the check under way: `{"canceled"}` (false when none ran). What it had not checked is not kept. `unsupported` in the phone apps |
 | `POST /v1/unlock/update` | `{"url"?, "dry_run"?}`: an `https` address (default: the last one used, else Linker's own list on GitHub) | `{"dry_run", "changed", "list", "targets"}` after switching to the downloaded list (a dry run checks it without switching). A list that breaks the limits is `invalid`, saying why, and the list in use stays; a failed download is `unavailable`. `unsupported` in the phone apps |
 | `GET /v1/rules` | | `rules` in match order: parsed rule (`type`, `value`, `policy`, `no_resolve`, `line`, `conditions` for `AND`/`OR`/`NOT`), `source` (`device`, `app`, `browser`, `site`, `category`, `list`, `final` or `manual`: which page wrote it), `error` for a line Linker cannot read and `removed_by` (an override that deletes the rule from the rules in force; it stays in the profile). `overrides` (left out when there are none) lists the rules overrides add, each a parsed rule with `override` (its name) and `before`, the index in `rules` it goes before (`rules`' length: at the end); they are edited in their override, not with the rule endpoints, whose indexes count only `rules` |
-| `GET /v1/rules/types` | | `types` (each with `type`, `kind` of value, `example`, `no_resolve` when the type takes it, `logical` and `max_conditions` for `AND`/`OR`/`NOT`), `policies` (`DIRECT`, `REJECT`, groups, nodes), `groups`, `rule_sets` |
+| `GET /v1/rules/types` | | `types` (each with `type`, `kind` of value, `example`, `no_resolve` when the type takes it, `logical` and `max_conditions` for `AND`/`OR`/`NOT`), `policies` (`DIRECT`, `REJECT`, the tailnet when the profile has a `tailscale` block, groups, nodes), `groups`, `rule_sets` |
 | `POST /v1/rules/check` | `{"rule", "index"?}` | `{"ok", "rule"?, "error"?, "suggestion"?}`: syntax, policy and rule sets, without saving. With `index`, checked as a replacement for that rule (the final rule must stay `MATCH`) |
 | `POST /v1/rules/add` | `{"rule", "position", "dry_run"?}` position 0 = top, -1 = before MATCH | Change |
 | `POST /v1/rules/update` | `{"index", "rule", "dry_run"?}` | Change; replaces the rule in place |
@@ -224,6 +224,15 @@ added, so treat an unknown one as absent.
 | `POST /v1/subscriptions/update` | `{"names"?}` | per-subscription results |
 | `POST /v1/subscriptions/remove` | `{"names", "dry_run"?}` | Change |
 | `POST /v1/system-proxy` | `{"enabled", "dry_run"?}` | Change |
+| `GET /v1/tailscale` | | the built-in tailnet (profile `tailscale`): `configured`, `policy`, `running`, `state`, `auth_url`, `tailnet`, `magic_dns_suffix`, `self`, `peers`, `exit_node`, `exit_node_want`, `exit_node_from`, `exit_node_error` (+ `exit_node_error_code`), `joined`, `key_saved`, `external_client`, `taildrop_dir`, `taildrop_error` (+ `taildrop_error_code`), `error`, and `config` (the profile's block, without any key) with `profile_revision`. CLI `linker tailscale status`, MCP `tailscale_status` |
+| `PUT /v1/tailscale` | `{"config"?, "off"?, "profile_revision"?, "dry_run"?}`: exactly one of `config` (replaces the whole block) and `off` (removes it; the node's identity stays until a logout) | Change (`tailscale.settings` / `tailscale.off`). A `profile_revision` that is not the profile's answers `conflict` + `profile.conflict`; `config.name` must equal the current name (`invalid`), since another name is another node: rename it in the profile. CLI `linker tailscale set`, MCP `set_tailscale` |
+| `POST /v1/tailscale/login` | `{"auth_key"?, "dry_run"?}` | `{"change", "state"?, "auth_url"?}`: a key is saved (write-only, never answered back) and the tailnet restarts once with it; without one the login page is returned. A key is refused (`invalid`) while this computer already has a node (unless `ephemeral`): log out first. CLI `linker tailscale login [--auth-key-stdin]`, MCP `tailscale_login` (no key) |
+| `POST /v1/tailscale/logout` | `{"dry_run"?}` | Change; deletes the node's identity and the saved key |
+| `PUT /v1/tailscale/exit-node` | `{"peer", "dry_run"?}` (`""` uses none) | Change; live, without a restart. CLI `linker tailscale exit-node --peer … \| --none`, MCP `set_tailscale_exit_node` |
+| `GET /v1/taildrop` | | `{"dir", "files": [...], "receiving": [...]}`: received files and transfers in progress. CLI `linker taildrop list`, MCP `list_taildrop` |
+| `POST /v1/taildrop/send` | query `peer`, `name`, `dry_run`; body: the file's bytes (`application/octet-stream`) with `Content-Length` (a dry run needs none) | Change; the file is streamed to the peer. A peer the control server reports offline is tried anyway, with a warning in the Change's `warnings`; a failure of the send itself is an error. CLI `linker taildrop send --peer … --file …`, MCP `send_taildrop` (a local `path`, needs `confirm`) |
+| `POST /v1/taildrop/delete` | `{"name", "dry_run"?}` | Change; deletes a received file. CLI `linker taildrop delete --name …`, MCP `delete_taildrop` |
+| `POST /v1/taildrop/cancel` | `{"name", "sender"?, "dry_run"?}` | Change; stops receiving a file. CLI `linker taildrop cancel --name … [--sender …]` |
 
 Device rules (an exact-host `SRC-IP-CIDR`, written by the Devices page) always
 come first. `rules/add` puts other rules after them (position 0 is the first
@@ -403,19 +412,34 @@ outbound type, so a user node named `tailscale-direct` retains its proxy identit
   (`gateway.on` / `gateway.off`). On a computer turning it on answers
   `unsupported`; with enhanced mode on, `invalid`. CLI `linker gateway on/off`,
   MCP `set_router_mode`.
-- `GET /v1/devices` → `{days:90,devices:[{ip,name?,up,down,active,last_seen?,recent,route,policy?,mac?}]}`.
+- `GET /v1/devices` → `{days:90,devices:[{ip,name?,up,down,active,last_seen?,recent,route,policy?,mac?,source,tailnet?}]}`.
   On a router, the DHCP leases (dnsmasq, `/tmp/dhcp.leases`) give `mac` and,
   when the core knows no name, `name`; in router mode every leased device is
   listed, and LAN traffic through the TUN inbound counts as device traffic.
   `recent` contains up to five ordinary Request objects. Traffic aggregates the
   existing 90-day usage device dimension; recent/last-seen share the closed
   request window. A device retained only in usage has no `last_seen`.
+  `source` is always `lan` or `tailnet` (older clients ignore it). A `tailnet`
+  row is a peer of the [built-in tailnet](#built-in-tailnet-profile-tailscale):
+  every online peer is listed whether or not it ever sent traffic through this
+  computer, an offline peer stays while it has a device rule, and peers that
+  share a node with this computer are left out. It carries
+  `tailnet: {online, uses_this_machine, addresses}` (`uses_this_machine`: the
+  peer was seen in the 90-day usage, in an open connection or in the recent
+  request window), its `ip` is the peer's first IPv4 address (its first
+  address without one) and its traffic on every address is merged into that
+  one row. Tailnet rows follow the LAN devices.
 - `POST /v1/devices/route` accepts `{ip,via,dry_run?}`. `via` is `follow`,
   `proxy`, `auto`, `direct`, `reject`, a country code or `node:<name>`.
   It replaces exact source-host rules with an ordinary `SRC-IP-CIDR` rule
   at the top of the rule list, before existing site, app, category and subnet
   rules. `follow` removes
   only exact-host rules; other rules remain. Returns the usual Change.
+  When the IP belongs to a known tailnet peer, one exact rule is written for
+  **each** of that peer's addresses (and `follow` removes them all), so its
+  IPv6 traffic follows the choice too; with the tailnet not running only the
+  given IP is written and `warnings` says so. `via` also accepts the
+  tailnet's policy name.
 
 Connections and Requests additionally carry optional `source_ip`, `source_port`
 and `source_name` (passively provided by the core when known). The daily and
@@ -429,6 +453,46 @@ CLI: `device setup`, `device list`, `device route --ip … --via … [--dry-run]
 MCP: `get_lan_setup`, `list_devices`, `route_device` (same JSON fields).
 All API routes use the existing local authentication contract. No new service
 is exposed on the LAN by these endpoints.
+
+## Built-in tailnet (profile `tailscale`)
+
+A `tailscale` block in the profile makes Linker itself a node of a tailnet
+(see [profile.md](profile.md#tailnet)); the endpoints in the table above
+drive it. Without the block they answer `invalid` + `tailscale.not_configured`,
+and `unsupported` + `tailscale.not_built` / `tailscale.unsupported` where this
+build or the core in use cannot run it.
+
+- **Status.** `GET /v1/tailscale` adds `config` (the profile's block as
+  stored, without any key) and `profile_revision` to the fields listed in the
+  table, so a client can read the block, change it and write it back.
+- **Settings.** `PUT /v1/tailscale` replaces the whole block (`config`) or
+  removes it (`off`); both or neither is `bad_request`. The profile is
+  validated as a whole, so a change that breaks it (an exit node together with
+  `advertise_exit_node`, one of Linker's own ports in `allow_local_ports`,
+  the policy name taken by a node, …) is refused with the same `reason_code`s
+  the compiler uses. Removing the block leaves the node's identity and the
+  saved key in place; `POST /v1/tailscale/logout` deletes them.
+- **Login.** A key is write-only: it is kept in the secret store, never
+  returned by any endpoint, and deleted once the node has logged in (kept for
+  an `ephemeral` node). Without a key the tailnet waits with a login page in
+  `auth_url`. The CLI reads the key from standard input
+  (`--auth-key-stdin`); MCP's `tailscale_login` takes no key at all.
+- **Exit node.** `PUT /v1/tailscale/exit-node` is live: the choice is kept
+  with the select groups' choices and re-applied after every start, and `""`
+  clears one the node itself remembered.
+- **Taildrop.** `POST /v1/taildrop/send` takes the file's bytes as the
+  request body and `peer`, `name` and `dry_run` in the query string; a
+  non-dry-run request needs `Content-Length` (otherwise `bad_request`), and
+  the body is streamed to the peer without being buffered. A peer the
+  control server reports as offline is not refused: like `tailscale file
+  cp` the send is attempted anyway and the Change carries the warning
+  `<peer> is reportedly offline; trying anyway`; a real failure is reported
+  as an error, as before. In enhanced mode
+  the daemon streams the file to the Linker Helper, which never opens a path
+  of yours; received files are moved from the Helper's own folder into
+  `taildrop_dir` as the user (`taildrop.no_space` when there is no room).
+  Deleting and cancelling take JSON bodies (`name`, and `sender` for a
+  transfer in progress).
 
 ## Configuration backups
 

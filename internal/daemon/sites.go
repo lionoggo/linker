@@ -308,6 +308,7 @@ func (s *Service) RouteSite(req api.SiteRouteRequest) (api.Change, error) {
 		sm = sum(api.SumSiteFinal, "everything else goes through %s", "via", policy)
 	}
 	sm = sm.newGroup(added)
+	sm = sm.warn(s.tailnetRouteWarning(p, policy))
 	ch, err := s.apply(p, req.DryRun, sm)
 	if err == nil && ch.Applied {
 		s.event("route", "%s", sm.text)
@@ -712,6 +713,7 @@ func (s *Service) AddRuleList(ctx context.Context, req api.RuleListAdd) (api.Cha
 		sm = sum(api.SumRuleListAddedKind, "rule list %s (%s) goes through %s", "name", name, "kind", l.Kind, "via", policy)
 	}
 	sm = sm.newGroup(added)
+	sm = sm.warn(s.tailnetRouteWarning(p, policy))
 	if !req.DryRun {
 		if _, err := s.storeRuleList(name, l); err != nil {
 			return api.Change{}, errorf(api.CodeInternal, "", "%v", err)

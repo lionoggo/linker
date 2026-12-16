@@ -116,12 +116,22 @@ func (s *Service) RuleTypes() api.RuleTypes {
 	groups, nodes := s.policyNames(s.prof)
 	out := api.RuleTypes{
 		Types:    profile.RuleTypeDetails(),
-		Policies: append(append([]string{profile.PolicyDirect, profile.PolicyReject}, groups...), nodes...),
+		Policies: append(append(builtinPolicies(s.prof), groups...), nodes...),
 		Groups:   groups,
 		RuleSets: []string{},
 	}
 	for _, rs := range s.prof.RuleSets {
 		out.RuleSets = append(out.RuleSets, rs.Name)
+	}
+	return out
+}
+
+// builtinPolicies are the policies rules can name besides groups and nodes:
+// DIRECT, REJECT and, when p has one, the tailnet.
+func builtinPolicies(p *profile.Profile) []string {
+	out := []string{profile.PolicyDirect, profile.PolicyReject}
+	if t := p.TailnetPolicy(); t != "" {
+		out = append(out, t)
 	}
 	return out
 }
@@ -172,10 +182,10 @@ func (s *Service) checkRule(p *profile.Profile, line string, index *int) (profil
 		return rule, errorf(api.CodeBadRequest, "edit the final rule to change where everything else goes", "MATCH cannot be added; the profile already ends with one")
 	}
 	groups, nodes := s.policyNames(p)
-	known := rule.Policy == profile.PolicyDirect || rule.Policy == profile.PolicyReject ||
+	known := slices.Contains(builtinPolicies(p), rule.Policy) ||
 		slices.Contains(groups, rule.Policy) || slices.Contains(nodes, rule.Policy)
 	if !known {
-		return rule, errorf(api.CodeBadRequest, "use DIRECT, REJECT, a group or a node (`linker rule types` lists them)", "unknown policy %q", rule.Policy)
+		return rule, errorf(api.CodeBadRequest, "use DIRECT, REJECT, the tailnet, a group or a node (`linker rule types` lists them)", "unknown policy %q", rule.Policy)
 	}
 	var missing string
 	rule.Walk(func(c profile.Rule) {

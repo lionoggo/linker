@@ -196,10 +196,31 @@ A Clash Verge Rev override file (rules/proxies/proxy-groups sequence or Merge): 
 | Restore from a WebDAV backup (preview first; apply only what the person approved) | `linker webdav list` / `webdav restore --file <name>` then `linker profile restore --apply --preview <id>` | `list_webdav_backups` / `preview_profile_restore` (`webdav_file`) then `restore_profile` |
 | Install an update (only when the user asks) | `linker update install` (or `update download` first, which installs nothing) | `install_update {confirm: true}` |
 | Stop the update download under way | `linker update cancel` | `cancel_update` |
+| The built-in tailnet: state, login page, this node, peers, exit node, Taildrop folder, the profile's block | `linker tailscale status` | `tailscale_status` |
+| Files received over the tailnet and transfers in progress | `linker taildrop list` | `list_taildrop` |
 
 Rule format: `TYPE,VALUE,POLICY`. `linker rule types` / `rule_types` lists the types (DOMAIN,
 DOMAIN-SUFFIX, PROCESS-NAME, SUBNET, AND/OR/NOT, ...). Policies are group names, node names,
 DIRECT or REJECT. A rule for the same type and value replaces the old one.
+
+**Use the built-in tailnet (Linker is a tailnet node itself).** It needs a `tailscale` block in
+the profile; `linker tailscale status` / `tailscale_status` shows its state, this node, the peers,
+the exit node, the Taildrop folder and the block itself.
+- Settings: `linker tailscale set --control-url https://… --hostname mac --accept-routes on --advertise-routes 192.168.1.0/24 --allow-local-ports 8080 --taildrop-dir ~/Taildrop --dry-run` /
+  `set_tailscale` (only the fields given change, a list replaces its list, and `off: true` removes
+  the block while this computer's node identity stays).
+- Login: `linker tailscale login` / `tailscale_login` returns the login page for the user to open.
+  A login key is never given to an agent and never passed on a command line: the user runs
+  `linker tailscale login --auth-key-stdin < key.txt` themselves.
+- Exit node, live: `linker tailscale exit-node --peer <device>` / `set_tailscale_exit_node`
+  (`--none`, or an empty peer, uses none).
+- Leaving: `linker tailscale logout` / `tailscale_logout` deletes this computer's node identity.
+- Taildrop: `linker taildrop send --peer <device> --file <path>` /
+  `send_taildrop {peer, path, confirm: true}` (the file leaves this computer, so it needs
+  `confirm`; `dry_run` checks first); `linker taildrop delete --name <file>` / `delete_taildrop`;
+  `linker taildrop cancel --name <file>` stops a transfer in progress.
+- Every online tailnet peer is a device: `linker device list` / `list_devices` shows it with
+  `source: tailnet`, and `linker device route --ip <tailnet address> --via TAILNET` routes it.
 
 ## Working rules
 

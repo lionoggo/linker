@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"strings"
 	"sync"
 	"time"
@@ -35,6 +36,38 @@ type Core struct {
 	sink     func(core.LogLine)
 	polling  bool   // pollLogs runs
 	logLevel string // asked of the helper's log ("" until set: all it keeps)
+	hooks    HelperHooks
+}
+
+// HelperHooks are told when the Helper's core is about to start or stop:
+// the daemon hands the tailnet's identity over to it and takes it back,
+// and moves the files it received. They get the Helper directly and must
+// not call this Core.
+type HelperHooks interface {
+	BeforeHelperStart(r Remote, config []byte)
+	AfterHelperStart(r Remote, config []byte, err error)
+	BeforeHelperStop(r Remote)
+}
+
+// SetHelperHooks sets the hooks (nil: none).
+func (d *Core) SetHelperHooks(h HelperHooks) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.hooks = h
+}
+
+// Helper is the Helper's core (nil when there is none here), whether it
+// is the current one or not.
+func (d *Core) Helper() Remote { return d.Remote }
+
+// helperHooks is the hooks when the Helper's core is the current one.
+func (d *Core) helperHooks() HelperHooks {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.remote && d.Remote != nil {
+		return d.hooks
+	}
+	return nil
 }
 
 // New returns a Core that starts in normal (local) mode.
@@ -65,6 +98,9 @@ func (d *Core) UseRemote(on bool) error {
 			}
 		}
 	} else if d.Remote != nil {
+		if d.remote && d.hooks != nil {
+			d.hooks.BeforeHelperStop(d.Remote)
+		}
 		// Stop it whatever it reports: stopping a stopped core is a no-op,
 		// and a core left running would keep its ports.
 		if err := d.Remote.Stop(); err != nil {
@@ -120,6 +156,17 @@ func (d *Core) HelperSupportsNamedDNSContext(ctx context.Context) (bool, error) 
 	return false, nil
 }
 
+// HelperSupportsTailnetContext reports whether the Helper runs the
+// embedded tailnet, with the probe's error.
+func (d *Core) HelperSupportsTailnetContext(ctx context.Context) (bool, error) {
+	if h, ok := d.Remote.(interface {
+		SupportsTailnetContext(context.Context) (bool, error)
+	}); ok {
+		return h.SupportsTailnetContext(ctx)
+	}
+	return false, nil
+}
+
 func (d *Core) cur() core.Core {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -152,6 +199,16 @@ var SwitchRetry = 45 * time.Second
 // Start runs config on the current core, retrying a busy address for up
 // to SwitchRetry right after a switch.
 func (d *Core) Start(config []byte) error {
+	if h := d.helperHooks(); h != nil {
+		h.BeforeHelperStart(d.Remote, config)
+		err := d.start(config)
+		h.AfterHelperStart(d.Remote, config, err)
+		return err
+	}
+	return d.start(config)
+}
+
+func (d *Core) start(config []byte) error {
 	err := d.cur().Start(config)
 	d.mu.Lock()
 	deadline := d.switched.Add(SwitchRetry)
@@ -167,7 +224,12 @@ func busy(err error) bool {
 	s := err.Error()
 	return strings.Contains(s, "address already in use") || strings.Contains(s, "Only one usage of each socket address")
 }
-func (d *Core) Stop() error                        { return d.cur().Stop() }
+func (d *Core) Stop() error {
+	if h := d.helperHooks(); h != nil {
+		h.BeforeHelperStop(d.Remote)
+	}
+	return d.cur().Stop()
+}
 func (d *Core) Running() bool                      { return d.cur().Running() }
 func (d *Core) Groups() ([]core.GroupState, error) { return d.cur().Groups() }
 
@@ -185,6 +247,12 @@ func (d *Core) StopHelper() error {
 	if d.Remote == nil {
 		return ErrNoHelper
 	}
+	d.mu.Lock()
+	h := d.hooks
+	d.mu.Unlock()
+	if h != nil {
+		h.BeforeHelperStop(d.Remote)
+	}
 	return d.Remote.Stop()
 }
 
@@ -196,6 +264,9 @@ func (d *Core) SuspendHelperDNSReload() error {
 }
 
 func (d *Core) SuspendDNSReload() error {
+	if h := d.helperHooks(); h != nil {
+		h.BeforeHelperStop(d.Remote)
+	}
 	c := d.cur()
 	if s, ok := c.(core.DNSReloadSuspender); ok {
 		return s.SuspendDNSReload()
@@ -298,4 +369,92 @@ func (d *Core) NetworkState() (json.RawMessage, error) {
 var (
 	_ core.Stats   = (*Core)(nil)
 	_ core.History = (*Core)(nil)
+)
+
+// TailnetStatus implements core.Tailnet on the core in use.
+func (d *Core) TailnetStatus(ctx context.Context) (core.TailnetStatus, error) {
+	if t, ok := d.cur().(core.Tailnet); ok {
+		return t.TailnetStatus(ctx)
+	}
+	return core.TailnetStatus{}, core.ErrTailnetUnsupported
+}
+
+// TailnetSetExitNode implements core.Tailnet on the core in use.
+func (d *Core) TailnetSetExitNode(ctx context.Context, peer string) error {
+	if t, ok := d.cur().(core.Tailnet); ok {
+		return t.TailnetSetExitNode(ctx, peer)
+	}
+	return core.ErrTailnetUnsupported
+}
+
+// TailnetLogout implements core.Tailnet on the core in use.
+func (d *Core) TailnetLogout(ctx context.Context) error {
+	if t, ok := d.cur().(core.Tailnet); ok {
+		return t.TailnetLogout(ctx)
+	}
+	return core.ErrTailnetUnsupported
+}
+
+func (d *Core) taildrop() (core.Taildrop, error) {
+	if t, ok := d.cur().(core.Taildrop); ok {
+		return t, nil
+	}
+	return nil, core.ErrTailnetUnsupported
+}
+
+// TaildropInbox implements core.Taildrop on the core in use.
+func (d *Core) TaildropInbox(ctx context.Context) (core.TaildropInbox, error) {
+	t, err := d.taildrop()
+	if err != nil {
+		return core.TaildropInbox{}, err
+	}
+	return t.TaildropInbox(ctx)
+}
+
+// TaildropOpen implements core.Taildrop on the core in use.
+func (d *Core) TaildropOpen(ctx context.Context, name string) (io.ReadCloser, int64, error) {
+	t, err := d.taildrop()
+	if err != nil {
+		return nil, 0, err
+	}
+	return t.TaildropOpen(ctx, name)
+}
+
+// TaildropDelete implements core.Taildrop on the core in use.
+func (d *Core) TaildropDelete(name string) error {
+	t, err := d.taildrop()
+	if err != nil {
+		return err
+	}
+	return t.TaildropDelete(name)
+}
+
+// TaildropCancel implements core.Taildrop on the core in use.
+func (d *Core) TaildropCancel(sender, name string) error {
+	t, err := d.taildrop()
+	if err != nil {
+		return err
+	}
+	return t.TaildropCancel(sender, name)
+}
+
+// TaildropSend implements core.Taildrop on the core in use.
+func (d *Core) TaildropSend(ctx context.Context, peer, name string, size int64, r io.Reader, progress func(int64)) error {
+	t, err := d.taildrop()
+	if err != nil {
+		return err
+	}
+	return t.TaildropSend(ctx, peer, name, size, r, progress)
+}
+
+// SupportsTailnet implements core.TailnetCapability for this build (the
+// local core; the Helper runs the same binary).
+func (d *Core) SupportsTailnet() bool {
+	c, ok := d.Local.(core.TailnetCapability)
+	return ok && c.SupportsTailnet()
+}
+
+var (
+	_ core.Tailnet  = (*Core)(nil)
+	_ core.Taildrop = (*Core)(nil)
 )

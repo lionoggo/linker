@@ -56,6 +56,7 @@ func (s *Service) RouteApp(req api.AppRoute) (api.Change, error) {
 	if policy != "" {
 		sm = sum(api.SumAppRoute, "%s goes through %s", "app", name, "via", policy)
 	}
+	sm = sm.warn(s.tailnetRouteWarning(p, policy))
 	if req.Wanted() {
 		// A temporary route: PROCESS-NAME rules laid over the profile
 		// (temp.go), not the app's own group.
@@ -167,6 +168,11 @@ func (s *Service) RouteApp(req api.AppRoute) (api.Change, error) {
 // exiting there), direct or reject. Callers hold s.mu.
 func (s *Service) policyFor(p *profile.Profile, via string) (policy, added string, err error) {
 	via = strings.TrimSpace(via)
+	// The built-in tailnet is a policy too (plan 6.5): a site, an app or a
+	// device can be routed into it by its name.
+	if name := p.TailnetPolicy(); name != "" && strings.EqualFold(via, name) {
+		return name, "", nil
+	}
 	if n, ok := strings.CutPrefix(via, "node:"); ok || s.isNode(via) {
 		if !ok {
 			n = via
@@ -198,6 +204,19 @@ func (s *Service) policyFor(p *profile.Profile, via string) (policy, added strin
 	}
 	policy, added = ensureAutoGroup(p, strings.ToUpper(via))
 	return policy, added, nil
+}
+
+// tailnetRouteWarning says that a route into the built-in tailnet only
+// reaches tailnet addresses while no exit node is chosen ("" when the
+// policy is not the tailnet's, or an exit node is). Callers hold s.mu.
+func (s *Service) tailnetRouteWarning(p *profile.Profile, policy string) string {
+	if p.Tailscale == nil || policy != p.TailnetPolicy() {
+		return ""
+	}
+	if want, _ := s.tailnetWant(p); want != "" {
+		return ""
+	}
+	return fmt.Sprintf("%s has no exit node: only tailnet addresses will work through it", policy)
 }
 
 // mainGroupOf is the main group: the first select group that is not an

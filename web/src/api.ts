@@ -447,6 +447,10 @@ export interface Device {
   route: string;
   policy?: string;
   mac?: string; // from the router's DHCP leases
+  // "lan" (the default an older daemon leaves out) or "tailnet": a peer of
+  // the built-in tailnet, listed whether or not it ever used this computer.
+  source?: "lan" | "tailnet";
+  tailnet?: { online: boolean; uses_this_machine: boolean; addresses: string[] };
 }
 // One line of Linker's own or the core's log, already masked.
 export interface LogEntry {

@@ -40,6 +40,35 @@ type Diagnostics struct {
 	// Unlock summarises the service checks; absent where there are none
 	// (the phone apps).
 	Unlock *DiagUnlock `json:"unlock,omitempty"`
+	// Tailnet summarises the embedded tailnet, when the profile has one:
+	// counts and states only, never addresses, names, keys or login pages.
+	Tailnet *DiagTailnet `json:"tailnet,omitempty"`
+}
+
+// DiagTailnet is the embedded tailnet in a diagnostics report.
+type DiagTailnet struct {
+	// Control is "tailscale" (Tailscale's servers) or "custom" (another
+	// control server, such as Headscale).
+	Control string `json:"control"`
+	State   string `json:"state,omitempty"`
+	Joined  bool   `json:"joined"`
+	// KeySaved: a login key waits to be used.
+	KeySaved    bool `json:"key_saved"`
+	Peers       int  `json:"peers"`
+	PeersOnline int  `json:"peers_online"`
+	// ExitNode: one is chosen; ExitNodeInUse: the tailnet uses one now;
+	// ExitNodeErrorCode: why the chosen one is not in use.
+	ExitNode          bool   `json:"exit_node"`
+	ExitNodeFrom      string `json:"exit_node_from,omitempty"`
+	ExitNodeInUse     bool   `json:"exit_node_in_use"`
+	ExitNodeErrorCode string `json:"exit_node_error_code,omitempty"`
+	AcceptRoutes      bool   `json:"accept_routes"`
+	AdvertiseRoutes   int    `json:"advertise_routes"`
+	AdvertiseExitNode bool   `json:"advertise_exit_node"`
+	AllowLocalPorts   int    `json:"allow_local_ports"`
+	// ExternalClient: a Tailscale app runs on this computer too.
+	ExternalClient bool   `json:"external_client"`
+	Error          string `json:"error,omitempty"`
 }
 
 // DiagUnlock is the service checks in counts and the time of the latest

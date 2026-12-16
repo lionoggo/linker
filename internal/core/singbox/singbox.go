@@ -49,6 +49,8 @@ type Core struct {
 	logRank atomic.Int32
 	// probeTest is set by tests only (probe.go).
 	probeTest *probeHook
+	// tn watches the config's tailnet endpoint, when it has one (tailnet.go).
+	tn *tailnetWatch
 }
 
 var _ core.Core = (*Core)(nil)
@@ -88,6 +90,7 @@ func (c *Core) Check(config []byte) error {
 // CheckRules implements core.RuleChecker: Check, and the text of each
 // route rule as Connections reports it (cleanRule).
 func (c *Core) CheckRules(config []byte) ([]string, error) {
+	core.ClearTailscaleEnv()
 	ctx, cancel := context.WithCancel(c.baseContext())
 	defer cancel()
 	opts, err := parse(ctx, config)
@@ -141,6 +144,9 @@ func (c *Core) baseContext() context.Context {
 
 // Start implements core.Core.
 func (c *Core) Start(config []byte) error {
+	// The Tailscale library reads an auth key and a control server from
+	// the environment when the config leaves them empty.
+	core.ClearTailscaleEnv()
 	ctx, cancel := context.WithCancel(c.baseContext())
 	opts, err := parse(ctx, config)
 	if err != nil {
@@ -181,6 +187,10 @@ func (c *Core) Start(config []byte) error {
 	}
 	c.box, c.cancel, c.ctrl, c.totals, c.closed, c.ctx, c.notes = b, cancel, controllerFrom(opts), totals, newClosedLog(), ctx, notes
 	c.dnsVia = dnsVia
+	c.tn = nil
+	if ep, tag := tailnetEndpoint(b.Endpoint().Endpoints()); ep != nil {
+		c.tn = watchTailnet(ctx, ep, tag)
+	}
 	return nil
 }
 
@@ -197,7 +207,7 @@ func (c *Core) stopLocked() error {
 	}
 	c.cancel()
 	err := c.box.Close()
-	c.box, c.cancel, c.ctrl, c.dnsVia = nil, nil, nil, nil
+	c.box, c.cancel, c.ctrl, c.dnsVia, c.tn = nil, nil, nil, nil, nil
 	return err
 }
 

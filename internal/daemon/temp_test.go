@@ -352,3 +352,20 @@ func TestTempLayerLeftOutWhenItStopsWorking(t *testing.T) {
 	}
 	_ = ch
 }
+
+func TestNetworkAuditKeepsEndedLayers(t *testing.T) {
+	s, _, now := newTempService(t)
+	if _, err := s.AddRule(api.RuleAdd{Rule: "IP-CIDR,10.9.0.0/16,DIRECT", Temporary: api.Temporary{For: "30m"}}); err != nil {
+		t.Fatal(err)
+	}
+	// It ran out, and expireTemp has not run yet: an audit's build must
+	// leave it for expireTemp, which also reloads the core.
+	*now = now.Add(time.Hour)
+	s.tailnetInboundProtection(nil)
+	s.mu.Lock()
+	n := len(s.st.Layers)
+	s.mu.Unlock()
+	if n != 1 {
+		t.Fatalf("the audit pruned the ended layer: %d left", n)
+	}
+}

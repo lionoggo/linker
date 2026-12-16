@@ -34,6 +34,7 @@ Linker brings desktop controls and agent automation to the same proxy engine. Se
 | **Bring your own configuration** | Import share links, subscriptions and Clash/mihomo configurations. Manage rule subscriptions and readable YAML profiles. |
 | **Let an agent help** | Use the same engine through the CLI, local HTTP API, MCP server and installable skill, with structured output and dry-run support. |
 | **Separate browser profiles** | An optional Dia/Chromium extension pins an independent profile to a node and checks a website before opening it. |
+| **Be a tailnet node** | With a `tailscale` block in the profile, Linker itself joins a tailnet (Tailscale's servers or Headscale): reach peers by address and MagicDNS name, use a peer as exit node, receive and send Taildrop files. No Tailscale app needed. |
 
 **Protocols:** VLESS (REALITY / Vision), VMess, Shadowsocks (including 2022 and supported plugins), Trojan, Hysteria2, TUIC, SOCKS5 and HTTP(S). Transports include WebSocket, gRPC, HTTP/2 and HTTPUpgrade, with uTLS fingerprints. See the [profile reference](docs/profile.md) for configuration details and limitations.
 
@@ -154,6 +155,7 @@ This is **best-effort session guarding, not a zero-leak firewall**. Manually ope
 | [Modules](docs/modules.md) | Rule sets you turn on and off as a whole, including Surge `.sgmodule` files. |
 | [HTTP API](docs/api.md) | Local automation contract. |
 | [Enhanced mode](docs/enhanced-mode.md) | TUN, the privileged helper and its boundaries. |
+| [Tailnet (built-in Tailscale)](docs/profile.md#tailnet) | Make Linker a node of a tailnet: peers, exit node, Taildrop, and the commands and tools for them. |
 | [linker:// links](docs/links.md) | Switch modes, choose lines and open pages from Shortcuts, AppleScript, Raycast, Alfred or a script. |
 | [Tunnel and route audit (macOS)](docs/network-audit.md) | Read-only routing/DNS observations, change records and recovery limits. |
 | [Appearance](docs/appearance.md) | Light and dark, the accent colours, their contrast, and where the choice is kept. |

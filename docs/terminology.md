@@ -32,6 +32,9 @@ These were settled when the UI was reviewed (LNK-43).
 | Apps | 应用 | 應用程式 | Running text in both Chinese forms also says "App". |
 | Devices | 设备 | 裝置 | |
 | Plan (subscription) | 套餐 | 方案 | |
+| Tailnet (built-in) | 内置 tailnet | 內建 tailnet | The profile's `tailscale` block. "tailnet" stays in English in running text. |
+| Exit node | 出口节点 | 出口節點 | A tailnet peer that carries this computer's internet traffic. |
+| Taildrop | Taildrop | Taildrop | Sending files to a tailnet device; the product's own name. |
 
 ## General words (Traditional Chinese)
 

@@ -1,6 +1,7 @@
 # sing-box features compiled into Linker. QUIC protocols (Hysteria2, TUIC)
-# need with_quic, uTLS/REALITY need with_utls, TUN needs with_gvisor.
-TAGS ?= with_gvisor,with_quic,with_utls,with_wireguard,with_clash_api,with_dhcp
+# need with_quic, uTLS/REALITY need with_utls, TUN needs with_gvisor, the
+# embedded Tailscale endpoint needs with_tailscale (and with_gvisor).
+TAGS ?= with_gvisor,with_quic,with_utls,with_wireguard,with_clash_api,with_dhcp,with_tailscale
 # The iOS Packet Tunnel: no Clash API (stats are counted in process) and no
 # DHCP DNS (iOS keeps the system resolver), plus sing-box's low-memory
 # buffers for the extension's ~50 MiB limit (docs/ios-plan.md).

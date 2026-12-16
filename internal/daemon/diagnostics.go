@@ -137,6 +137,7 @@ func (s *Service) Diagnostics() api.Diagnostics {
 		d.Logs[i].Text = servers.Replace(d.Logs[i].Text)
 	}
 	d.Unlock = s.diagUnlock()
+	d.Tailnet = s.diagTailnet(clean)
 	return d
 }
 

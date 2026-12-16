@@ -342,6 +342,10 @@ type Service struct {
 	lastDiagnosis *api.Diagnosis
 	startIssue    *api.StartIssue
 	warnings      []string
+	// tn is the embedded tailnet's daemon side (tailnet.go); tsync its
+	// hand-over to the Linker Helper (tailnet_helper.go).
+	tn    tailnetRun
+	tsync tailnetSync
 }
 
 // privateAddr returns a free loopback address for the core's stats API.
@@ -403,6 +407,9 @@ func New(cfg Config) (*Service, error) {
 		secrets: cfg.Secrets}
 	s.platform, s.netRead = cfg.Platform, cfg.ReadNetwork
 	s.netChanged = make(chan struct{}, 1)
+	if h, ok := s.core.(interface{ SetHelperHooks(dual.HelperHooks) }); ok {
+		h.SetHelperHooks(&s.tsync) // the tailnet's identity and files in enhanced mode
+	}
 	if s.mobile() {
 		s.usage.noLocals = true
 		if s.sys == nil {
@@ -588,6 +595,9 @@ func (s *Service) build(p *profile.Profile) (*profile.Resolved, *compile.Result,
 	if errs := p.CheckOverrides(); len(errs) > 0 {
 		return nil, nil, nil, errorf(api.CodeInvalid, "fix the overrides; `linker profile check` shows every problem", "%v", errors.Join(errs...))
 	}
+	// Only the profile in force gets its tailnet folders made: checking
+	// another one, or a check-only build, changes nothing on disk.
+	inForce := p == s.prof && !s.checkOnlyBuild
 	p = s.withOverlay(p)
 	if c := s.ovr.owner.Clashes; len(c) > 0 {
 		var errs []error
@@ -605,6 +615,7 @@ func (s *Service) build(p *profile.Profile) (*profile.Resolved, *compile.Result,
 		if errors.Is(err, profile.ErrCycle) {
 			reason(e, api.ReasonViaCycle)
 		}
+		tailscaleProfileReason(e, err)
 		return nil, nil, nil, e
 	}
 	if p.GatewayOn() && !gatewayAllowed() {
@@ -630,9 +641,25 @@ func (s *Service) build(p *profile.Profile) (*profile.Resolved, *compile.Result,
 	if noLinkerGroups && len(r.DNS.Servers) > 0 {
 		// The named DNS capability includes Linker's native fallback
 		// semantics. A version difference alone does not require emulation.
-		noLinkerGroups = s.checkNamedDNSHelper() != nil
+		herr := s.checkNamedDNSHelper()
+		if isHelperStateUnknown(herr) {
+			return nil, nil, nil, herr // unknown is not "unsupported": do not emulate
+		}
+		noLinkerGroups = herr != nil
 	}
-	res, err := compile.SingBox(r, compile.Options{Platform: platform, Network: s.buildNetwork(), Selected: sel, CacheFile: s.cachePath(), Controller: ctrl, Secret: s.secret, RuleSetFiles: files, TUNIPv4Only: !s.mobile() && !hasIPv6(), TUNDNS: tunDNSListen,
+	tn, err := s.tailnetOptions(p, inForce)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	var tnWarnings []string
+	if !s.mobile() && !s.checkOnlyBuild {
+		// A check-only build checks a rule set or the compiled rules, not
+		// whether enhanced mode may start now.
+		if err := tailnetExternalCheck(p, remote, &tnWarnings); err != nil {
+			return nil, nil, nil, err
+		}
+	}
+	res, err := compile.SingBox(r, compile.Options{Platform: platform, Tailnet: tn, Network: s.buildNetwork(), Selected: sel, CacheFile: s.cachePath(), Controller: ctrl, Secret: s.secret, RuleSetFiles: files, TUNIPv4Only: !s.mobile() && !hasIPv6(), TUNDNS: tunDNSListen,
 		// LINKER_CORE_LOG (e.g. debug) raises the core's log level for
 		// troubleshooting; in enhanced mode the log is the helper's.
 		LogLevel: os.Getenv("LINKER_CORE_LOG"),
@@ -643,6 +670,7 @@ func (s *Service) build(p *profile.Profile) (*profile.Resolved, *compile.Result,
 	if err != nil {
 		return nil, nil, nil, errorf(api.CodeInvalid, "", "compile: %v", err)
 	}
+	res.Warnings = append(res.Warnings, tnWarnings...)
 	s.builtGeo = res.GeoSets // recorded when this build is loaded (startCore)
 	// Override warnings (operations matching nothing now, fields a node
 	// does not use, certificate checks turned off) and keys this version
@@ -665,7 +693,12 @@ func (s *Service) build(p *profile.Profile) (*profile.Resolved, *compile.Result,
 		err = s.core.Check(cfg)
 	}
 	if err != nil {
-		return nil, nil, nil, errorf(api.CodeInvalid, "this build may lack a protocol (see build tags) or the config uses an unsupported option", "%s", redactDNSURLs(err.Error(), p, s.prof))
+		// The check runs in this process (core/dual checks with its local
+		// core), so any error is a rejected configuration, even one that
+		// wraps a URL or timeout error: never "the Helper did not answer".
+		e := errorf(api.CodeInvalid, "this build may lack a protocol (see build tags) or the config uses an unsupported option", "%s", redactDNSURLs(err.Error(), p, s.prof))
+		tailnetNotBuilt(e, err)
+		return nil, nil, nil, e
 	}
 	s.builtRules = ruleLayers(names, res.RuleOrigin, func(i int) string {
 		id, _ := s.layers.layerOf(i, s.ovr.owner)
@@ -865,6 +898,11 @@ func (s *Service) pickCore(p *profile.Profile) error {
 			return err
 		}
 	}
+	if remote && p.Tailscale != nil && !s.mobile() {
+		if err := s.checkTailnetHelper(); err != nil {
+			return err
+		}
+	}
 	if err := sw.UseRemote(remote); err != nil {
 		if errors.Is(err, dual.ErrNoHelper) {
 			return actFirst(errorf(api.CodeUnavailable, "install the Linker Helper: the app asks for the administrator password once (or run `sudo linker helper install`)", "enhanced mode needs the Linker Helper, which is not running"))
@@ -1051,7 +1089,7 @@ func (s *Service) Status() api.Status {
 	st := api.Status{
 		Version: version.Version, Core: s.core.Name(), CoreVersion: s.core.Version(),
 		Running: s.core.Running(), Mode: s.effectiveMode(s.prof), Listen: s.prof.Listen, Home: s.home,
-		Features:      api.Features{NetworkAudit: netaudit.Supported && !s.mobile(), Platform: s.platform, AutoBackup: s.autoBackupSupported(), Unlock: !s.mobile()},
+		Features:      api.Features{NetworkAudit: netaudit.Supported && !s.mobile(), Platform: s.platform, AutoBackup: s.autoBackupSupported(), Unlock: !s.mobile(), Tailscale: s.tailnetSupported()},
 		NetworkPolicy: s.netOv.policy,
 		Revision:      s.rev, LastError: s.lastErr, Warnings: s.warnings, StartIssue: s.currentStartIssue(),
 	}
@@ -1473,7 +1511,10 @@ func (s *Service) Compiled() (json.RawMessage, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	_, _, cfg, err := s.build(s.prof)
-	return cfg, err
+	if err != nil {
+		return nil, err
+	}
+	return maskTailnetKey(cfg), nil
 }
 
 // ImportClash replaces the profile's nodes, groups and rules with a
@@ -2244,6 +2285,7 @@ func (s *Service) Explain(ctx context.Context, req api.ExplainRequest) (*route.E
 	}
 	req.ASNPrefixes = s.asnPrefixes(s.prof)
 	req.NetworkSnapshot = s.buildNetwork()
+	req.TailnetSuffix = s.tn.suffix
 	ex, err := route.Explain(r, req.Request, sel, req.Verbose)
 	if err != nil {
 		return nil, errorf(api.CodeBadRequest, "", "%v", err)

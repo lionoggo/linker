@@ -34,6 +34,7 @@ Linker 让桌面操作和 Agent 自动化共用同一个代理引擎。你可以
 | **使用自己的配置** | 导入分享链接、订阅和 Clash/mihomo 配置，管理规则订阅与可读的 YAML 配置文件。 |
 | **交给 Agent 操作** | 通过 CLI、本地 HTTP API、MCP 服务和可安装的 skill 操作同一引擎，支持结构化输出和修改预览。 |
 | **区分浏览器 Profile** | 可选的 Dia/Chromium 扩展把独立 Profile 固定到指定节点，在打开网站前检查连接。 |
+| **成为 tailnet 节点** | 在配置里加上 `tailscale` 块，Linker 自己就加入 tailnet（Tailscale 官方服务器或 Headscale）：按地址和 MagicDNS 名称访问其他设备、把某台设备当出口节点、收发 Taildrop 文件，不需要安装 Tailscale App。 |
 
 **支持协议：** VLESS（REALITY / Vision）、VMess、Shadowsocks（含 2022 与支持的插件）、Trojan、Hysteria2、TUIC、SOCKS5、HTTP(S)。支持 WebSocket、gRPC、HTTP/2、HTTPUpgrade 传输和 uTLS 指纹。配置方式与限制见[配置参考](docs/profile.md)。
 
@@ -143,6 +144,7 @@ stdout 不是终端时，CLI 输出 JSON；错误包含代码、说明、建议�
 | [模块](docs/modules.md) | 整体开关的规则集，支持 Surge `.sgmodule`。 |
 | [HTTP API](docs/api.md) | 本地自动化接口约定。 |
 | [增强模式](docs/enhanced-mode.md) | TUN、特权 helper 及其边界。 |
+| [内置 tailnet（Tailscale）](docs/profile.md#tailnet) | 让 Linker 成为 tailnet 节点：其他设备、出口节点、Taildrop，以及对应的命令和工具。 |
 | [隧道与路由体检（macOS）](docs/network-audit.md) | 只读路由与 DNS 检查、改动记录及恢复边界。 |
 | [术语对照](docs/terminology.md) | 界面用词的简体、繁体与英文对照。 |
 | [浏览器扩展](browser-extension/README.md) | 安装、配置和验证启动器。 |

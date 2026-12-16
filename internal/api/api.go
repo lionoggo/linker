@@ -136,6 +136,9 @@ type Features struct {
 	// Unlock: service checks (/v1/unlock) work here. False inside the
 	// phone apps, where those endpoints answer unsupported.
 	Unlock bool `json:"unlock"`
+	// Tailscale: this build can run the embedded tailnet (profile
+	// tailscale, GET /v1/tailscale). Desktops only.
+	Tailscale bool `json:"tailscale,omitempty"`
 }
 
 // Change is the result of a state-changing request.
@@ -531,7 +534,8 @@ type OverrideRule struct {
 // RuleTypes is GET /v1/rules/types: what a rule editor can offer.
 type RuleTypes struct {
 	Types []profile.RuleTypeInfo `json:"types"`
-	// Policies a rule can name: DIRECT, REJECT, groups, then nodes.
+	// Policies a rule can name: DIRECT, REJECT, the tailnet (when the
+	// profile has one), groups, then nodes.
 	Policies []string `json:"policies"`
 	Groups   []string `json:"groups"`
 	// RuleSets are the profile's rule set names, for RULE-SET rules.
@@ -1359,6 +1363,21 @@ type Device struct {
 	// MAC comes from the router's DHCP leases (OpenWrt), which also
 	// give Name when the core knows none.
 	MAC string `json:"mac,omitempty"`
+	// Source is "lan" or "tailnet": a peer of the built-in tailnet is
+	// listed whether or not it ever sent traffic through this computer.
+	// It is always set; older clients ignore it.
+	Source string `json:"source"`
+	// Tailnet is set for a tailnet peer: whether it is online, whether it
+	// was seen using this computer (the route only takes effect then), and
+	// every address it has (the row is keyed by its first IPv4 address).
+	Tailnet *DeviceTailnet `json:"tailnet,omitempty"`
+}
+
+// DeviceTailnet is the tailnet side of a Device.
+type DeviceTailnet struct {
+	Online          bool     `json:"online"`
+	UsesThisMachine bool     `json:"uses_this_machine"`
+	Addresses       []string `json:"addresses"`
 }
 
 // DeviceRoute replaces the exact host's SRC-IP-CIDR rules. Follow removes
