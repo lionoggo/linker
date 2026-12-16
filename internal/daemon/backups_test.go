@@ -56,6 +56,52 @@ func restorePreviewOf(t *testing.T, s *Service, data string) api.RestorePreview 
 	}
 	return v
 }
+
+// A backup made by an older Linker may hold a DNS policy server with
+// mihomo's ignored "#outbound" suffix. It restores as on start: the suffix
+// is removed, the policy still resolves directly, and the preview says so
+// without showing the address, its path or the suffix.
+func TestRestoreLegacyDNSFragmentBackup(t *testing.T) {
+	const legacy, direct = "https://1.1.1.1/fixture-legacy-doh-path#Proxy", "https://1.1.1.1/fixture-legacy-doh-path"
+	s, _ := newBackupService(t)
+	p := s.prof.Clone()
+	p.DNS.Policy = []profile.DNSPolicy{{Match: "openai.com", Server: legacy}}
+	d, err := backup.Export(p, nil, nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := backup.Encode(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prev := restorePreviewOf(t, s, string(data))
+	if !prev.CanApply || len(prev.Issues) != 0 {
+		t.Fatalf("legacy backup refused: %v", prev.Issues)
+	}
+	warned := false
+	for _, w := range prev.Warnings {
+		warned = warned || w == legacyDNSFragmentWarning
+	}
+	if !warned {
+		t.Fatalf("no warning about the removed suffix: %q", prev.Warnings)
+	}
+	shown, _ := json.Marshal(prev)
+	for _, secret := range []string{"fixture-legacy-doh-path", "#Proxy"} {
+		if strings.Contains(string(shown), secret) {
+			t.Fatalf("preview shows %q", secret)
+		}
+	}
+	if _, err := s.RestoreBackup(api.RestoreRequest{PreviewID: prev.PreviewID}); err != nil {
+		t.Fatal(err)
+	}
+	if len(s.prof.DNS.Policy) != 1 || s.prof.DNS.Policy[0].Server != direct || s.prof.DNS.Policy[0].Resolver != "" {
+		t.Fatalf("restored policy %+v", s.prof.DNS.Policy)
+	}
+	if saved, _ := os.ReadFile(s.profilePath()); strings.Contains(string(saved), "#Proxy") || !strings.Contains(string(saved), direct) {
+		t.Fatal("the restored profile still has the suffix, or lost the server")
+	}
+}
+
 func points(t *testing.T, s *Service) api.BackupList {
 	t.Helper()
 	v, err := s.ListBackups()

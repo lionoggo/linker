@@ -3,6 +3,7 @@ package profile
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/netip"
 	"net/url"
@@ -127,8 +128,8 @@ func (s *DNSServer) UnmarshalJSON(b []byte) error {
 }
 
 func (d *DNS) UnmarshalYAML(n *yaml.Node) error {
-	if err := dnsYAMLFields(n, "dns", "direct", "remote", "hosts", "servers", "policy"); err != nil {
-		return err
+	if n.Kind != yaml.MappingNode {
+		return fmt.Errorf("dns on line %d must be a mapping", n.Line)
 	}
 	type fields DNS
 	if err := n.Decode((*fields)(d)); err != nil {
@@ -142,11 +143,14 @@ func (d *DNS) UnmarshalYAML(n *yaml.Node) error {
 }
 
 func (d *DNS) UnmarshalJSON(b []byte) error {
+	// Unknown dns keys are ignored, as in YAML; entries stay strict.
 	type fields DNS
-	dec := json.NewDecoder(bytes.NewReader(b))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode((*fields)(d)); err != nil {
-		return fmt.Errorf("dns: expected only direct, remote, hosts, servers and policy")
+	if err := json.Unmarshal(b, (*fields)(d)); err != nil {
+		var typeErr *json.UnmarshalTypeError
+		if errors.As(err, &typeErr) {
+			return fmt.Errorf("dns: expected lists for direct, remote, servers and policy, and a mapping for hosts")
+		}
+		return err // an entry's own error, such as an unknown policy key
 	}
 	return nil
 }
@@ -592,6 +596,17 @@ func (r *Resolved) checkDNSDetours(policies map[string]string) []error {
 // checkDNS validates hosts and DNS policies of p.
 func (p *Profile) checkDNS(ruleSets map[string]bool) ([]HostEntry, []error) {
 	hosts, errs := hostEntries(p.DNS.Hosts)
+	if len(p.DNS.Extra) > 0 {
+		// Loading keeps unknown keys so Linker still starts and the profile
+		// can be fixed, but a typo such as "policys" would silently drop
+		// every policy: the configuration does not validate until fixed.
+		keys := make([]string, 0, len(p.DNS.Extra))
+		for k := range p.DNS.Extra {
+			keys = append(keys, k)
+		}
+		slices.Sort(keys)
+		errs = append(errs, fmt.Errorf("dns: unknown key %s; expected only direct, remote, hosts, servers, policy", strings.Join(keys, ", ")))
+	}
 	for _, s := range p.DNS.Remote {
 		if err := CheckDNSServer(s); err != nil {
 			errs = append(errs, fmt.Errorf("dns.remote: %w", err))
@@ -643,4 +658,25 @@ func (p *Profile) checkDNS(ruleSets map[string]bool) ([]HostEntry, []error) {
 		}
 	}
 	return hosts, errs
+}
+
+// StripLegacyDNSFragments removes a "#..." fragment from dns.policy server
+// URLs and reports the matches it changed. Older Linker builds imported
+// mihomo values such as "https://1.1.1.1/dns-query#Proxy" unchanged, and
+// ignored the fragment: those servers were always used directly. Without
+// this, such a saved profile no longer validates. New edits are still
+// rejected, so nobody mistakes a fragment for an outbound choice.
+func (p *Profile) StripLegacyDNSFragments() []string {
+	var changed []string
+	for i := range p.DNS.Policy {
+		pol := &p.DNS.Policy[i]
+		if pol.Resolver != "" || pol.Server == DNSServerDirect || pol.Server == DNSServerRemote {
+			continue
+		}
+		if base, fragment, ok := strings.Cut(pol.Server, "#"); ok && fragment != "" {
+			pol.Server = base
+			changed = append(changed, pol.Match)
+		}
+	}
+	return changed
 }

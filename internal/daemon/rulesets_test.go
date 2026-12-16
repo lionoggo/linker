@@ -435,3 +435,347 @@ func TestDownloadRefusesDowngrade(t *testing.T) {
 	}
 	resp.Body.Close()
 }
+
+// An update a named DNS policy cannot use (say, upstream added an IP rule)
+// keeps the previous copy and the running core, rather than suspending it
+// and leaving a copy on disk that fails the next start.
+func TestNamedDNSRuleSetRejectedUpdateKeepsCopyAndCore(t *testing.T) {
+	var version atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/fixture.list" {
+			http.NotFound(w, r)
+			return
+		}
+		fmt.Fprintf(w, "DOMAIN-SUFFIX,office%d.test\n", version.Load())
+	}))
+	defer srv.Close()
+	c := &namedTestCore{}
+	s, err := New(Config{Home: t.TempDir(), Core: c, SystemProxy: nopProxy{}, HTTPClient: &http.Client{Transport: toServer{srv}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := s.prof.Clone()
+	p.Rules = []string{"MATCH,DIRECT"}
+	p.RuleSets = []profile.RuleSet{{Name: "Office", URL: "https://fixture.test/fixture.list", Format: profile.RuleSetList}}
+	b, _ := p.Marshal()
+	if _, err := s.PutProfile(api.Profile{YAML: string(b)}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.UpdateRuleLists(t.Context(), []string{"Office"}); err != nil {
+		t.Fatal(err)
+	}
+	p = s.prof.Clone()
+	p.DNS.Servers = []profile.DNSServer{{Name: "work", URL: "https://192.0.2.1", Via: "REJECT"}}
+	p.DNS.Policy = []profile.DNSPolicy{{Match: "RULE-SET:Office", Resolver: "work"}}
+	b, _ = p.Marshal()
+	if _, err := s.PutProfile(api.Profile{YAML: string(b)}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Start(api.StartRequest{}); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, update := range []func() (bool, string, error){
+		func() (bool, string, error) {
+			rows, err := s.UpdateRuleLists(t.Context(), []string{"Office"})
+			if len(rows) != 1 {
+				return false, "", err
+			}
+			return rows[0].Changed, rows[0].Error, err
+		},
+		func() (bool, string, error) {
+			out, err := s.UpdateRuleSets(t.Context(), api.RuleSetUpdate{Names: []string{"Office"}})
+			if len(out.Results) != 1 {
+				return false, "", err
+			}
+			return out.Results[0].Changed, out.Results[0].Error, err
+		},
+	} {
+		// The configuration builds, but not with the candidate copy.
+		c.check = func(cfg []byte) error {
+			if strings.Contains(string(cfg), ".candidates") {
+				return errors.New("fixture: DNS policy rule set must contain only domain matches")
+			}
+			return nil
+		}
+		version.Add(1)
+		starts := c.starts
+		changed, rowErr, err := update()
+		if err != nil || changed || !strings.Contains(rowErr, "previous copy is kept") ||
+			c.starts != starts || !c.running || s.dnsReloadSuspended {
+			t.Fatalf("rejected update replaced the copy or suspended the core: changed=%v row=%q err=%v suspended=%v", changed, rowErr, err, s.dnsReloadSuspended)
+		}
+		// The previous copy was kept: the same download is new again.
+		c.check = nil
+		changed, _, err = update()
+		if err != nil || !changed || c.starts != starts+1 {
+			t.Fatalf("previous copy was not kept: changed=%v err=%v", changed, err)
+		}
+	}
+}
+
+// A downloaded copy of a set a named DNS policy uses is checked as a
+// candidate file of its own: while it is checked, and after it fails,
+// readers see only the stored copy and its metadata; the error names no
+// resolver URL; and whether the set is bound is decided after the
+// download, from the profile then in force.
+func TestNamedDNSRuleSetCandidateCheckedBeforePublishing(t *testing.T) {
+	const secretURL = "https://192.0.2.1/fixture-secret-doh-path"
+	var version atomic.Int32
+	var bind atomic.Pointer[func()]
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/fixture.list" {
+			http.NotFound(w, r)
+			return
+		}
+		if f := bind.Swap(nil); f != nil {
+			(*f)() // the profile changes while the copy downloads
+		}
+		// A sing-box source rule set is stored as served (a text list may
+		// be compiled to binary), so the copies can be read back as text.
+		fmt.Fprintf(w, `{"version":2,"rules":[{"domain_suffix":["office%d.test"]}]}`, version.Load())
+	}))
+	defer srv.Close()
+	c := &namedTestCore{}
+	s, err := New(Config{Home: t.TempDir(), Core: c, SystemProxy: nopProxy{}, HTTPClient: &http.Client{Transport: toServer{srv}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	clock := &testClock{now: time.Date(2026, 12, 1, 10, 0, 0, 0, time.Local)}
+	s.clock = clock.Now
+	candidateChecks := 0
+	var observed []string
+	stored := func() (string, ruleListMeta) {
+		m := s.ruleListMeta("Office")
+		b, _ := os.ReadFile(ruleListFile(s.ruleListBase("Office"), m.Format))
+		return string(b), m
+	}
+	failCandidate := false
+	c.check = func(cfg []byte) error {
+		if !strings.Contains(string(cfg), ".candidates") {
+			return nil
+		}
+		// Called with s.mu held: read files only, never the locked API.
+		candidateChecks++
+		copyNow, meta := stored()
+		names, _ := os.ReadDir(s.ruleListCandidateDir())
+		var candidate []byte
+		if len(names) == 1 {
+			candidate, _ = os.ReadFile(filepath.Join(s.ruleListCandidateDir(), names[0].Name()))
+		}
+		observed = append(observed, fmt.Sprintf("%s|%s|%s", copyNow, meta.Format, candidate))
+		if failCandidate {
+			return fmt.Errorf("fixture: cannot use %s: DNS policy rule set must contain only domain matches", secretURL)
+		}
+		return nil
+	}
+	unbound := s.prof.Clone()
+	unbound.Rules = []string{"MATCH,DIRECT"}
+	unbound.RuleSets = []profile.RuleSet{{Name: "Office", URL: "https://fixture.test/fixture.list", Format: profile.RuleSetList}}
+	unbound.DNS.Servers = []profile.DNSServer{{Name: "work", URL: secretURL, Via: "REJECT"}}
+	unbound.DNS.Policy = []profile.DNSPolicy{{Match: "work.test", Resolver: "work"}}
+	bound := unbound.Clone()
+	bound.DNS.Policy = []profile.DNSPolicy{{Match: "RULE-SET:Office", Resolver: "work"}}
+	put := func(p *profile.Profile) error {
+		b, _ := p.Marshal()
+		_, err := s.PutProfile(api.Profile{YAML: string(b)})
+		return err
+	}
+	if err := put(unbound); err != nil {
+		t.Fatal(err)
+	}
+	// Not bound: stored without a candidate check, as before.
+	if _, err := s.UpdateRuleLists(t.Context(), []string{"Office"}); err != nil || candidateChecks != 0 {
+		t.Fatalf("unbound download: err=%v candidate checks=%d", err, candidateChecks)
+	}
+	if _, err := s.Start(api.StartRequest{}); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, update := range []func() (bool, string, error){
+		func() (bool, string, error) {
+			rows, err := s.UpdateRuleLists(t.Context(), []string{"Office"})
+			if len(rows) != 1 {
+				return false, "", err
+			}
+			return rows[0].Changed, rows[0].Error, err
+		},
+		func() (bool, string, error) {
+			out, err := s.UpdateRuleSets(t.Context(), api.RuleSetUpdate{Names: []string{"Office"}})
+			if len(out.Results) != 1 {
+				return false, "", err
+			}
+			return out.Results[0].Changed, out.Results[0].Error, err
+		},
+	} {
+		if err := put(unbound); err != nil {
+			t.Fatal(err)
+		}
+		before, beforeMeta := stored()
+		var bindErr error
+		starts := -1
+		bindFn := func() {
+			bindErr = put(bound)
+			starts = c.starts // after the reload binding made
+		}
+		bind.Store(&bindFn)
+		version.Add(1)
+		want := fmt.Sprintf("office%d.test", version.Load())
+		candidateChecks, observed, failCandidate = 0, nil, true
+		changed, rowErr, err := update()
+		if bindErr != nil || starts < 0 {
+			t.Fatalf("binding during the download: %v", bindErr)
+		}
+		after, afterMeta := stored()
+		names, _ := os.ReadDir(s.ruleListCandidateDir())
+		// During the check: the stored copy and metadata as before, and the
+		// downloaded copy only in the candidate file.
+		if candidateChecks != 1 || len(observed) != 1 || !strings.HasPrefix(observed[0], before+"|"+beforeMeta.Format+"|") ||
+			strings.Contains(before, want) || !strings.Contains(strings.TrimPrefix(observed[0], before), want) {
+			t.Fatalf("the set bound during the download was not checked as a candidate: %d %q", candidateChecks, observed)
+		}
+		if err != nil || changed || !strings.Contains(rowErr, "previous copy is kept") ||
+			strings.Contains(rowErr, "fixture-secret-doh-path") || strings.Contains(rowErr, secretURL) ||
+			after != before || afterMeta.Format != beforeMeta.Format || afterMeta.Rules != beforeMeta.Rules || len(names) != 0 ||
+			c.starts != starts || !c.running || s.dnsReloadSuspended {
+			t.Fatalf("rejected candidate: changed=%v row=%q err=%v kept=%v candidates=%d suspended=%v",
+				changed, rowErr, err, after == before, len(names), s.dnsReloadSuspended)
+		}
+		if strings.Contains(s.Status().LastError, "fixture-secret-doh-path") {
+			t.Fatal("status disclosed the resolver URL")
+		}
+		// A copy that checks out is published, and the core reloads once.
+		candidateChecks, observed, failCandidate = 0, nil, false
+		changed, rowErr, err = update()
+		published, _ := stored()
+		if err != nil || !changed || rowErr != "" || candidateChecks != 1 || !strings.Contains(published, want) || c.starts != starts+1 {
+			t.Fatalf("checked candidate not published: changed=%v row=%q err=%v checks=%d starts=%d/%d", changed, rowErr, err, candidateChecks, c.starts, starts)
+		}
+	}
+
+	// A candidate check changes no state: a temporary rule that has run out
+	// but whose tick has not come yet stays for expireTemp, which then
+	// reloads the core without it.
+	ch, err := s.RouteSite(api.SiteRouteRequest{Domain: "ending.example.com", Via: "direct", Temporary: api.Temporary{For: "1h"}})
+	if err != nil || ch.TemporaryRule == nil || !strings.Contains(lastConfig(c), "ending.example.com") {
+		t.Fatalf("temporary rule: %v", err)
+	}
+	clock.Add(time.Hour)
+	layers := func() int {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return len(s.st.Layers)
+	}
+	version.Add(1)
+	starts := c.starts
+	candidateChecks, observed, failCandidate = 0, nil, true
+	if _, rowErr, err := (func() (bool, string, error) {
+		rows, err := s.UpdateRuleLists(t.Context(), []string{"Office"})
+		if len(rows) != 1 {
+			return false, "", err
+		}
+		return rows[0].Changed, rows[0].Error, err
+	})(); err != nil || candidateChecks != 1 || !strings.Contains(rowErr, "previous copy is kept") {
+		t.Fatalf("fixture: candidate not rejected: %q %v", rowErr, err)
+	}
+	if layers() != 1 || c.starts != starts {
+		t.Fatalf("the candidate check removed the ended layer (%d left) or reloaded", layers())
+	}
+	if saved, _ := os.ReadFile(s.statePath()); !strings.Contains(string(saved), "ending.example.com") {
+		t.Fatal("the candidate check saved the state without the ended layer")
+	}
+	s.tempTick()
+	if layers() != 0 || c.starts != starts+1 || strings.Contains(lastConfig(c), "ending.example.com") {
+		t.Fatalf("the next tick did not end the layer and reload: %d layers, starts %d/%d", layers(), c.starts, starts)
+	}
+}
+
+// A copy in another format is a new copy even when a file of that format
+// with the same bytes is already there (an old, unused one): it is checked
+// before use, and once it checks out it is reported changed, so the frozen
+// set reloads.
+func TestNamedDNSRuleSetFormatSwitchIsChecked(t *testing.T) {
+	if ruleset.CompileBinary == nil {
+		t.Skip("this build stores rule lists as source only")
+	}
+	srsBody, err := ruleset.CompileBinary(ruleset.Set{Rules: []ruleset.SetRule{{DomainSuffix: []string{"office.test"}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	jsonBody := []byte(`{"version":2,"rules":[{"domain_suffix":["office.test"]}]}`)
+	var serveJSON atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/fixture.list" {
+			http.NotFound(w, r)
+			return
+		}
+		if serveJSON.Load() {
+			_, _ = w.Write(jsonBody)
+			return
+		}
+		_, _ = w.Write(srsBody)
+	}))
+	defer srv.Close()
+	c := &namedTestCore{}
+	s, err := New(Config{Home: t.TempDir(), Core: c, SystemProxy: nopProxy{}, HTTPClient: &http.Client{Transport: toServer{srv}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := s.prof.Clone()
+	p.Rules = []string{"MATCH,DIRECT"}
+	p.RuleSets = []profile.RuleSet{{Name: "Office", URL: "https://fixture.test/fixture.list", Format: profile.RuleSetList}}
+	p.DNS.Servers = []profile.DNSServer{{Name: "work", URL: "https://192.0.2.1", Via: "REJECT"}}
+	p.DNS.Policy = []profile.DNSPolicy{{Match: "work.test", Resolver: "work"}}
+	put := func(p *profile.Profile) {
+		t.Helper()
+		b, _ := p.Marshal()
+		if _, err := s.PutProfile(api.Profile{YAML: string(b)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put(p)
+	if _, err := s.UpdateRuleLists(t.Context(), []string{"Office"}); err != nil || s.ruleListMeta("Office").Format != ruleset.FormatBinary {
+		t.Fatalf("fixture: binary copy: %v", err)
+	}
+	// An old copy of the other format, with exactly the bytes served next.
+	if err := os.WriteFile(ruleListFile(s.ruleListBase("Office"), ruleset.FormatSource), jsonBody, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	p = s.prof.Clone()
+	p.DNS.Policy = []profile.DNSPolicy{{Match: "RULE-SET:Office", Resolver: "work"}}
+	put(p)
+	if _, err := s.Start(api.StartRequest{}); err != nil {
+		t.Fatal(err)
+	}
+	checks, reject := 0, true
+	c.check = func(cfg []byte) error {
+		if !strings.Contains(string(cfg), ".candidates") {
+			return nil
+		}
+		checks++
+		if reject {
+			return errors.New("fixture: DNS policy rule set must contain only domain matches")
+		}
+		return nil
+	}
+	serveJSON.Store(true)
+	starts := c.starts
+	update := func() api.RuleListUpdateResult {
+		t.Helper()
+		rows, err := s.UpdateRuleLists(t.Context(), []string{"Office"})
+		if err != nil || len(rows) != 1 {
+			t.Fatalf("update: %v", err)
+		}
+		return rows[0]
+	}
+	row := update()
+	if checks != 1 || row.Changed || !strings.Contains(row.Error, "previous copy is kept") ||
+		s.ruleListMeta("Office").Format != ruleset.FormatBinary || c.starts != starts {
+		t.Fatalf("format switch not checked, or published when rejected: checks=%d %+v", checks, row)
+	}
+	reject = false
+	row = update()
+	if checks != 2 || !row.Changed || row.Error != "" || s.ruleListMeta("Office").Format != ruleset.FormatSource || c.starts != starts+1 {
+		t.Fatalf("checked format switch not published and reloaded: checks=%d %+v starts %d/%d", checks, row, c.starts, starts)
+	}
+}

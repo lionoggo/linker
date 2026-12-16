@@ -104,13 +104,20 @@ func (d *Core) HelperReady(ctx context.Context) bool {
 }
 
 func (d *Core) HelperSupportsNamedDNS(ctx context.Context) bool {
+	supported, err := d.HelperSupportsNamedDNSContext(ctx)
+	return err == nil && supported
+}
+
+// HelperSupportsNamedDNSContext is HelperSupportsNamedDNS with the probe's
+// error, so a caller can tell an unreachable Helper from one that lacks
+// the capability.
+func (d *Core) HelperSupportsNamedDNSContext(ctx context.Context) (bool, error) {
 	if h, ok := d.Remote.(interface {
 		SupportsNamedDNSContext(context.Context) (bool, error)
 	}); ok {
-		supported, err := h.SupportsNamedDNSContext(ctx)
-		return err == nil && supported
+		return h.SupportsNamedDNSContext(ctx)
 	}
-	return false
+	return false, nil
 }
 
 func (d *Core) cur() core.Core {

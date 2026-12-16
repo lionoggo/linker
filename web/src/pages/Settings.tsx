@@ -228,6 +228,14 @@ export default function Settings() {
       if (!("dns_policy" in patch)) delete body.dns_policy;
       // Do not optimistically render a resolver's private URL in the
       // list. Load the masked response after saving the DNS collections.
+      // A daemon that reports no profile revision predates named resolvers
+      // and would silently ignore them. Like the CLI, refuse only edits that
+      // use named resolvers; plain server policies still work there.
+      const namedEdit = "dns_servers" in patch || (patch.dns_policy ?? []).some((p) => !!p.resolver);
+      if (namedEdit && !s.profile_revision) {
+        toast.fail(t("set.dnsUnsupported"));
+        return false;
+      }
       if (!dnsEdit) setS({ ...s, ...patch });
       const ch = dnsEdit ? await api.patchSettings({ ...patch, profile_revision: s.profile_revision }) : await api.putSettings(body);
       if (ch.summary_code !== "settings.unchanged" && ch.summary !== "settings unchanged") toast.ok(t("set.saved") + (ch.reloaded ? ` · ${t("prof.reloaded")}` : ""));

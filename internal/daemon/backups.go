@@ -19,6 +19,10 @@ import (
 	"github.com/chenhg5/linker/internal/profile"
 )
 
+// legacyDNSFragmentWarning is a fixed text: it names no address, path or
+// suffix of the backup.
+const legacyDNSFragmentWarning = "Some DNS policies of this backup name a server address with an ignored #outbound suffix; it is removed, and they still resolve directly. Use a named resolver to choose an outbound."
+
 type restorePreview struct {
 	Profile *profile.Profile
 	// Modules: the backup's modules; nil leaves the current ones.
@@ -252,6 +256,13 @@ func (s *Service) PreviewRestoreContext(ctx context.Context, req api.RestorePrev
 	// as on start (migrateAutoGroups), and choices saved for groups that
 	// pick by themselves are dropped, not refused.
 	migrateAutoGroups(p)
+	// An older Linker's DNS policy server may carry mihomo's ignored
+	// "#outbound" suffix (Prepare has matched omitted URLs with it already).
+	// Remove it as on start, so such a backup still restores with the
+	// direct behavior it always had. Say so without the address itself.
+	if fixed := p.StripLegacyDNSFragments(); len(fixed) > 0 {
+		out.Warnings = append(out.Warnings, legacyDNSFragmentWarning)
+	}
 	selected := selectOnly(p, d.Selected)
 	out.Changes = append(backup.Diff(s.prof, p, s.personalSelectionsLocked(), selected), backup.ModuleDiff(s.backupModulesLocked(), prep.Modules)...)
 	for _, name := range prep.MissingCredentials {
@@ -273,13 +284,7 @@ func (s *Service) PreviewRestoreContext(ctx context.Context, req api.RestorePrev
 		out.Warnings = append(out.Warnings, "Required subscriptions could not be read. Check their availability and preview again.")
 		return out, nil
 	}
-	oldSubs := s.subs
-	s.subs = maps.Clone(s.subs)
-	for name, c := range fetched {
-		s.subs[name] = c
-	}
-	err = s.checkRestoreLocked(p, selected, prep.Modules)
-	s.subs = oldSubs
+	err = s.withStagedSubsLocked(fetched, func() error { return s.checkRestoreLocked(p, selected, prep.Modules) })
 	if len(fetched) > 0 {
 		out.Warnings = append(out.Warnings, "Required subscriptions were read for validation; no cache files are saved until you apply.")
 	}

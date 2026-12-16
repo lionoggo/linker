@@ -69,7 +69,14 @@ func (s *Service) SetTUN(req api.TUNRequest) (api.Change, error) {
 	}
 	if err != nil && req.Enabled && !req.DryRun && ch.Applied && len(p.DNS.Servers) > 0 {
 		// Do not turn off DNS capture as an implicit recovery action.
-		e := s.savedDNSReloadError(ch, err)
+		// applyConfig usually returns this error already; wrap only others.
+		var e *api.Error
+		if saved, ok := err.(*api.Error); ok && saved.AppliedRevision == ch.Revision && ch.Revision != "" {
+			copied := *saved
+			e = &copied
+		} else {
+			e = s.savedDNSReloadError(ch, err)
+		}
 		e.Suggestion = "fix the cause and run `linker core start`, or turn enhanced mode off explicitly"
 		return ch, e
 	}

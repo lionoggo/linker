@@ -361,7 +361,7 @@ func (c *compiler) run() (*Result, error) {
 	usesReject := c.protectedDNSOutbounds[profile.PolicyReject]
 	for _, g := range r.Groups {
 		if g.Type == profile.GroupSelect && c.protectedDNSOutbounds[g.Name] {
-			usesReject = true // a missing saved or cached selection must block
+			usesReject = true // a saved or cached choice that disappeared blocks
 		}
 		if c.opt.NoLinkerGroups && c.protectedDNSOutbounds[g.Name] && g.Type == profile.GroupFallback {
 			return nil, fmt.Errorf("DNS detour group %q needs an updated Linker Helper; its policy cannot be approximated", g.Name)
@@ -615,18 +615,24 @@ func (c *compiler) group(g profile.ResolvedGroup) obj {
 	case profile.GroupSelect:
 		o := obj{"type": "selector", "tag": g.Name, "outbounds": g.Members, "interrupt_exist_connections": true}
 		sel := c.opt.Selected[g.Name]
-		protected := c.protectedDNSOutbounds[g.Name]
-		if protected && (sel == "" || !contains(g.Members, sel)) {
-			// A stale choice in the core cache is possible even when
-			// there is no authoritative selection from the daemon.
+		valid := sel != "" && contains(g.Members, sel)
+		switch {
+		case valid:
+			o["default"] = sel
+		case !c.protectedDNSOutbounds[g.Name]:
+			// No saved choice: sing-box uses the first member.
+		default:
+			// A group carrying named DNS: without a saved choice it uses its
+			// first member, like any select group (the daemon shows the same).
+			// A saved choice that disappeared blocks instead of moving DNS to
+			// another line. REJECT is added so the runtime can also block a
+			// stale choice found in the core cache.
 			if !contains(g.Members, profile.PolicyReject) {
 				o["outbounds"] = append(append([]string(nil), g.Members...), profile.PolicyReject)
 			}
-		}
-		if protected && sel != "" && !contains(g.Members, sel) {
-			o["default"] = profile.PolicyReject
-		} else if sel != "" && contains(g.Members, sel) {
-			o["default"] = sel
+			if sel != "" {
+				o["default"] = profile.PolicyReject
+			}
 		}
 		return o
 	case profile.GroupLoadBalance:

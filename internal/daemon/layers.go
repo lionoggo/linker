@@ -154,8 +154,10 @@ func (s *Service) withLayers(p *profile.Profile) *profile.Profile {
 	p, owner, warns := p.WithOverrideRoutes()
 	s.ovr = overrideView{owner: owner, warnings: warns}
 	// Layers that ended (switched to their fallback, or ran out while
-	// Linker was off) are left out from now on.
-	if n := len(s.st.Layers); n > 0 {
+	// Linker was off) are left out from now on. A check-only build
+	// (checkBuildLocked) leaves them out too but keeps them in the state:
+	// expireTemp still has to end them, and reload the core for them.
+	if n := len(s.st.Layers); n > 0 && !s.checkOnlyBuild {
 		s.pruneLayers()
 		if len(s.st.Layers) != n {
 			s.saveState()
@@ -221,6 +223,9 @@ func fallbackFor(s *Service, base *profile.Profile, l layer) string {
 
 // layerInvalid notes once that a layer was left out of the build.
 func (s *Service) layerInvalid(l layer, err error) {
+	if s.checkOnlyBuild {
+		return // a check is not a build the core loads: note nothing
+	}
 	if s.layerSkipped == nil {
 		s.layerSkipped = map[string]bool{}
 	}

@@ -165,6 +165,11 @@ type DNS struct {
 	Servers []DNSServer `yaml:"servers,omitempty" json:"servers,omitempty"`
 	// Policy sends some names to their own DNS server, in order.
 	Policy []DNSPolicy `yaml:"policy,omitempty" json:"policy,omitempty"`
+	// Extra keeps dns keys this version does not know (a newer Linker's,
+	// or Clash's), like Profile.Extra, so loading never fails on them.
+	// Policy and resolver entries stay strict: an unknown key there could
+	// change where a name's DNS goes.
+	Extra map[string]any `yaml:",inline" json:"-"`
 }
 
 // ProxyEntry is either a share link (uri) or explicit node fields.

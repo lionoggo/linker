@@ -76,6 +76,20 @@ export default function NodesTab({ tabs }: { tabs: ReactNode }) {
   const [viaFor, setViaFor] = useState<string>();
   const [renaming, setRenaming] = useState<string>();
   const [updating, setUpdating] = useState<string>();
+  // The source being turned on or off and the state asked for. Turning
+  // one restarts the core, which can take seconds (enhanced mode): the
+  // switch shows the new state with a spinner meanwhile, and every source
+  // switch waits, so presses don't queue reloads behind each other.
+  // After the answer it stays until the next status, which shows the change.
+  const [switching, setSwitching] = useState<{ id: string; on: boolean; done?: boolean }>();
+  useEffect(() => setSwitching((x) => (x?.done ? undefined : x)), [status]);
+  // If the status refresh after the answer fails, `status` never changes:
+  // release the switch after a while so the source toggles are not stuck.
+  useEffect(() => {
+    if (!switching?.done) return;
+    const id = setTimeout(() => setSwitching((x) => (x?.done ? undefined : x)), 6000);
+    return () => clearTimeout(id);
+  }, [switching]);
 
   // Sources, in the daemon's order (lines added by hand first). Whether
   // each is in use: enabled, or for an older Linker, lines_from.
@@ -204,11 +218,15 @@ export default function NodesTab({ tabs }: { tabs: ReactNode }) {
     }
   };
   const setOn = async (id: string, on: boolean) => {
+    if (switching) return;
+    setSwitching({ id, on });
     try {
       toast.ok(changeText(await api.sourceOn(id, on), t));
+      setSwitching({ id, on, done: true });
       refresh();
     } catch (e) {
       toast.fail(e);
+      setSwitching(undefined);
     }
   };
   const update = async (name?: string) => {
@@ -432,9 +450,24 @@ export default function NodesTab({ tabs }: { tabs: ReactNode }) {
           <span title={s.on && lastOn ? t("ln.lastSource") : t("ln.useSourceHint")}>
             {/* The last source in use stays on: the switch looks as usual
                 and says why when pressed, rather than greying out. */}
-            <Switch on={s.on} label={t("ln.useSource", { name })} onChange={(v) => (!v && lastOn && s.lines > 0 ? toast.fail(t("ln.lastSource")) : setOn(s.id, v))} />
+            <Switch
+              on={switching?.id === s.id ? switching.on : s.on}
+              disabled={!!switching}
+              label={t("ln.useSource", { name })}
+              onChange={(v) => (!v && lastOn && s.lines > 0 ? toast.fail(t("ln.lastSource")) : setOn(s.id, v))}
+            />
           </span>
-          <span className="min-w-0 flex-1 truncate text-[11.5px] text-muted">{s.on ? t("ln.inUse") : t("ln.notInUse")}</span>
+          <span className="flex min-w-0 flex-1 items-center gap-1 truncate text-[11.5px] text-muted">
+            {switching?.id === s.id ? (
+              <>
+                <Loader2 size={12} className="shrink-0 animate-spin" /> {t("ln.applying")}
+              </>
+            ) : s.on ? (
+              t("ln.inUse")
+            ) : (
+              t("ln.notInUse")
+            )}
+          </span>
           <MenuButton label={t("ln.srcMenu", { name })}>
             {(close) =>
               isSub && sb ? (
@@ -536,7 +569,7 @@ export default function NodesTab({ tabs }: { tabs: ReactNode }) {
           .map((s) => (
             <div key={s.id} className="card flex items-center gap-3 border-l-[3px] border-warn p-3.5 text-[13px]" role="status" data-source-off={s.id}>
               <p className="min-w-0 flex-1">{t("ln.offNote", { name: sourceLabel(s.id), n: s.lines })}</p>
-              <button className="btn-ghost shrink-0" onClick={() => setOn(s.id, true)}>
+              <button className="btn-ghost shrink-0" disabled={!!switching} onClick={() => setOn(s.id, true)}>
                 {t("ln.turnOn")}
               </button>
             </div>

@@ -20,12 +20,19 @@ func redactDNSURLs(text string, profiles ...*profile.Profile) string {
 	var urls []string
 	for _, p := range profiles {
 		if p != nil {
-			for _, resolver := range p.DNS.Servers {
-				urls = append(urls, resolver.URL)
-			}
+			urls = append(urls, dnsServerURLs(p.DNS.Servers)...)
 		}
 	}
 	return scrubURLs(text, urls...)
+}
+
+// dnsServerURLs lists the resolver URLs that must not reach output or logs.
+func dnsServerURLs(servers []profile.DNSServer) []string {
+	urls := make([]string, 0, len(servers))
+	for _, resolver := range servers {
+		urls = append(urls, resolver.URL)
+	}
+	return urls
 }
 
 // A failed replacement may leave previous listeners running (for example,
@@ -58,10 +65,34 @@ func (s *Service) failDNSReload(cause error, named bool, previous ...*profile.Pr
 		return actFirst(errorf(api.CodeUnavailable, "retry `linker core stop` or inspect the Helper before resuming traffic",
 			"%s; could not suspend the previous DNS configuration: %s", redactDNSURLs(cause.Error(), profiles...), redactDNSURLs(err.Error(), profiles...)))
 	}
+	if e, ok := cause.(*api.Error); ok {
+		// Keep the code, suggestion and retry flag; redact every text field
+		// that could name a resolver URL.
+		return redactAPIError(e, profiles...)
+	}
 	if text := redactDNSURLs(cause.Error(), profiles...); text != cause.Error() {
 		return errors.New(text)
 	}
 	return cause
+}
+
+func redactAPIError(e *api.Error, profiles ...*profile.Profile) *api.Error {
+	out := *e
+	out.Message = redactDNSURLs(e.Message, profiles...)
+	out.Suggestion = redactDNSURLs(e.Suggestion, profiles...)
+	if e.Details != nil {
+		out.Details = make([]string, len(e.Details))
+		for i, d := range e.Details {
+			out.Details[i] = redactDNSURLs(d, profiles...)
+		}
+	}
+	if e.ReasonArgs != nil {
+		out.ReasonArgs = make(map[string]string, len(e.ReasonArgs))
+		for k, v := range e.ReasonArgs {
+			out.ReasonArgs[k] = redactDNSURLs(v, profiles...)
+		}
+	}
+	return &out
 }
 
 func (s *Service) protectsDNS() bool {
@@ -86,6 +117,20 @@ func dnsPolicyRuleSets(p *profile.Profile) map[string]bool {
 		}
 	}
 	return out
+}
+
+// coreStopped reports whether c is known to be stopped. For the Helper's
+// core, Running alone treats a failed status RPC as stopped; RunningContext
+// tells the two apart.
+func coreStopped(ctx context.Context, c core.Core) (bool, error) {
+	if c == nil {
+		return true, nil
+	}
+	if q, ok := c.(core.RunningQuerier); ok {
+		running, err := q.RunningContext(ctx)
+		return !running && err == nil, err
+	}
+	return !c.Running(), nil
 }
 
 func (s *Service) coreRunningForDNSChange() (bool, error) {
@@ -137,12 +182,13 @@ func (s *Service) DNSQuery(ctx context.Context, req api.DNSQuery) (*api.DNSQuery
 	}
 	r, err := s.resolve(p)
 	c := s.core
-	running := c != nil && c.Running()
 	suspended := s.dnsReloadSuspended
 	named := s.protectsDNS()
 	inSync := !named || s.runDNSRevision != "" && s.runDNSRevision == s.rev
 	generation := s.runDNSGeneration
 	s.mu.Unlock()
+	// Running may be a remote RPC; never make it while holding s.mu.
+	running := c != nil && c.Running()
 	if err != nil {
 		return nil, errorf(api.CodeInvalid, "", "%v", err)
 	}
@@ -177,14 +223,7 @@ func (s *Service) DNSQuery(ctx context.Context, req api.DNSQuery) (*api.DNSQuery
 		return out, nil
 	}
 	if err != nil {
-		out.LiveError = err.Error()
-		if named {
-			parts := make([]string, 0, len(r.DNS.Servers))
-			for _, resolver := range r.DNS.Servers {
-				parts = append(parts, resolver.URL)
-			}
-			out.LiveError = scrubURLs(out.LiveError, parts...)
-		}
+		out.LiveError = scrubURLs(err.Error(), dnsServerURLs(r.DNS.Servers)...)
 		return out, nil
 	}
 	out.Live, out.Rcode, out.Answers = true, resp.Rcode, resp.Answers

@@ -598,11 +598,11 @@ func (s *Service) UpdateRuleLists(ctx context.Context, names []string) ([]api.Ru
 			l, err = ruleset.Convert(body)
 		}
 		if err == nil {
-			res.Changed, err = s.storeRuleList(rs.Name, l)
+			res.Changed, err = s.storeFetchedRuleList(rs.Name, l)
 			res.Kind, res.Rules, res.Skipped = l.Kind, l.Rules, l.Skipped
 		}
 		if err != nil {
-			res.Error = shortError(err)
+			res.Error = scrubURLs(ruleListError(err), rs.URL)
 			m := s.ruleListMeta(rs.Name)
 			m.Error, m.TriedAt = res.Error, time.Now().UTC()
 			s.saveRuleListMeta(rs.Name, m)

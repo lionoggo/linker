@@ -2295,13 +2295,14 @@ func init() {
 			Flags:   []FlagSpec{{Name: "name", Kind: KindString, Required: true, Usage: "the resolver name from `dns show`"}},
 			Example: "linker dns resolver-remove --name claude-doh",
 			Run: func(ctx context.Context, e *Env) (any, error) {
+				name := strings.TrimSpace(e.Str("name")) // as resolver-set stores it
 				return editDNSResolvers(ctx, e, func(servers []profile.DNSServer) ([]profile.DNSServer, error) {
 					for i, s := range servers {
-						if s.Name == e.Str("name") {
+						if s.Name == name {
 							return slices.Delete(servers, i, i+1), nil
 						}
 					}
-					return nil, &api.Error{Code: api.CodeNotFound, Message: fmt.Sprintf("no DNS resolver %q", e.Str("name")), Suggestion: "run `linker dns show`"}
+					return nil, &api.Error{Code: api.CodeNotFound, Message: fmt.Sprintf("no DNS resolver %q", name), Suggestion: "run `linker dns show`"}
 				})
 			},
 			Human: humanChange,

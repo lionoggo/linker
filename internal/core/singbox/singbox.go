@@ -102,6 +102,9 @@ func (c *Core) CheckRules(config []byte) ([]string, error) {
 	for _, r := range b.Router().Rules() {
 		names = append(names, cleanRule(r.String()))
 	}
+	// Start enforces this too, but only after the running core is stopped:
+	// catch it here, while the previous core still serves.
+	routeErr := prepareNamedDNSRouting(b.Router(), opts)
 	// A WireGuard endpoint builds its network stack when created but
 	// registers the stack's cleanup only when it starts, and a checked
 	// box never starts: run just that registration and clean up, or every
@@ -116,6 +119,9 @@ func (c *Core) CheckRules(config []byte) ([]string, error) {
 	_ = scope.Close()
 	if err != nil {
 		return nil, err
+	}
+	if routeErr != nil {
+		return nil, routeErr
 	}
 	return names, nil
 }
@@ -152,7 +158,11 @@ func (c *Core) Start(config []byte) error {
 	}
 	dnsVia := dnsDetours(opts)
 	prepareDNSSelections(ctx, b.Outbound(), dnsVia, opts.Outbounds)
-	prepareNamedDNSRouting(b.Router(), opts)
+	if err := prepareNamedDNSRouting(b.Router(), opts); err != nil {
+		_ = b.Close()
+		cancel()
+		return err
+	}
 	// The log factory takes the writer after the box is made: passed as
 	// box.Options.PlatformLogWriter, it would also turn on the cache file
 	// (cache.db in the working directory) and the traffic API.
