@@ -38,7 +38,7 @@ func devicesFirst(rules []string) bool {
 	return !slices.ContainsFunc(rules[n:], isDeviceLine)
 }
 
-// ruleSource tells which page a rule belongs to (api.RuleSource*).
+// ruleSource infers the condition's role; it is not the author of a rule.
 func ruleSource(r profile.Rule, cats map[string]string) string {
 	if _, ok := cats[ruleKey(r.Type, r.Value)]; ok {
 		return api.RuleSourceCategory
@@ -66,7 +66,7 @@ func (s *Service) Rules() api.RuleList {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	cats := categoryOf()
-	out := api.RuleList{Rules: []api.RuleInfo{}}
+	out := api.RuleList{Revision: s.ruleConfigBase(), PreviewBase: s.ruleEditBase(), Rules: []api.RuleInfo{}}
 	for _, line := range s.prof.Rules {
 		r, err := profile.ParseRule(line)
 		if err != nil {
@@ -106,6 +106,21 @@ func (s *Service) Rules() api.RuleList {
 		}
 		out.Overrides = append(out.Overrides, info)
 	}
+	if view, err := s.ruleView(s.prof); err == nil {
+		for i, r := range view.Resolved.Rules {
+			layer, own := view.Layers.layerOf(i, view.Owner)
+			entry := api.EffectiveRule{Rule: r, Layer: layer}
+			if layer == "" {
+				entry.Index = &own
+			}
+			if strings.HasPrefix(r.Policy, tempGroupPrefix) {
+				if g, ok := view.Resolved.Group(r.Policy); ok && len(g.Members) > 0 {
+					entry.DisplayPolicy = g.Members[0]
+				}
+			}
+			out.Effective = append(out.Effective, entry)
+		}
+	}
 	return out
 }
 
@@ -119,6 +134,9 @@ func (s *Service) RuleTypes() api.RuleTypes {
 		Policies: append(append(builtinPolicies(s.prof), groups...), nodes...),
 		Groups:   groups,
 		RuleSets: []string{},
+	}
+	for _, c := range SiteCategories {
+		out.Categories = append(out.Categories, api.RuleCategory{ID: c.ID, Matches: slices.Clone(c.Rules)})
 	}
 	for _, rs := range s.prof.RuleSets {
 		out.RuleSets = append(out.RuleSets, rs.Name)
@@ -195,7 +213,7 @@ func (s *Service) checkRule(p *profile.Profile, line string, index *int) (profil
 		}
 	})
 	if missing != "" {
-		return rule, errorf(api.CodeBadRequest, "add the rule list on the Sites page or with `linker rulelist add` first", "unknown rule set %q", missing)
+		return rule, errorf(api.CodeBadRequest, "subscribe in Rules > Manage rule lists or with `linker rulelist add` first", "unknown rule set %q", missing)
 	}
 	return rule, nil
 }

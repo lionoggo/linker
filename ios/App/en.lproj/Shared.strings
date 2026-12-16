@@ -65,6 +65,7 @@
 "chg.rulelist.added" = "Rule list {name} added ({rules, plural, one {# rule} other {# rules}}), going through {via}";
 "chg.rulelist.added_kind" = "Rule list {name} added, going through {via}";
 "chg.rulelist.removed" = "Rule lists removed: {names}";
+"chg.rulelist.subscribed" = "Rule list {name} subscribed; add a rule to choose its route";
 "chg.rulelist.updated" = "Rule lists downloaded";
 "chg.selected" = "; {group} now uses {member}";
 "chg.settings.login_off" = "Settings saved; Linker does not open at login";
@@ -463,6 +464,7 @@
 "req.closed" = "Ended";
 "req.closedAfter" = "Ended after {d}";
 "req.details" = "Request details";
+"req.detailsBtn" = "Details";
 "req.empty" = "No requests yet";
 "req.emptyOff" = "Turn Linker on to record requests.";
 "req.emptyOn" = "Browse something — requests show up here as they happen.";
@@ -491,7 +493,7 @@
 "req.siteHint" = "Saved as a site rule (also on the Sites page). Default follows your rules.";
 "req.started" = "Started";
 "req.state" = "Status";
-"req.subtitle" = "Every connection: which app, which rule, which line — open now and the last 1000 closed.";
+"req.subtitle" = "Every connection: its target, matched rule and actual route — open now and the last 1000 closed.";
 "req.target" = "Address";
 "req.title" = "Requests";
 "req.traffic" = "Traffic";
@@ -540,12 +542,12 @@
 "rules.src.device" = "Devices";
 "rules.src.list" = "Rule list";
 "rules.src.site" = "Sites";
-"rules.srcHint.app" = "Shown on the Apps page";
-"rules.srcHint.browser" = "A browser profile's rule";
-"rules.srcHint.category" = "Part of a kind of sites on the Sites page";
-"rules.srcHint.device" = "Written by the Devices page";
-"rules.srcHint.list" = "A rule list from the Sites page";
-"rules.srcHint.site" = "Shown on the Sites page";
+"rules.srcHint.app" = "Matches a process name or path";
+"rules.srcHint.browser" = "Matches a browser proxy identity";
+"rules.srcHint.category" = "Matches a built-in site category";
+"rules.srcHint.device" = "Matches one client address";
+"rules.srcHint.list" = "Matches a subscribed rule list";
+"rules.srcHint.site" = "Matches a website";
 "rules.subtitle" = "Checked top to bottom; the first match wins. Drag to reorder, test where a request goes.";
 "rules.test.app" = "App (optional)";
 "rules.test.clear" = "Clear test";

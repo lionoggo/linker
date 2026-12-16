@@ -488,7 +488,10 @@ const (
 
 // RuleList is GET /v1/rules.
 type RuleList struct {
-	Rules []RuleInfo `json:"rules"`
+	Revision    string          `json:"revision"`
+	PreviewBase string          `json:"preview_base"`
+	Rules       []RuleInfo      `json:"rules"`
+	Effective   []EffectiveRule `json:"effective,omitempty"`
 	// Overrides are the rules overrides add, with where they go among
 	// Rules: the order in force is device rules, temporary rules and
 	// modules, the overrides' prepended rules, the profile's own rules,
@@ -496,14 +499,14 @@ type RuleList struct {
 	Overrides []OverrideRule `json:"overrides,omitempty"`
 }
 
-// Rule sources: which page wrote a rule, or the role it plays.
+// Rule sources are inferred from conditions and policies, not persisted authors.
 const (
 	RuleSourceDevice   = "device"   // Devices page: SRC-IP-CIDR of one host; always first
-	RuleSourceApp      = "app"      // Apps page: PROCESS-NAME, PROCESS-PATH
+	RuleSourceApp      = "app"      // process conditions: PROCESS-NAME, PROCESS-PATH
 	RuleSourceBrowser  = "browser"  // browser profiles: IN-USER
-	RuleSourceSite     = "site"     // Sites page: DOMAIN, DOMAIN-SUFFIX
-	RuleSourceCategory = "category" // Sites page: a site category's lines
-	RuleSourceList     = "list"     // Sites page: a subscribed rule list (RULE-SET)
+	RuleSourceSite     = "site"     // website conditions: DOMAIN, DOMAIN-SUFFIX
+	RuleSourceCategory = "category" // website conditions: a site category's lines
+	RuleSourceList     = "list"     // website conditions: a subscribed rule list (RULE-SET)
 	RuleSourceFinal    = "final"    // the final MATCH rule
 	RuleSourceManual   = "manual"   // anything else
 )
@@ -539,7 +542,8 @@ type RuleTypes struct {
 	Policies []string `json:"policies"`
 	Groups   []string `json:"groups"`
 	// RuleSets are the profile's rule set names, for RULE-SET rules.
-	RuleSets []string `json:"rule_sets"`
+	RuleSets   []string       `json:"rule_sets"`
+	Categories []RuleCategory `json:"categories,omitempty"`
 }
 
 // RuleCheck is POST /v1/rules/check: validate a rule line without saving
@@ -566,9 +570,8 @@ type RuleUpdate struct {
 	DryRun bool   `json:"dry_run,omitempty"`
 }
 
-// RuleAdd is POST /v1/rules/add. Position 0 inserts at the top (after the
-// device rules, which always come first); -1 (or a position past the end)
-// inserts just before the final MATCH rule.
+// RuleAdd is POST /v1/rules/add. Existing conditions update in place.
+// A new condition defaults to before MATCH; explicit 0 inserts after devices.
 type RuleAdd struct {
 	Rule     string `json:"rule"`
 	Position int    `json:"position"`
@@ -716,6 +719,10 @@ type Request struct {
 	// rules, the final rule, or when not known (the configuration
 	// changed since).
 	Layer string `json:"layer,omitempty"`
+	// The rule reference is captured from the loaded core configuration,
+	// never inferred by replaying a historical request against new rules.
+	RuleIndex    *int   `json:"rule_index,omitempty"`
+	RuleRevision string `json:"rule_revision,omitempty"`
 	// Why the connection failed, if it did, comes from core.Connection:
 	// error (the node and the kind of failure) and error_code (ReasonConn*).
 }
@@ -1420,6 +1427,8 @@ type RestorePreviewRequest struct {
 	// profile is still at this revision: an Undo of one change must not
 	// also throw away the changes made after it.
 	ExpectRevision string `json:"expect_revision,omitempty"`
+	// ExpectBase also binds group choices and modules, as used by rule Undo.
+	ExpectBase string `json:"expect_base,omitempty"`
 	// WebDAVFile is a backup in the WebDAV folder (GET
 	// /v1/backups/webdav/files); Passphrase opens an encrypted one, else
 	// the saved passphrase does. Write-only.

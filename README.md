@@ -62,7 +62,7 @@ Some release builds use ad-hoc signing on macOS or are unsigned on Windows. Chec
 
 1. Open Linker. On first run a three-step guide walks you through it: import lines (migrating from Surge / Clash first when one is found, or a subscription or share link), check the line Linker picked with a speed test, then turn on the system proxy or enhanced mode with a connection check. Skip it at any time; **Settings → Getting started guide** opens it again.
 2. To do it by hand: import a node link or subscription, choose a line, then enable the system proxy. Use **Rule** mode for per-app and per-site routing.
-3. Open Apps or Sites to choose how individual apps and sites connect. Check live connections or network diagnostics to verify the result.
+3. Open Rules to configure where traffic goes. Its compact table keeps rule types visible and its test bar stays above the list. Form and text editing are both directly available. New rules go before the final fallback; editing an existing condition keeps its position. Review the preview, then Save and apply. Open Requests to inspect the actual route and jump to its matched rule. Apps and Sites are no longer separate desktop pages.
 
 On macOS, opening the app also links its bundled CLI into `~/.local/bin`. Keep the app running for the commands below; add that directory to `PATH` if needed. On other platforms, use the CLI archive. Without the desktop app, start the service with `linker daemon run` in a separate terminal.
 

@@ -672,6 +672,20 @@ func routes(s *Service) http.Handler {
 		}
 		return s.CheckRule(req), nil
 	})
+	h("POST /v1/rules/preview", func(r *http.Request) (any, error) {
+		var req api.RuleEdit
+		if err := decode(r, &req); err != nil {
+			return nil, err
+		}
+		return s.PreviewRuleEdit(req)
+	})
+	h("POST /v1/rules/apply", func(r *http.Request) (any, error) {
+		var req api.RuleEditApply
+		if err := decode(r, &req); err != nil {
+			return nil, err
+		}
+		return s.ApplyRuleEdit(req)
+	})
 	h("POST /v1/rules/update", func(r *http.Request) (any, error) {
 		var req api.RuleUpdate
 		if err := decode(r, &req); err != nil {

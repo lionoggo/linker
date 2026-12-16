@@ -29,24 +29,34 @@ type requestLog struct {
 	// layers is, by ID, the layer of the rule each kept connection matched,
 	// taken from the config running when it was recorded (so a later
 	// config does not relabel it).
-	layers map[string]string
+	layers     map[string]string
+	references map[string]requestReference
 }
 
 // add records closed connections, skipping ones already kept (a cursor
 // from another core run returns everything that core remembers), and
 // returns the ones that were new.
-func (l *requestLog) add(conns []core.Connection, layerOf func(rule string) string) (added []core.Connection) {
+func (l *requestLog) add(conns []core.Connection, layerOf func(rule string) string, reference ...func(core.Connection) requestReference) (added []core.Connection) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.seen == nil {
 		l.seen = map[string]bool{}
 		l.layers = map[string]string{}
 	}
+	if l.references == nil {
+		l.references = map[string]requestReference{}
+	}
 	for _, c := range conns {
 		if c.ID == "" || l.seen[c.ID] {
 			continue
 		}
 		l.seen[c.ID] = true
+		if len(reference) > 0 {
+			r := reference[0](c)
+			if r.Revision != "" {
+				l.references[c.ID] = r
+			}
+		}
 		if layerOf != nil {
 			if lay := layerOf(c.Rule); lay != "" {
 				l.layers[c.ID] = lay
@@ -59,10 +69,17 @@ func (l *requestLog) add(conns []core.Connection, layerOf func(rule string) stri
 		for _, c := range l.items[:n] {
 			delete(l.seen, c.ID)
 			delete(l.layers, c.ID)
+			delete(l.references, c.ID)
 		}
 		l.items = append([]core.Connection(nil), l.items[n:]...)
 	}
 	return added
+}
+
+func (l *requestLog) reference(id string) requestReference {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.references[id]
 }
 
 func (l *requestLog) closed() []core.Connection {
@@ -95,7 +112,7 @@ func (s *Service) pollClosed() []core.Connection {
 	s.reqs.mu.Lock()
 	s.reqs.cursor = next
 	s.reqs.mu.Unlock()
-	return s.reqs.add(conns, s.layerOfRule)
+	return s.reqs.add(conns, s.layerOfRule, s.ruleReference)
 }
 
 // TrackRequests collects closed connections and counts usage every two
@@ -218,6 +235,10 @@ func (s *Service) Requests(v url.Values) (api.RequestList, error) {
 			for _, c := range conns {
 				r := toRequest(c, true)
 				r.Layer = s.layerOfRule(c.Rule)
+				ref := s.ruleReference(c)
+				if ref.Revision != "" {
+					r.RuleIndex, r.RuleRevision, r.Layer = ref.Index, ref.Revision, ref.Layer
+				}
 				all = append(all, r)
 			}
 		}
@@ -226,6 +247,10 @@ func (s *Service) Requests(v url.Values) (api.RequestList, error) {
 	for _, c := range s.reqs.closed() {
 		r := toRequest(c, false)
 		r.Layer = s.reqs.layer(c.ID) // as when it closed
+		ref := s.reqs.reference(c.ID)
+		if ref.Revision != "" {
+			r.RuleIndex, r.RuleRevision, r.Layer = ref.Index, ref.Revision, ref.Layer
+		}
 		all = append(all, r)
 	}
 	// A connection can be both open in one listing and closed in the

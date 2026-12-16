@@ -2446,10 +2446,10 @@ func init() {
 			Human: humanChange,
 		},
 		{
-			Noun: "rule", Verb: "add", Summary: "insert a rule (default: top, after device rules, so it wins)", DryRun: true,
+			Noun: "rule", Verb: "add", Summary: "append before MATCH, or update the same condition in place; move explicitly to reorder", DryRun: true,
 			Flags: []FlagSpec{
 				{Name: "rule", Kind: KindString, Required: true, Usage: "TYPE,VALUE,POLICY e.g. PROCESS-NAME,Cursor,US"},
-				{Name: "position", Kind: KindInt, Default: "0", Usage: "index to insert at; -1 = just before MATCH"},
+				{Name: "position", Kind: KindInt, Default: "-1", Usage: "new condition insertion index; default -1 = before MATCH; existing conditions keep their place"},
 				{Name: "ttl", Kind: KindString, Usage: "temporary: for how long (30m, 2h, 1d); goes before your rules and is undone by itself"},
 				{Name: "until", Kind: KindString, Usage: "temporary: until this time (RFC 3339)"},
 			},
@@ -2471,6 +2471,26 @@ func init() {
 				return do[api.Change](ctx, e, http.MethodPost, "/v1/rules/move", api.RuleMove{From: e.Int("from"), To: e.Int("to"), DryRun: dry(e)})
 			},
 			Human: humanChange,
+		},
+		{
+			Noun: "rule", Verb: "preview", Summary: "preview a rule edit and known shadowing without writing configuration",
+			Flags: []FlagSpec{
+				{Name: "kind", Kind: KindString, Default: "add", Enum: []string{"add", "update", "move", "remove", "category"}, Usage: "draft operation"},
+				{Name: "rule", Kind: KindString, Usage: "rule text for add or update"},
+				{Name: "index", Kind: KindInt, Default: "-1", Usage: "profile rule index for update or remove"},
+				{Name: "from", Kind: KindInt, Default: "-1", Usage: "move from this profile rule index"},
+				{Name: "to", Kind: KindInt, Default: "-1", Usage: "move to this profile rule index"},
+				{Name: "position", Kind: KindInt, Default: "-1", Usage: "new condition insertion index; default before MATCH"},
+				{Name: "before-rule", Kind: KindString, Usage: "insert a new condition before this stable rule condition"},
+				{Name: "category", Kind: KindString, Usage: "category preset ID from rule types"},
+				{Name: "policy", Kind: KindString, Usage: "category policy: DIRECT, REJECT, an existing group or node; off removes it"},
+			},
+			Example: `linker rule preview --rule "DOMAIN-SUFFIX,example.com,Proxy"`, Run: previewRuleEdit, Human: humanRuleEditPreview,
+		},
+		{
+			Noun: "rule", Verb: "apply", Summary: "apply a reviewed rule preview with a recovery point; reject stale choices", DryRun: true,
+			Flags: []FlagSpec{{Name: "preview-id", Kind: KindString, Required: true, Usage: "ID from rule preview"}},
+			Run:   applyRuleEdit, Human: humanRuleEditResult,
 		},
 		{
 			Noun: "rule", Verb: "remove", Summary: "remove a rule by its text or index", DryRun: true,
@@ -2674,7 +2694,7 @@ func init() {
 		},
 		{
 			Noun: "profile", Verb: "restore", Summary: "preview a file or recovery point; apply only a previously reviewed preview", DryRun: true,
-			Flags: []FlagSpec{{Name: "file", Kind: KindString, Usage: "backup file to preview"}, {Name: "backup", Kind: KindString, Usage: "local recovery-point ID to preview"}, {Name: "apply", Kind: KindBool, Usage: "apply the reviewed preview, saving a full recovery point first"}, {Name: "preview", Kind: KindString, Usage: "preview ID from the first restore call; expires after ten minutes"}, {Name: "expect-revision", Kind: KindString, Usage: "with --backup: refuse unless the profile is still at this revision (undoing one change without undoing later ones)"}},
+			Flags: []FlagSpec{{Name: "file", Kind: KindString, Usage: "backup file to preview"}, {Name: "backup", Kind: KindString, Usage: "local recovery-point ID to preview"}, {Name: "apply", Kind: KindBool, Usage: "apply the reviewed preview, saving a full recovery point first"}, {Name: "preview", Kind: KindString, Usage: "preview ID from the first restore call; expires after ten minutes"}, {Name: "expect-revision", Kind: KindString, Usage: "with --backup: refuse unless the profile is still at this revision (undoing one change without undoing later ones)"}, {Name: "expect-base", Kind: KindString, Usage: "also require unchanged group choices and modules (undo_base from rule apply)"}},
 			Run:   restoreProfileBackup, Human: humanRestoreBackup,
 		},
 		{

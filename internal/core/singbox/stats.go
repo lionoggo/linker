@@ -6,7 +6,11 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"os"
+	"os/user"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gofrs/uuid/v5"
@@ -184,10 +188,27 @@ func (c *Core) CloseConnection(id string) error {
 	return k.do(http.MethodDelete, "/connections/"+url.PathEscape(id), nil)
 }
 
-// stripUser removes the " (user)" suffix sing-box appends to process paths.
+var processUsers sync.Map
+
+// stripUser is only for the Clash API's decorated process path. A real
+// executable path is kept, including parenthesized helper names. Otherwise
+// only a numeric uid or an existing account can be an appended user suffix.
 func stripUser(p string) string {
 	if i := strings.LastIndex(p, " ("); i > 0 && strings.HasSuffix(p, ")") {
-		return p[:i]
+		if _, err := os.Stat(p); err == nil {
+			return p
+		}
+		name := p[i+2 : len(p)-1]
+		if _, err := strconv.ParseUint(name, 10, 32); err == nil {
+			return p[:i]
+		}
+		if _, ok := processUsers.Load(name); ok {
+			return p[:i]
+		}
+		if _, err := user.Lookup(name); err == nil {
+			processUsers.Store(name, true)
+			return p[:i]
+		}
 	}
 	return p
 }

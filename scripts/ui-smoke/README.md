@@ -33,9 +33,9 @@ stand-in (`LINKER_UPDATE_API`). It does not touch your real profile.
 
 ## Checks
 
-- Every page (Home, Locations, Apps, Devices, Sites, AI, Settings, Policies,
-  Requests, Stats, Rules, Subscriptions, Diagnostics, Profile, Network
-  audit), in light and dark at 1100 and 860 px wide: no console errors, no
+- Every page (Home, Locations, Rules, Requests, Devices, AI, Settings,
+  Policies, Stats, Logs, Subscriptions, Diagnostics, Backups, Profile,
+  Network audit), in light and dark at 1100 and 860 px wide: no console errors, no
   uncaught page errors, no failed or 5xx requests, no error screen, and
   nothing that scrolls sideways (the page or any scrolling element).
 - Switching mode on Home (global, direct, rule), checked against
@@ -47,9 +47,16 @@ stand-in (`LINKER_UPDATE_API`). It does not touch your real profile.
 - Surge configuration file detection and dry-run preview in all four display
   combinations, including skipped options, preview invalidation and overflow.
   The four `surge-import-*.png` screenshots are always retained for review.
-- Adding a rule with the Rules page form (it must land after the device
-  rule) and removing it.
-- Routing a site from the Sites page, checked against `GET /v1/sites`.
+- Creating and editing generic and logical rules, raw-text outbound authority,
+  stable insertion before MATCH, explicit moves, removals and guarded Undo.
+- Concurrent insertion/removal during update, remove and move previews: a
+  conflicted draft closes without a new preview or mutation; selecting again
+  updates only the original condition at its refreshed index.
+- Live selection preserves configured rule identity while invalidating a
+  hypothetical rule-test result and retaining its input.
+- Certain shadowing, effective numbering, inactive profile rows, source
+  management and rule-list subscription removal. Legacy app/site commands
+  remain covered through the API, and retired URLs redirect to Rules/Requests.
 - The enhanced mode switch where the Linker Helper is not running and this
   Linker cannot install it (Linux CI): Settings shows the command that
   starts it, the switch cannot turn on, and Home points to Settings. (Where

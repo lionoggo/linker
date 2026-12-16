@@ -146,6 +146,8 @@ A Clash Verge Rev override file (rules/proxies/proxy-groups sequence or Merge): 
 
 ## Change things (preview with --dry-run first)
 
+The desktop app uses Rules for configuration and Requests for observation. App/site commands remain compatible. New rules default to before MATCH; existing identical conditions keep their position. Use the preview/apply flow to review shadowing and representative route changes; use move explicitly to reorder. A request can open its matched rule only when its recorded runtime reference still matches the current configuration.
+
 | What | CLI | MCP |
 |---|---|---|
 | Switch a group's member (live) | `linker group select --group Proxy --member "Tokyo 02"` | `select_node` |
@@ -154,6 +156,7 @@ A Clash Verge Rev override file (rules/proxies/proxy-groups sequence or Merge): 
 | Route one app (all its processes) | `linker app route --name ChatGPT --via US` | `route_app` |
 | Route a LAN device | `linker device route --ip 192.168.1.20 --via direct` | `route_device` |
 | Router mode: capture every LAN device (Linux router, daemon as root; only when the user asks) | `linker gateway on --interface br-lan --dry-run` / `gateway off` | `set_router_mode` |
+| Preview and apply a rule draft | `linker rule preview --kind add --rule "DOMAIN-SUFFIX,example.org,Proxy"`, then `linker rule apply --preview-id <id>` | `preview_rule_edit` / `apply_rule_edit` |
 | Add / check / change / move / remove a rule | `linker rule add/check/set/move/remove` | `add_rule` / `check_rule` / `update_rule` / `move_rule` / `remove_rule` |
 | Subscribe to a rule list; update; remove | `linker rulelist add/update/remove` | `add_rule_list` / `update_rule_lists` / `remove_rule_list` |
 | Downloaded rule sets and GeoIP/GeoSite data: when updated, size, last error; update now (a failed download keeps the old copy) | `linker ruleset list`, `linker ruleset update [--name …] [--dry-run]` | `list_rule_sets` / `update_rule_sets` |

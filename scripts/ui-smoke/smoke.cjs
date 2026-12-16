@@ -50,7 +50,7 @@ const WEB = !DNS_ONLY && process.env.UI_SMOKE_WEB === "1";
 const WEB_PASSWORD = "ui-smoke-password"; // a fixture, not a secret
 
 // Pages in sidebar order (web/src/App.tsx).
-const PAGES = ["home", "locations", "apps", "devices", "sites", "agents", "settings", "policies", "requests", "stats", "logs", "rules", "subscriptions", "overview", "backups", "profile", "audit"];
+const PAGES = ["home", "locations", "rules", "requests", "devices", "agents", "settings", "policies", "stats", "logs", "subscriptions", "overview", "backups", "profile", "audit"];
 const WIDTHS = [1100, 860];
 const THEMES = ["light", "dark"];
 
@@ -649,7 +649,7 @@ async function step(page, problems, shots, name, fn) {
     if (problems.length) throw new Error(problems.join("; "));
     ok(name);
   } catch (e) {
-    bad(name, String(e.message || e).split("\n")[0]);
+    bad(name, String(e.message || e));
     await page.screenshot({ path: path.join(shots, `${slug(name)}.png`), fullPage: true }).catch(() => {});
   }
 }
@@ -716,29 +716,12 @@ async function interactions(browser, base, api, shots) {
     await page.getByRole("menuitem", { name: "Lines by hand" }).click();
   };
   try {
-    await step(page, problems, shots, "Apps: a route without host names still renders", async () => {
-      const endpoint = "**/v1/apps";
-      const iconEndpoint = "**/v1/apps/icon?*";
-      await page.route(iconEndpoint, (route) => route.fulfill({ status: 204 }));
-      await page.route(endpoint, (route) => route.fulfill({
-        json: {
-          apps: [{
-            name: "Hostless Route App",
-            path: "/fixtures/Hostless Route App",
-            match: "Hostless Route App",
-            route: "follow",
-            last_seen: new Date().toISOString(),
-            routes: [{ via: "DIRECT", count: 1, hosts: null }],
-          }],
-        },
-      }));
-      try {
-        await go("apps");
-        await page.getByText("Hostless Route App", { exact: true }).waitFor({ timeout: 8000 });
-      } finally {
-        await page.unroute(endpoint);
-        await page.unroute(iconEndpoint);
-      }
+    await step(page, problems, shots, "Navigation: retired Apps and Sites addresses open Requests and Rules", async () => {
+      await go("apps");
+      await page.getByRole("heading", { name: "Requests", exact: true }).waitFor();
+      await go("sites");
+      await page.getByRole("heading", { name: "Rules", exact: true }).waitFor();
+      if (await page.locator('aside button').filter({ hasText: /^(Apps|Sites|Network observation)$/ }).count()) throw new Error("retired navigation remains");
     });
 
     await step(page, problems, shots, "Devices: tailnet peers follow the LAN devices, marked, with LAN sharing off", async () => {
@@ -880,7 +863,7 @@ async function interactions(browser, base, api, shots) {
       }
     });
 
-    await step(page, problems, shots, "Requests: search, folded filters with removable tags, remembered; Route… opens the site choice", async () => {
+    await step(page, problems, shots, "Requests: search and remembered filters; Details explains the actual rule", async () => {
       // Requests through Linker's own port; the lines point at a closed
       // port, so nothing leaves the machine, but each request is listed.
       const listen = (await api("GET", "/v1/status")).listen;
@@ -916,7 +899,7 @@ async function interactions(browser, base, api, shots) {
       if (Number(await failedChip.locator("span").last().innerText()) < 6) throw new Error(`Failed count: ${await failedChip.innerText()}`);
       await failedChip.click();
       await page.locator("main [data-request]").first().locator("button").first().click();
-      const why = page.locator('main [data-error-code="conn.refused"]');
+      const why = page.locator('[data-request-detail] [data-error-code="conn.refused"]');
       await why.waitFor();
       const whyText = await why.innerText();
       if (!/(Tokyo 01|US West) · Connection refused/.test(whyText) || /127\.0\.0\.1/.test(whyText)) throw new Error(`failure details: ${whyText}`);
@@ -946,11 +929,13 @@ async function interactions(browser, base, api, shots) {
       await until(async () => page.evaluate(() => document.activeElement?.hasAttribute("data-search")), "/ opens the search");
       await page.keyboard.type("two.test");
       await until(async () => /^1 of /.test(await shown.innerText()), "search");
-      // Route… opens the details at "From now on, send … via", focused.
+      // Details opens the observed request without writing a rule.
       const row = page.locator("main [data-request]").first();
       await row.hover();
-      await row.locator("button", { hasText: "Route…" }).click();
-      await until(async () => page.evaluate(() => !!document.activeElement?.closest("[data-route-site]")), "the site choice focused");
+      await row.locator("[data-request-details]").click();
+      await page.locator("[data-request-detail]").waitFor();
+      await page.locator("[data-request-edit-rule]").waitFor();
+      if (await page.locator("[data-route-site]").count()) throw new Error("direct route control remains");
       await page.keyboard.press("Escape");
       await page.locator("main [data-search]").focus();
       await page.keyboard.press("Escape");
@@ -1654,24 +1639,44 @@ async function interactions(browser, base, api, shots) {
         await go("rules");
         const orow = page.locator('main [data-override-rule="Smoke marks"]');
         await orow.waitFor();
-        if (!(await orow.innerText()).includes("smoke-mark.example") || !(await orow.innerText()).includes("From override Smoke marks")) throw new Error(`override row: ${await orow.innerText()}`);
-        const order = await page.locator("main tbody tr").evaluateAll((rs) => rs.map((r) => (r.dataset.overrideRule ? "O" : r.innerText.includes("192.0.2.23") ? "D" : r.innerText.includes("Telegram") ? "T" : r.innerText.includes("example.com") ? "E" : "")).filter(Boolean).join(""));
-        if (order !== "DTOE" && order !== "DOTE") throw new Error(`order: ${order}`);
+        if (!(await orow.innerText()).includes("smoke-mark.example") || !(await orow.innerText()).includes("Override Smoke marks")) throw new Error(`override row: ${await orow.innerText()}`);
+        const order = await page.locator("main tbody tr").evaluateAll((rs) => rs.filter((r) => !r.dataset.removedBy).map((r) => (r.dataset.overrideRule ? "O" : r.innerText.includes("192.0.2.23") ? "D" : r.innerText.includes("Telegram") ? "T" : r.innerText.includes("example.com") ? "E" : "")).filter(Boolean).join(""));
+        if (order !== "DOE") throw new Error(`order: ${order}`);
         await orow.hover();
         const controls = await orow.locator("button").evaluateAll((bs) => bs.map((b) => b.getAttribute("aria-label")));
-        if (controls.length !== 1 || controls[0] !== "Open override Smoke marks") throw new Error(`override row controls: ${controls}`);
-        if (await orow.getAttribute("draggable")) throw new Error("override row draggable");
+        if (controls.length !== 2 || controls.filter(Boolean).join(",") !== "Edit source") throw new Error(`override row controls: ${controls}`);
+        if ((await orow.getAttribute("draggable")) === "true") throw new Error("override row draggable");
+        const showRemoved = page.getByRole("checkbox", { name: "Show rules removed by overrides", exact: true });
+        if (!(await showRemoved.isChecked())) throw new Error("removed configuration rows are hidden by default");
         const gone = page.locator('main tr[data-removed-by="Smoke marks"]');
         await gone.getByText("Removed by override Smoke marks").waitFor();
         if (!(await gone.locator(".line-through").count())) throw new Error("deleted rule not struck through");
+        await gone.getByRole("button", { name: "Edit inactive rule", exact: true }).waitFor();
+        if (!(await gone.locator("button[aria-label^=\"Remove rule\"]").count()) || (await gone.getAttribute("draggable")) !== "true") throw new Error("inactive profile row cannot be removed or moved");
+        await showRemoved.uncheck();
+        await gone.waitFor({ state: "detached" });
+        await showRemoved.check();
+        await gone.waitFor();
         // Own rules keep their numbers: the endpoints count only them.
         const own = (await api("GET", "/v1/rules")).rules;
         if (own.some((r) => r.line.includes("smoke-mark.example")) || own.find((r) => r.line.startsWith("PROCESS-NAME,Telegram"))?.removed_by !== "Smoke marks") throw new Error("rules list");
-        await orow.locator("[data-override-edit]", { hasText: "Edit" }).click();
+        await orow.locator("[data-override-edit]").click();
         const ed = page.getByRole("dialog", { name: "Override Smoke marks" });
         await ed.waitFor();
         await ed.locator('[data-rule="prepend"]', { hasText: "smoke-mark.example" }).waitFor();
         await ed.getByRole("button", { name: "Close", exact: true }).click();
+        await page.getByRole("button", { name: "New rule", exact: true }).click();
+        const add = page.getByRole("dialog", { name: "New rule", exact: true });
+        const currentRules = await api("GET", "/v1/rules");
+        for (const option of await add.getByRole("combobox", { name: "Insertion point", exact: true }).locator("option").all()) {
+          const value = await option.getAttribute("value");
+          if (!value) continue;
+          const index = currentRules.rules.findIndex((r) => r.line === value);
+          const ordinal = currentRules.effective.findIndex((r) => !r.layer && r.index === index) + 1;
+          if (!(await option.innerText()).startsWith(`#${ordinal} ·`)) throw new Error("insertion choices use profile indexes instead of displayed numbers");
+        }
+        await add.getByRole("button", { name: "Cancel", exact: true }).click();
+
         for (const width of [860, 1100]) {
           await page.setViewportSize({ width, height: 800 });
           await sleep(150);
@@ -1890,6 +1895,8 @@ async function interactions(browser, base, api, shots) {
       const made = await api("POST", "/v1/sites/route", { domain: "temp-smoke.example", via: "direct", for: "2h" });
       const end = Date.parse(made.temporary.expires);
       await go("rules");
+      await page.locator("[data-manage-rulelists]").click();
+      await page.locator("[data-rule-source-tabs]").getByRole("button", { name: "Temporary rules", exact: true }).click();
       const section = page.locator('section[aria-label="Temporary rules"]');
       await section.waitFor();
       if (!(await section.textContent()).includes("temp-smoke.example")) throw new Error("the temporary rule is not listed");
@@ -1903,13 +1910,15 @@ async function interactions(browser, base, api, shots) {
       await section.waitFor({ state: "detached" });
     });
 
-    await step(page, problems, shots, "Rules page: a pasted module is previewed, added, marked on Sites, turned off and removed", async () => {
+    await step(page, problems, shots, "Rules page: a pasted module is previewed, added, marked in effective Rules, turned off and removed", async () => {
       await api("POST", "/v1/sites/route", { domain: "mod-smoke.example", via: "direct" });
       await go("rules");
+      await page.locator("[data-manage-rulelists]").click();
+      await page.locator("[data-rule-source-tabs]").getByRole("button", { name: "Modules", exact: true }).click();
       const section = page.locator('section[aria-label="Modules"]');
       await section.waitFor();
       await section.locator("button", { hasText: "Add module" }).click();
-      const dialog = page.getByRole("dialog");
+      const dialog = page.getByRole("dialog", { name: "Add a module", exact: true });
       await dialog.locator("button", { hasText: "Paste text" }).click();
       await dialog.locator("textarea").fill("#!name=Smoke Module\n[Rule]\nDOMAIN-SUFFIX,mod-smoke.example,REJECT\nDOMAIN-SUFFIX,other-smoke.example,PROXY\n[Script]\nx = type=cron\n");
       await dialog.locator("button", { hasText: "Preview" }).click();
@@ -1922,9 +1931,10 @@ async function interactions(browser, base, api, shots) {
       await section.getByText("Smoke Module").waitFor();
       const ex = await api("POST", "/v1/route/explain", { host: "mod-smoke.example" });
       if (ex.layer !== "module:Smoke Module") throw new Error(`explain layer ${ex.layer}`);
-      await go("sites");
-      await page.getByText("Decided by module Smoke Module").first().waitFor();
-      await go("rules");
+      await page.keyboard.press("Escape");
+      await page.locator('main tr[data-layer="module:Smoke Module"]').first().waitFor();
+      await page.locator("[data-manage-rulelists]").click();
+      await page.locator("[data-rule-source-tabs]").getByRole("button", { name: "Modules", exact: true }).click();
       await page.getByRole("switch", { name: "Module Smoke Module" }).click();
       await until(async () => (await api("GET", "/v1/modules")).modules.some((m) => m.name === "Smoke Module" && !m.enabled), "module off");
       await page.getByRole("button", { name: "Remove Smoke Module" }).click();
@@ -1951,23 +1961,283 @@ async function interactions(browser, base, api, shots) {
       if ((await area.inputValue()).includes("password: ui-smoke")) throw new Error("secrets still shown after leaving the page");
     });
 
-    await step(page, problems, shots, "add and remove a rule on the Rules page", async () => {
+    await step(page, problems, shots, "Rules: draft, append, edit in place, undo, and preview removal", async () => {
       await go("rules");
-      await page.click("main button:has-text('New rule')");
-      const dlg = page.locator("[role=dialog]");
-      await dlg.locator("select[aria-label=Type]").first().selectOption("DOMAIN-KEYWORD");
-      await dlg.locator("input[aria-label=Value]").first().fill("ui-smoke");
+      const before = (await api("GET", "/v1/rules")).rules.map((r) => r.line);
+      await page.getByRole("button", { name: "New rule", exact: true }).click();
+      const dlg = page.getByRole("dialog");
+      await dlg.getByRole("textbox", { name: "Website", exact: true }).fill("ui-smoke.test");
       await dlg.locator("select[aria-label=Policy]").selectOption("AI");
-      await dlg.locator("text=Valid rule").waitFor();
-      await dlg.locator("button", { hasText: "Add rule" }).click();
+      await dlg.locator("[data-rule-apply]:enabled").waitFor();
+      if ((await api("GET", "/v1/rules")).rules.map((r) => r.line).join("|") !== before.join("|")) throw new Error("draft wrote rules");
+      await dlg.locator("[data-rule-apply]").click();
       await dlg.waitFor({ state: "detached" });
-      const rules = (await api("GET", "/v1/rules")).rules.map((r) => r.line);
-      if (rules[1] !== "DOMAIN-KEYWORD,ui-smoke,AI") throw new Error(`added rule not right after the device rule: ${rules.slice(0, 3).join(" | ")}`);
-      const row = page.locator("tbody tr", { hasText: "ui-smoke" });
-      await row.hover();
+      let rules = (await api("GET", "/v1/rules")).rules.map((r) => r.line);
+      const index = rules.length - 2;
+      if (rules[index] !== "DOMAIN-SUFFIX,ui-smoke.test,AI" || rules.filter((_, i) => i !== index).join("|") !== before.join("|")) throw new Error("new rule reordered existing conditions");
+      const row = page.locator("main tbody tr", { hasText: "ui-smoke.test" });
+      await row.getByRole("button", { name: /^Edit \d+$/ }).click();
+      await dlg.locator("select[aria-label=Policy]").selectOption("DIRECT");
+      await dlg.locator("[data-rule-apply]:enabled").waitFor();
+      await dlg.locator("[data-rule-apply]").click();
+      await dlg.waitFor({ state: "detached" });
+      rules = (await api("GET", "/v1/rules")).rules.map((r) => r.line);
+      if (rules[index] !== "DOMAIN-SUFFIX,ui-smoke.test,DIRECT") throw new Error("edit moved the condition");
+      await page.getByRole("button", { name: "Undo", exact: true }).last().click();
+      await until(async () => (await api("GET", "/v1/rules")).rules[index]?.policy === "AI", "undo only the edit");
       await row.locator("button[aria-label^='Remove rule']").click();
-      await until(async () => !(await api("GET", "/v1/rules")).rules.some((r) => r.line.includes("ui-smoke")), "rule removal");
+      await dlg.locator("[data-rule-apply]:enabled").waitFor();
+      if (!(await api("GET", "/v1/rules")).rules.some((r) => r.line.includes("ui-smoke.test"))) throw new Error("remove preview already wrote rules");
+      await dlg.locator("[data-rule-apply]").click();
+      await until(async () => !(await api("GET", "/v1/rules")).rules.some((r) => r.line.includes("ui-smoke.test")), "rule removal");
       await row.waitFor({ state: "detached" });
+    });
+
+    for (const kind of ["update", "remove", "move"]) for (const concurrent of ["insert", "remove"]) {
+      await step(page, problems, shots, `Rules: ${kind} conflict after concurrent ${concurrent} requires selecting again`, async () => {
+        const prefix = "DOMAIN,conflict-prefix.test,DIRECT";
+        const target = "DOMAIN,conflict-target.test,DIRECT";
+        const unrelated = "DOMAIN,conflict-unrelated.test,DIRECT";
+        const inserted = "DOMAIN,conflict-inserted.test,DIRECT";
+        let previews = 0;
+        const countPreview = (req) => { if (req.url().endsWith("/v1/rules/preview")) previews++; };
+        page.on("request", countPreview);
+        try {
+          for (const rule of [prefix, target, unrelated]) await api("POST", "/v1/rules/add", { rule });
+          await go("rules");
+          const row = page.locator("main tbody tr", { hasText: "conflict-target.test" });
+          await row.waitFor();
+          if (kind === "update") await row.getByRole("button", { name: /^Edit \d+$/ }).click();
+          if (kind === "remove") await row.getByRole("button", { name: /^Remove rule / }).click();
+          if (kind === "move") await row.getByRole("button", { name: "Move up", exact: true }).click();
+          const dlg = page.getByRole("dialog");
+          if (kind === "update") await dlg.getByRole("combobox", { name: "Policy", exact: true }).selectOption("REJECT");
+          await dlg.locator("[data-rule-apply]:enabled").waitFor();
+          const reviewed = previews;
+          const list = (await api("GET", "/v1/rules")).rules;
+          if (concurrent === "insert") await api("POST", "/v1/rules/add", { rule: inserted, position: list.findIndex((r) => r.line === target) });
+          else await api("POST", "/v1/rules/remove", { rule: prefix });
+          const before = (await api("GET", "/v1/rules")).rules.map((r) => r.line);
+          const conflict = page.waitForResponse((r) => new URL(r.url()).pathname === "/v1/rules/apply" && r.status() === 409);
+          await dlg.locator("[data-rule-apply]").click();
+          if ((await (await conflict).json()).error !== "conflict") throw new Error("the daemon did not reject the stale preview as a conflict");
+          await dlg.waitFor({ state: "detached" });
+          await page.getByText("Routing choices changed. The list has been refreshed; select the rule again and review a new preview.", { exact: true }).waitFor();
+          await until(async () => Number(await row.getAttribute("data-rule-index")) === before.indexOf(target), "refreshed target index");
+          if (previews !== reviewed) throw new Error("conflict automatically previewed the stale indexes");
+          if ((await api("GET", "/v1/rules")).rules.map((r) => r.line).join("|") !== before.join("|")) throw new Error("conflicted edit changed an unrelated condition");
+          // A new selection resolves the target's current index before save.
+          await row.getByRole("button", { name: /^Edit \d+$/ }).click();
+          await dlg.getByRole("combobox", { name: "Policy", exact: true }).selectOption("REJECT");
+          await dlg.locator("[data-rule-apply]:enabled").waitFor();
+          await dlg.locator("[data-rule-apply]").click();
+          await dlg.waitFor({ state: "detached" });
+          const after = (await api("GET", "/v1/rules")).rules.map((r) => r.line);
+          if (after.join("|") !== before.map((line) => line === target ? "DOMAIN,conflict-target.test,REJECT" : line).join("|")) throw new Error("fresh selection did not update only the original target");
+          // The one verified 409 emits Chromium's own resource error.
+          // Keep every other console, page and request failure visible.
+          const expected = problems.filter((p) => /console: Failed to load resource:.*status of 409/.test(p));
+          if (expected.length > 1) throw new Error("more than one conflict response occurred");
+          const rest = problems.filter((p) => !expected.includes(p));
+          problems.length = 0; problems.push(...rest);
+        } finally {
+          page.off("request", countPreview);
+          await page.keyboard.press("Escape");
+          for (const rule of [prefix, target, "DOMAIN,conflict-target.test,REJECT", unrelated, inserted]) {
+            if ((await api("GET", "/v1/rules")).rules.some((r) => r.line === rule)) await api("POST", "/v1/rules/remove", { rule });
+          }
+        }
+      });
+    }
+
+    await step(page, problems, shots, "Rules: a covered website requires reviewing an explicit insertion point", async () => {
+      const broad = "DOMAIN-SUFFIX,shadow-ui.test,DIRECT";
+      const specific = "DOMAIN-SUFFIX,accounts.shadow-ui.test,AI";
+      await api("POST", "/v1/rules/add", { rule: broad });
+      try {
+        await go("rules");
+        await page.getByRole("button", { name: "New rule", exact: true }).click();
+        const dlg = page.getByRole("dialog", { name: "New rule", exact: true });
+        await dlg.getByRole("textbox", { name: "Website", exact: true }).fill("accounts.shadow-ui.test");
+        await dlg.locator("select[aria-label=Policy]").selectOption("AI");
+        await dlg.locator("[data-rule-shadow]").waitFor();
+        if (!(await dlg.locator("[data-rule-apply]").isDisabled())) throw new Error("covered new rule can be applied without review");
+        await dlg.locator("[data-rule-resolve]").click();
+        await dlg.locator("[data-rule-apply]:enabled").waitFor();
+        await dlg.locator("[data-rule-apply]").click();
+        await dlg.waitFor({ state: "detached" });
+        const rules = (await api("GET", "/v1/rules")).rules.map((r) => r.line);
+        if (rules.indexOf(specific) >= rules.indexOf(broad) || rules.indexOf(specific) < 0) throw new Error("the selected insertion point was not applied");
+        const ex = await api("POST", "/v1/route/explain", { host: "accounts.shadow-ui.test" });
+        if (ex.policy !== "AI") throw new Error("the more specific condition remains covered");
+      } finally {
+        const rules = (await api("GET", "/v1/rules")).rules;
+        for (const rule of [specific, broad]) if (rules.some((r) => r.line === rule)) await api("POST", "/v1/rules/remove", { rule });
+      }
+    });
+
+    await step(page, problems, shots, "Rules: live selection invalidates a test without invalidating configured rule identity", async () => {
+      const group = (await api("GET", "/v1/groups")).find((g) => g.name === "AI");
+      const before = await api("GET", "/v1/rules");
+      const selected = group.selected;
+      try {
+        await go("rules");
+        const tester = page.locator("[data-rule-test]");
+        await tester.locator("input").first().fill("example.com");
+        await tester.getByRole("button", { name: "Test", exact: true }).click();
+        await page.locator("[data-rule-test-result]").waitFor();
+        const member = group.members.find((m) => m !== selected);
+        await api("POST", "/v1/groups/select", { group: "AI", member });
+        const after = await api("GET", "/v1/rules");
+        if (before.revision !== after.revision || before.preview_base === after.preview_base) throw new Error("selection mixed request identity with preview state");
+        await page.locator("[data-rule-test-result]").waitFor({ state: "detached", timeout: 15000 });
+        if (await tester.locator("input").first().inputValue() !== "example.com") throw new Error("selection cleared the test input");
+      } finally {
+        if (selected) await api("POST", "/v1/groups/select", { group: "AI", member: selected });
+      }
+    });
+
+    await step(page, problems, shots, "Rules: generic conditions and raw text remain directly available", async () => {
+      const added = [];
+      const apply = async (dlg, line) => {
+        await dlg.locator("[data-rule-apply]:enabled").waitFor();
+        if (await dlg.locator("[data-rule-samples][open]").count()) throw new Error("example details are expanded by default");
+        await dlg.locator("[data-rule-apply]").click();
+        await dlg.waitFor({ state: "detached" });
+        if (!(await api("GET", "/v1/rules")).rules.some((r) => r.line === line)) throw new Error(`saved condition differs: ${line}`);
+        added.push(line);
+      };
+      try {
+        await go("rules");
+        for (const [type, value, nr] of [["PROCESS-NAME", "Fidelity Helper", false], ["IP-CIDR", "198.51.100.0/24", true], ["DOMAIN-KEYWORD", "fidelity-keyword", false]]) {
+          await page.getByRole("button", { name: "New rule", exact: true }).click();
+          const dlg = page.getByRole("dialog", { name: "New rule", exact: true });
+          await dlg.getByRole("combobox", { name: "Type", exact: true }).selectOption(type);
+          await dlg.getByRole("textbox", { name: "Value", exact: true }).fill(value);
+          if (await dlg.getByRole("textbox", { name: "Website", exact: true }).count()) throw new Error("duplicate website input remains");
+          await dlg.getByRole("combobox", { name: "Policy", exact: true }).selectOption("REJECT");
+          if (nr) await dlg.getByRole("checkbox", { name: /no-resolve/ }).check();
+          if (type === "IP-CIDR") await page.screenshot({ path: path.join(shots, "rule-generic-editor.png") });
+          await apply(dlg, `${type},${value},REJECT${nr ? ",no-resolve" : ""}`);
+        }
+        await page.getByRole("button", { name: "New rule", exact: true }).click();
+        let dlg = page.getByRole("dialog", { name: "New rule", exact: true });
+        await dlg.getByRole("button", { name: "Text", exact: true }).click();
+        if (await dlg.getByRole("combobox", { name: "Policy", exact: true }).count()) throw new Error("text mode exposes an independent policy selector");
+        await dlg.locator("textarea").fill("DOMAIN,mode.fidelity.test,REJECT");
+        await dlg.locator("[data-rule-apply]:enabled").waitFor();
+        await dlg.getByRole("button", { name: "Form", exact: true }).click();
+        if (await dlg.getByRole("combobox", { name: "Policy", exact: true }).inputValue() !== "REJECT") throw new Error("text policy did not transfer to form");
+        await dlg.getByRole("combobox", { name: "Policy", exact: true }).selectOption("DIRECT");
+        await dlg.getByRole("button", { name: "Text", exact: true }).click();
+        if (await dlg.locator("textarea").inputValue() !== "DOMAIN,mode.fidelity.test,DIRECT") throw new Error("form policy did not transfer to text");
+        await apply(dlg, "DOMAIN,mode.fidelity.test,DIRECT");
+        await page.getByRole("button", { name: "New rule", exact: true }).click();
+        dlg = page.getByRole("dialog", { name: "New rule", exact: true });
+        await dlg.getByRole("combobox", { name: "Type", exact: true }).first().selectOption("AND");
+        await dlg.getByRole("textbox", { name: "Value", exact: true }).fill("logic.fidelity.test");
+        await dlg.getByRole("button", { name: "Add condition", exact: true }).click();
+        await dlg.getByRole("combobox", { name: "Type", exact: true }).nth(2).selectOption("NETWORK");
+        await dlg.getByRole("combobox", { name: "Value", exact: true }).selectOption("udp");
+        await dlg.getByRole("combobox", { name: "Policy", exact: true }).selectOption("REJECT");
+        await apply(dlg, "AND,((DOMAIN-SUFFIX,logic.fidelity.test),(NETWORK,udp)),REJECT");
+      } finally {
+        for (const rule of added) await api("POST", "/v1/rules/remove", { rule });
+      }
+    });
+
+    await step(page, problems, shots, "Rules: inactive profile conditions can move and be removed", async () => {
+      const rule = "DOMAIN,inactive.fidelity.test,DIRECT";
+      await api("POST", "/v1/rules/add", { rule });
+      await api("POST", "/v1/overrides/set", { override: { name: "Inactive fidelity", rules: { delete: [rule] } } });
+      try {
+        await go("rules");
+        const row = page.locator('main tr[data-removed-by="Inactive fidelity"]');
+        await row.waitFor();
+        const original = (await api("GET", "/v1/rules")).rules.findIndex((r) => r.line === rule);
+        await row.getByRole("button", { name: "Move up", exact: true }).click();
+        const move = page.getByRole("dialog", { name: "Move rule", exact: true });
+        await move.locator("[data-rule-apply]:enabled").waitFor();
+        await move.locator("[data-rule-crossed]").waitFor();
+        await move.locator("[data-rule-apply]").click();
+        await move.waitFor({ state: "detached" });
+        const current = (await api("GET", "/v1/rules")).rules.findIndex((r) => r.line === rule);
+        if (current !== original - 1) throw new Error("inactive condition was not moved in its profile");
+        await row.getByRole("button", { name: /^Remove rule / }).click();
+        const remove = page.getByRole("dialog", { name: "Remove rule", exact: true });
+        await remove.locator("[data-rule-apply]:enabled").waitFor();
+        await remove.locator("[data-rule-apply]").click();
+        await row.waitFor({ state: "detached" });
+        if ((await api("GET", "/v1/rules")).rules.some((r) => r.line === rule)) throw new Error("inactive condition remains in the profile");
+      } finally {
+        await api("POST", "/v1/overrides/remove", { name: "Inactive fidelity" });
+        if ((await api("GET", "/v1/rules")).rules.some((r) => r.line === rule)) await api("POST", "/v1/rules/remove", { rule });
+      }
+    });
+
+    await step(page, problems, shots, "Rules: large lists keep testing visible and invalidate old matches", async () => {
+      const saved = await api("GET", "/v1/profile?secrets=true");
+      const yaml = saved.yaml.replace(/^( *)- MATCH,(.+)$/m, (_, indent, policy) => Array.from({ length: 300 }, (_, i) => `${indent}- DOMAIN,large-${i}.fidelity.test,REJECT`).join("\n") + `\n${indent}- MATCH,${policy}`);
+      if (yaml === saved.yaml) throw new Error("the fixture final rule was not found");
+      try {
+        await api("PUT", "/v1/profile", { yaml, revision: saved.revision });
+        await go("rules");
+        await page.locator("main [data-rules-table] th", { hasText: "Type" }).waitFor();
+        await page.locator("main [data-rules-table] tr").last().scrollIntoViewIfNeeded();
+        const box = await page.locator("[data-rule-test]").boundingBox();
+        if (!box || box.y < 0 || box.y + box.height > 800) throw new Error("testing leaves the viewport when the list scrolls");
+        const tester = page.locator("[data-rule-test]");
+        await tester.locator("input").first().fill("a.example.com");
+        await tester.getByRole("button", { name: "Test", exact: true }).click();
+        await page.locator("[data-rule-test-result]").waitFor();
+        const row = page.locator("main [data-rule-hit]");
+        await row.waitFor();
+        const height = (await row.boundingBox()).height;
+        if (height > 48) throw new Error(`compact row is ${height}px tall`);
+        await page.screenshot({ path: path.join(shots, "rule-compact-list.png") });
+        const index = Number(await row.getAttribute("data-rule-index"));
+        await row.getByRole("button", { name: /^Edit \d+$/ }).click();
+        const dlg = page.getByRole("dialog");
+        await dlg.getByRole("combobox", { name: "Policy", exact: true }).selectOption("REJECT");
+        await dlg.locator("[data-rule-apply]:enabled").waitFor();
+        await dlg.locator("[data-rule-apply]").click();
+        await dlg.waitFor({ state: "detached" });
+        await page.locator("[data-rule-test-result]").waitFor({ state: "detached" });
+        if (await page.locator("main [data-rule-hit]").count()) throw new Error("an old match is still highlighted");
+        if (await tester.locator("input").first().inputValue() !== "a.example.com") throw new Error("invalidating a result erased the test input");
+        if ((await api("GET", "/v1/rules")).rules[index].policy !== "REJECT") throw new Error("edit was not saved");
+      } finally {
+        const now = await api("GET", "/v1/profile?secrets=true");
+        await api("PUT", "/v1/profile", { yaml: saved.yaml, revision: now.revision });
+      }
+    });
+
+    await step(page, problems, shots, "Rule sources: subscribe without a route, then remove the subscription and its rule", async () => {
+      const server = http.createServer((_, res) => { res.writeHead(200, { "Content-Type": "text/plain" }); res.end("DOMAIN-SUFFIX,subscription.fidelity.test\n"); });
+      const port = await listen(server);
+      const rule = "RULE-SET,FidelityList,REJECT";
+      try {
+        await go("rules");
+        const before = (await api("GET", "/v1/rules")).rules.map((r) => r.line);
+        await page.locator("[data-manage-rulelists]").click();
+        const manager = page.getByRole("dialog", { name: "Manage rule sources", exact: true });
+        await manager.getByRole("button", { name: "Subscribe to a rule list", exact: true }).click();
+        await manager.getByRole("textbox", { name: "Rule list URL", exact: true }).fill(`http://127.0.0.1:${port}/list`);
+        await manager.getByRole("textbox", { name: "Name (optional)", exact: true }).fill("FidelityList");
+        await manager.locator("form").getByRole("button", { name: "Subscribe to a rule list", exact: true }).click();
+        await manager.getByRole("button", { name: "Unsubscribe FidelityList", exact: true }).waitFor();
+        if ((await api("GET", "/v1/rules")).rules.map((r) => r.line).join("|") !== before.join("|")) throw new Error("subscribing reordered or created routing rules");
+        await api("POST", "/v1/rules/add", { rule });
+        await manager.getByRole("button", { name: "Unsubscribe FidelityList", exact: true }).click();
+        const confirm = page.getByRole("dialog", { name: "Unsubscribe FidelityList", exact: true });
+        await confirm.getByRole("button", { name: "Unsubscribe", exact: true }).click();
+        await confirm.waitFor({ state: "detached" });
+        if ((await api("GET", "/v1/sites")).lists.some((l) => l.name === "FidelityList")) throw new Error("subscription remains");
+        if ((await api("GET", "/v1/rules")).rules.map((r) => r.line).join("|") !== before.join("|")) throw new Error("unsubscribe did not remove only its routing rule");
+      } finally {
+        if ((await api("GET", "/v1/sites")).lists.some((l) => l.name === "FidelityList")) await api("POST", "/v1/rulelists/remove", { names: ["FidelityList"] });
+        server.close();
+      }
     });
 
     await step(page, problems, shots, "share a node from its card's menu and export nodes from the Lines page's More", async () => {
@@ -1997,58 +2267,19 @@ async function interactions(browser, base, api, shots) {
       await dlg.waitFor({ state: "detached" });
     });
 
-    await step(page, problems, shots, "route a site on the Sites page, then remove it", async () => {
-      await go("sites");
-      const before = (await api("GET", "/v1/sites")).sites.length;
-      await routeSite(page);
-      const sites = await until(async () => {
-        const s = (await api("GET", "/v1/sites")).sites;
-        return s.find((x) => x.domain === "ui-smoke.test") && s;
-      }, "site rule");
-      const site = sites.find((x) => x.domain === "ui-smoke.test");
-      if (site.route === "off") throw new Error("site saved without a route");
-      await api("POST", "/v1/sites/route", { domain: "ui-smoke.test", via: "off" });
-      const after = (await api("GET", "/v1/sites")).sites.length;
-      if (after !== before) throw new Error(`site rule not removed (${before} -> ${after})`);
-    });
-
-    await step(page, problems, shots, "Sites page: no page-wide duration; Temporary 1 hour in a row's route menu, then +1 hour and End now on the row", async () => {
-      const host = "temp-ui.example";
-      await api("POST", "/v1/sites/route", { domain: host, via: "proxy" });
-      await go("sites");
-      // The duration is no longer a control at the top of the page.
-      if (await page.locator("main [data-duration]").count()) throw new Error("a duration control is on the page outside a route menu");
-      if (await page.locator('main [role=group][aria-label="Duration"], main [role=group][aria-label="How long"]').count())
-        throw new Error("a page-wide duration control is still there");
-      const row = page.locator("main div.px-5").filter({ has: page.locator(`button[aria-label="Remove ${host}"]`) });
-      await row.waitFor();
-      if (await row.locator("[data-temp-tag]").count()) throw new Error("time left shown before any temporary route");
-      await row.locator('button[aria-haspopup="menu"]').click();
-      const menu = page.locator("[role=menu]");
-      await menu.locator("[data-duration]").waitFor();
-      // For good by default; Temporary offers the durations and says what it means.
-      if ((await menu.locator('[data-duration] button[aria-pressed="true"]').textContent()) !== "Permanent") throw new Error("the menu does not start at Permanent");
-      await menu.locator("[data-duration] button", { hasText: "Temporary" }).click();
-      await menu.locator("[data-duration] button", { hasText: "1 hour" }).click();
-      if (!(await menu.textContent()).includes("goes the way it did before")) throw new Error("no explanation of Temporary");
-      await menu.getByRole("menuitem", { name: "Direct" }).click();
-      const rule = await until(async () => (await api("GET", "/v1/temporary")).rules.find((x) => x.subject === `site:${host}`), "temporary rule");
-      const end = Date.parse(rule.expires);
-      if (Math.abs(end - Date.now() - 3600e3) > 120e3) throw new Error(`does not end in an hour: ${rule.expires}`);
-      const tag = row.locator("[data-temp-tag]");
-      await tag.waitFor();
-      if (!/left/.test(await tag.textContent())) throw new Error(`time left not shown: ${await tag.textContent()}`);
-      await tag.click();
-      await page.getByRole("dialog").locator("button", { hasText: "+1 hour" }).click();
-      await until(async () => {
-        const r = (await api("GET", "/v1/temporary")).rules.find((x) => x.subject === `site:${host}`);
-        return r && Date.parse(r.expires) >= end + 3600e3 - 1000;
-      }, "extended by an hour");
-      await tag.click();
-      await page.getByRole("dialog").locator("button", { hasText: "End now" }).click();
-      await until(async () => !(await api("GET", "/v1/temporary")).rules.some((x) => x.subject === `site:${host}`), "ended");
-      await tag.waitFor({ state: "detached" });
-      await api("POST", "/v1/sites/route", { domain: host, via: "off" });
+    await step(page, problems, shots, "Compatibility: site route adds before MATCH and updates in place", async () => {
+      const before = (await api("GET", "/v1/rules")).rules.map((r) => r.line);
+      await api("POST", "/v1/sites/route", { domain: "legacy-site.test", via: "proxy" });
+      let list = (await api("GET", "/v1/rules")).rules;
+      const index = list.findIndex((r) => r.value === "legacy-site.test");
+      if (index !== list.length - 2 || list.filter((_, i) => i !== index).map((r) => r.line).join("|") !== before.join("|")) throw new Error("legacy site add reordered rules");
+      await api("POST", "/v1/sites/route", { domain: "legacy-site.test", via: "direct" });
+      list = (await api("GET", "/v1/rules")).rules;
+      if (list[index].value !== "legacy-site.test" || list[index].policy !== "DIRECT") throw new Error("legacy site edit moved");
+      await go("rules");
+      await page.locator("main tr", { hasText: "legacy-site.test" }).waitFor();
+      await api("POST", "/v1/sites/route", { domain: "legacy-site.test", via: "off" });
+      if ((await api("GET", "/v1/rules")).rules.map((r) => r.line).join("|") !== before.join("|")) throw new Error("legacy site removal changed existing rules");
     });
 
     await step(page, problems, shots, "Clash config: the import dialog previews what comes in and what it replaces", async () => {
@@ -2245,6 +2476,7 @@ async function ruleSets(browser, base, api, shots) {
       await page.evaluate(() => (location.hash = "rules"));
       await page.reload();
       await page.waitForSelector("main h1");
+      await page.locator("[data-manage-rulelists]").click();
       await card.getByText("SmokeList", { exact: true }).waitFor({ timeout: 8000 });
       await card.getByText(`127.0.0.1:${port}`).waitFor({ timeout: 5000 });
       await card.getByText("Not downloaded yet", { exact: false }).first().waitFor({ timeout: 5000 });
@@ -2254,7 +2486,7 @@ async function ruleSets(browser, base, api, shots) {
     await step(page, problems, shots, "rule sets: a first copy asks before restarting the core", async () => {
       ready = true;
       await card.getByRole("button", { name: "Update SmokeList" }).click();
-      const dlg = page.getByRole("dialog");
+      const dlg = page.getByRole("dialog").last();
       await dlg.waitFor({ timeout: 8000 });
       if (!(await dlg.innerText()).includes("SmokeList")) throw new Error("the dialog does not name the list");
       await page.screenshot({ path: path.join(shots, "rulesets-confirm.png") });
@@ -2659,6 +2891,14 @@ async function accentChecks(browser, base, api, shots) {
       const other = await ctx.newPage();
       await other.goto(`${base}/#locations`);
       await other.waitForSelector("main h1");
+      // Settings initially renders its local default before the first status
+      // arrives. Wait for the persisted choice before testing another click:
+      // clicking that initial default would otherwise be a deliberate no-op.
+      const initial = (await api("GET", "/v1/status")).accent;
+      await until(async () =>
+        (await page.locator(`main [data-accent-choice="${initial}"]`).getAttribute("aria-checked")) === "true" &&
+        (await accentVar(page)) === ACCENTS[initial][theme],
+      "Settings to follow the persisted accent", 5000);
       for (const [id, want] of Object.entries(ACCENTS)) {
         await step(page, problems, shots, `accent ${id} (${theme}, ${width})`, async () => {
           await page.locator(`main [data-accent-choice="${id}"]`).click();

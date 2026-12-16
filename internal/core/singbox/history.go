@@ -164,7 +164,7 @@ func trackerConnection(m *trafficcontrol.TrackerMetadata, closed bool) core.Conn
 	return core.Connection{
 		SourceIP: sourceIP, SourcePort: sourcePort, SourceName: md.SourceHostname,
 		ID: m.ID.String(), Network: md.Network, Host: host, DestIP: ip, DestPort: port,
-		Process: stripUser(process), Inbound: inbound, Rule: cleanRule(rule), Chain: chain,
+		Process: process, Inbound: inbound, Rule: cleanRule(rule), Chain: chain,
 		Upload: up, Download: down, Start: m.CreatedAt, End: end,
 	}
 }

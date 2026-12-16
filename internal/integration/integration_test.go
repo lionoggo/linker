@@ -324,10 +324,10 @@ func TestCLIAgainstDaemon(t *testing.T) {
 			n++
 		}
 	}
-	if n != 1 || dups.Rules[0].Line != "DOMAIN-SUFFIX,dup.test,Proxy" {
+	if n != 1 || dups.Rules[len(dups.Rules)-2].Line != "DOMAIN-SUFFIX,dup.test,Proxy" {
 		t.Fatalf("rules after replace: %+v", dups.Rules)
 	}
-	h.ok(&ch, "rule", "remove", "--index", "0")
+	h.ok(&ch, "rule", "remove", "--index", fmt.Sprint(len(dups.Rules)-2))
 
 	// Moving rules: the explain result follows the new order.
 	var rl api.RuleList
@@ -336,12 +336,11 @@ func TestCLIAgainstDaemon(t *testing.T) {
 	if code, _, _ := h.run("rule", "move", "--from", "0", "--to", fmt.Sprint(last)); code != cli.ExitUsage {
 		t.Fatalf("moving below MATCH: exit %d", code)
 	}
-	h.ok(&ch, "rule", "move", "--from", "0", "--to", "1")
+	h.ok(&ch, "rule", "move", "--from", "1", "--to", "0")
 	h.ok(&rl, "rule", "list")
-	if rl.Rules[1].Line != "DOMAIN-SUFFIX,example.com,DIRECT" {
+	if rl.Rules[0].Line != "DOMAIN-SUFFIX,example.com,DIRECT" {
 		t.Fatalf("after move: %+v", rl.Rules)
 	}
-	h.ok(&ch, "rule", "move", "--from", "1", "--to", "0")
 
 	// Rule editing: types for the form, check before saving, edit in place.
 	var rt api.RuleTypes

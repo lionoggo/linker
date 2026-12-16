@@ -65,6 +65,7 @@
 "chg.rulelist.added" = "已新增規則列表 {name}（{rules} 條規則），走 {via}";
 "chg.rulelist.added_kind" = "已新增規則列表 {name}，走 {via}";
 "chg.rulelist.removed" = "已刪除規則列表：{names}";
+"chg.rulelist.subscribed" = "已訂閱規則列表 {name}，可在規則中設定出口";
 "chg.rulelist.updated" = "規則列表已下載";
 "chg.selected" = "；{group} 已改用 {member}";
 "chg.settings.login_off" = "設定已儲存；登入時不開啟 Linker";
@@ -463,6 +464,7 @@
 "req.closed" = "已結束";
 "req.closedAfter" = "持續 {d} 後結束";
 "req.details" = "請求詳情";
+"req.detailsBtn" = "詳情";
 "req.empty" = "還沒有請求";
 "req.emptyOff" = "開啟 Linker 後會記錄請求。";
 "req.emptyOn" = "隨便上個網，請求會即時出現在這裡。";
@@ -491,7 +493,7 @@
 "req.siteHint" = "儲存為網站規則（在「網站」頁也能看到）。選「預設」就按規則走。";
 "req.started" = "開始";
 "req.state" = "狀態";
-"req.subtitle" = "每個連線：哪個 App、命中哪條規則、走哪條線路，包括正在進行的和最近結束的 1000 條。";
+"req.subtitle" = "每條請求的目標、命中規則和實際線路；查看進行中的請求及最近 1000 條已結束請求。";
 "req.target" = "位址";
 "req.title" = "請求";
 "req.traffic" = "流量";
@@ -540,12 +542,12 @@
 "rules.src.device" = "裝置";
 "rules.src.list" = "規則列表";
 "rules.src.site" = "網站";
-"rules.srcHint.app" = "在應用程式頁可見";
-"rules.srcHint.browser" = "瀏覽器 Profile 的規則";
-"rules.srcHint.category" = "網站頁裡某類網站的規則";
-"rules.srcHint.device" = "由裝置頁寫入";
-"rules.srcHint.list" = "網站頁裡的規則列表";
-"rules.srcHint.site" = "在網站頁可見";
+"rules.srcHint.app" = "比對處理程序名稱或路徑";
+"rules.srcHint.browser" = "比對瀏覽器代理身分";
+"rules.srcHint.category" = "比對內建網站分類";
+"rules.srcHint.device" = "比對單一用戶端位址";
+"rules.srcHint.list" = "比對已訂閱的規則清單";
+"rules.srcHint.site" = "比對網站";
 "rules.subtitle" = "從上往下比對，第一條命中的生效；拖曳調整順序，測試請求會走哪裡。";
 "rules.test.app" = "App（可選）";
 "rules.test.clear" = "清除測試";

@@ -16,7 +16,6 @@ import { AddSubscriptionDialog, ImportDialog } from "../components/dialogs";
 import { MigrationDialog } from "../components/MigrationDialog";
 import { Onboarding } from "../components/Onboarding";
 import { setGuideState, showGuide } from "../onboarding";
-import { AppIcon } from "./Apps";
 
 export default function Home() {
   const { status, refresh, traffic, delays, regions } = useApp();
@@ -296,9 +295,8 @@ export default function Home() {
         <Stats />
 
         {/* Fills the rest of the window: as many rows as fit, no scrolling. */}
-        <div className="grid min-h-0 flex-1 grid-cols-2 gap-3.5">
+        <div className="grid min-h-0 flex-1 grid-cols-1 gap-3.5">
           <Fastest />
-          <OnlineApps />
         </div>
       </div>
     </div>
@@ -357,50 +355,12 @@ function Fastest() {
   );
 }
 
-// OnlineApps: apps using the network now and where they go.
-function OnlineApps() {
-  const { regions } = useApp();
-  const { t, lang } = useT();
-  const [ref, fit] = useFit(42);
-  const apps = (usePoll(api.apps, 5000).data?.apps ?? [])
-    .filter((a) => !a.background)
-    .sort((a, b) => Date.parse(b.last_seen) - Date.parse(a.last_seen))
-    .slice(0, fit);
-  return (
-    <section className="card flex min-h-0 flex-col p-4">
-      <div className="flex items-center justify-between text-[12px] text-muted">
-        {t("home.onlineApps")}
-        <button className="flex items-center text-accent2 hover:underline" onClick={() => goTo("apps")}>
-          {t("home.all")} <ChevronRight size={14} />
-        </button>
-      </div>
-      <div ref={ref} className="mt-2 min-h-0 flex-1 overflow-hidden">
-        {apps.length === 0 && <p className="pt-2 text-[12px] text-muted">{t("apps.emptyOn")}</p>}
-        {apps.map((a) => {
-          const p = a.via && a.via !== "DIRECT" ? placeOf(a.via, lang, regions[a.via]?.country, regions[a.via]?.city) : undefined;
-          return (
-            <div key={a.path} className="flex h-[42px] items-center gap-3 px-2">
-              <AppIcon app={a} size={24} />
-              <span className="min-w-0 flex-1 truncate text-[13px]">{a.name}</span>
-              <span className="flex shrink-0 items-center gap-1.5 text-[11.5px] text-muted">
-                {p ? <Flag code={p.code} size={14} /> : null}
-                {p ? p.place : a.via ? t("apps.viaDirect") : ""}
-              </span>
-            </div>
-          );
-        })}
-      </div>
-    </section>
-  );
-}
-
-// Stats: subscriptions, nodes, countries and apps at a glance.
+// Stats: sources, lines, countries and active requests at a glance.
 function Stats() {
-  const { status, regions } = useApp();
+  const { status, regions, traffic } = useApp();
   const { t, lang } = useT();
   const subs = usePoll(api.subscriptions, 30000).data;
   const plan = urgent(subs);
-  const apps = usePoll(api.apps, 10000).data?.apps.filter((a) => !a.background);
   const group = mainGroup(status);
   const nodes = (group?.members ?? []).filter((m) => m !== "DIRECT" && m !== "REJECT" && !status?.groups?.some((g) => g.name === m));
   const counts = new Map<string, number>();
@@ -417,7 +377,7 @@ function Stats() {
     { label: t("home.stat.subs", { n: subs?.length ?? "—" }), value: subs?.length ?? "—", page: "locations:nodes" },
     { label: t("home.stat.nodes", { n: status?.nodes ?? nodes.length }), value: status?.nodes ?? nodes.length, page: "locations" },
     { label: t("home.stat.countries", { n: countries.length }), value: countries.length, page: "locations" },
-    { label: t("home.stat.apps", { n: apps?.length ?? "—" }), value: apps?.length ?? "—", page: "apps" },
+    { label: t("home.stat.requests"), value: traffic?.connections ?? "—", page: "requests" },
   ];
   const shown = countries.slice(0, 8);
   return (

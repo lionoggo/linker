@@ -211,7 +211,7 @@ func (s *Service) PreviewRestoreContext(ctx context.Context, req api.RestorePrev
 		if err != nil {
 			return api.RestorePreview{}, err
 		}
-		req = api.RestorePreviewRequest{Data: data}
+		req = api.RestorePreviewRequest{Data: data, ExpectRevision: req.ExpectRevision, ExpectBase: req.ExpectBase}
 	}
 	defer func() {
 		out.IssueDetails = backupMessages(out.Issues)
@@ -224,6 +224,9 @@ func (s *Service) PreviewRestoreContext(ctx context.Context, req api.RestorePrev
 	defer s.mu.Unlock()
 	if req.ExpectRevision != "" && req.ExpectRevision != s.rev {
 		return api.RestorePreview{}, reason(actFirst(errorf(api.CodeConflict, "open Backup & restore to see what restoring that point would undo", "the profile changed after that change (revision is %s, expected %s); undoing it now would also undo the later changes", s.rev, req.ExpectRevision)), api.ReasonProfileConflict)
+	}
+	if req.ExpectBase != "" && req.ExpectBase != s.backupBaseLocked() {
+		return api.RestorePreview{}, errorf(api.CodeConflict, "preview the current configuration again", "configuration, group choices or modules changed after the rule edit")
 	}
 	var d *backup.Document
 	var err error

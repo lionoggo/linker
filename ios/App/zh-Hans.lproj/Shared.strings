@@ -65,6 +65,7 @@
 "chg.rulelist.added" = "已添加规则列表 {name}（{rules} 条规则），走 {via}";
 "chg.rulelist.added_kind" = "已添加规则列表 {name}，走 {via}";
 "chg.rulelist.removed" = "已删除规则列表：{names}";
+"chg.rulelist.subscribed" = "已订阅规则列表 {name}，可在规则中设置出口";
 "chg.rulelist.updated" = "规则列表已下载";
 "chg.selected" = "；{group} 已改用 {member}";
 "chg.settings.login_off" = "设置已保存；登录时不打开 Linker";
@@ -463,6 +464,7 @@
 "req.closed" = "已结束";
 "req.closedAfter" = "持续 {d} 后结束";
 "req.details" = "请求详情";
+"req.detailsBtn" = "详情";
 "req.empty" = "还没有请求";
 "req.emptyOff" = "打开 Linker 后会记录请求。";
 "req.emptyOn" = "随便上个网，请求会实时出现在这里。";
@@ -491,7 +493,7 @@
 "req.siteHint" = "保存为网站规则（在「网站」页也能看到）。选「默认」就按规则走。";
 "req.started" = "开始";
 "req.state" = "状态";
-"req.subtitle" = "每个连接：哪个 App、命中哪条规则、走哪条线路，包括正在进行的和最近结束的 1000 条。";
+"req.subtitle" = "每条请求的目标、命中规则和实际线路；查看进行中的请求及最近 1000 条已结束请求。";
 "req.target" = "地址";
 "req.title" = "请求";
 "req.traffic" = "流量";
@@ -540,12 +542,12 @@
 "rules.src.device" = "设备";
 "rules.src.list" = "规则列表";
 "rules.src.site" = "网站";
-"rules.srcHint.app" = "在应用页可见";
-"rules.srcHint.browser" = "浏览器 Profile 的规则";
-"rules.srcHint.category" = "网站页里某类网站的规则";
-"rules.srcHint.device" = "由设备页写入";
-"rules.srcHint.list" = "网站页里的规则列表";
-"rules.srcHint.site" = "在网站页可见";
+"rules.srcHint.app" = "匹配进程名或进程路径";
+"rules.srcHint.browser" = "匹配浏览器代理身份";
+"rules.srcHint.category" = "匹配内置网站分类";
+"rules.srcHint.device" = "匹配单个客户端地址";
+"rules.srcHint.list" = "匹配已订阅的规则列表";
+"rules.srcHint.site" = "匹配网站";
 "rules.subtitle" = "从上往下匹配，第一条命中的生效；拖动调整顺序，测试请求会走哪里。";
 "rules.test.app" = "App（可选）";
 "rules.test.clear" = "清除测试";

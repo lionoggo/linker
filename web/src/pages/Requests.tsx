@@ -1,33 +1,13 @@
 import { changeText, connFailure } from "../errors";
-import { memo, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowRight, Radio, Split, X } from "lucide-react";
+import { memo, useMemo, useRef, useState } from "react";
+import { ArrowRight, Radio, X } from "lucide-react";
 import { api, type Request } from "../api";
 import { useApp } from "../state";
 import { useT, type T } from "../i18n";
-import { age, bytes, siteOf } from "../format";
-import { Empty, PageHeader, PageLoad, usePoll, useToast } from "../components/ui";
+import { age, bytes } from "../format";
+import { Empty, Modal, PageHeader, PageLoad, usePoll, useToast } from "../components/ui";
 import { ActiveFilters, count, FilterChips, FilterPopover, FilterSection, FilterSummary, SearchToggle, useDebounced, useStored } from "../components/filters";
-import { RouteDialog } from "../components/RouteDialog";
-import { RouteControl, useRouteChoices, type RouteSeg } from "./Apps";
-
-// A stable pastel per app name, so the same app is easy to spot in the list.
-function hue(s: string) {
-  let h = 0;
-  for (const c of s) h = (h * 31 + c.charCodeAt(0)) % 360;
-  return h;
-}
-
-function AppBadge({ app, size = 20 }: { app?: string; size?: number }) {
-  if (!app) return <span className="shrink-0 rounded bg-fg/[0.07]" style={{ width: size, height: size }} />;
-  return (
-    <span
-      className="flex shrink-0 items-center justify-center rounded text-[10px] font-bold text-white"
-      style={{ width: size, height: size, background: `hsl(${hue(app)} 22% 46%)` }}
-    >
-      {app[0].toUpperCase()}
-    </span>
-  );
-}
+import { inspectRequestRule } from "../rule-navigation";
 
 // layerText names where the matched rule comes from (an override, a
 // module, a temporary rule); nothing for your own rules.
@@ -61,8 +41,6 @@ function duration(r: Request) {
   return `${Math.floor(s / 3600)} h ${Math.floor((s % 3600) / 60)} min`;
 }
 
-const isIP = (h: string) => !h || /^[\d.]+$/.test(h) || h.includes(":");
-
 const STATES = ["all", "active", "closed", "failed"];
 const STATE_LABEL = { active: "req.active", closed: "req.closed", failed: "req.failed" } as const;
 const stateOf = (r: Request): "active" | "closed" | "failed" => (r.error ? "failed" : r.active ? "active" : "closed");
@@ -87,8 +65,6 @@ export default function Requests() {
   const [line, setLine] = useStored("linker.req.line", "all");
   const [rule, setRule] = useStored("linker.req.rule", "all");
   const [sel, setSel] = useState<string>();
-  const [routeFirst, setRouteFirst] = useState(false);
-  const [routing, setRouting] = useState<Request>();
 
   const all = useMemo(() => data?.requests ?? [], [data]);
   const needle = qd.trim().toLowerCase();
@@ -122,20 +98,10 @@ export default function Requests() {
   ].filter(Boolean) as { key: string; label: string; clear: () => void }[];
   const clear = () => (setQ(""), setState("all"), setApp("all"), setLine("all"), setRule("all"));
   const selected = all.find((r) => r.id === sel);
-  // Clicking a row shows its details; its "Route…" button opens them at
-  // "From now on, send this site via…".
+  // The row and Details button open the same request information.
   const pick = useRef((id: string, route: boolean) => {
-    setRouteFirst(route);
     setSel((cur) => (cur === id && !route ? undefined : id));
   }).current;
-
-  // Esc closes the detail panel.
-  useEffect(() => {
-    if (!sel) return;
-    const esc = (e: KeyboardEvent) => e.key === "Escape" && setSel(undefined);
-    document.addEventListener("keydown", esc);
-    return () => document.removeEventListener("keydown", esc);
-  }, [sel]);
 
   const close = async (id?: string) => {
     try {
@@ -210,15 +176,12 @@ export default function Requests() {
         {selected && (
           <Detail
             r={selected}
-            routeFirst={routeFirst}
             running={running}
             onClose={() => setSel(undefined)}
             onDisconnect={() => close(selected.id)}
-            onMore={() => setRouting(selected)}
           />
         )}
       </div>
-      {routing && <RouteDialog conn={routing} onClose={() => setRouting(undefined)} onDone={() => (setRouting(undefined), reload())} />}
     </>
   );
 }
@@ -237,7 +200,6 @@ const Row = memo(
         className={`group flex w-full items-center border-b border-line/60 last:border-0 ${selected ? "bg-accent/[0.08]" : "hover:bg-fg/[0.02]"}`}
       >
         <button onClick={() => onPick(r.id, false)} className="flex min-w-0 flex-1 items-center gap-3 py-2 pl-4 text-left">
-          <AppBadge app={r.app} />
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-2">
               <span className="truncate text-[13px] font-medium">{r.host || r.dest_ip}</span>
@@ -249,8 +211,6 @@ const Row = memo(
               )}
             </div>
             <div className="flex min-w-0 items-center gap-1.5 text-[11px] text-muted">
-              <span className="truncate">{r.app || t("req.unknownApp")}</span>
-              <span>·</span>
               <span
                 className={`shrink-0 rounded px-1 ${last === "DIRECT" ? "bg-fg/[0.07]" : last === "REJECT" ? "bg-bad/15 text-bad" : "bg-accent/15 text-accent-ink"}`}
               >
@@ -266,15 +226,14 @@ const Row = memo(
           </div>
         </button>
         <div className="w-24 shrink-0 pr-3 text-right">
-          {!isIP(r.host) && (
             <button
               className="btn-ghost h-7 px-2 text-[12px] opacity-0 focus:opacity-100 group-hover:opacity-100"
               onClick={() => onPick(r.id, true)}
-              title={t("req.siteFrom", { site: siteOf(r.host) })}
+              title={t("req.details")}
+              data-request-details
             >
-              <Split size={12} /> {t("req.routeSite")}
+              {t("req.detailsBtn")}
             </button>
-          )}
         </div>
       </div>
     );
@@ -293,148 +252,28 @@ const Row = memo(
     !a.r.active,
 );
 
-function Detail({
-  r,
-  routeFirst,
-  running,
-  onClose,
-  onDisconnect,
-  onMore,
-}: {
-  r: Request;
-  routeFirst: boolean;
-  running: boolean;
-  onClose: () => void;
-  onDisconnect: () => void;
-  onMore: () => void;
+function Detail({ r, running, onClose, onDisconnect }: {
+  r: Request; running: boolean; onClose: () => void; onDisconnect: () => void;
 }) {
   const { t } = useT();
-  const toast = useToast();
-  const { countries, lines } = useRouteChoices();
-  const site = siteOf(r.host);
-  const { data: sites, reload } = usePoll(api.sites, 8000);
-  const route = sites?.sites.find((s) => s.domain === site)?.route ?? "off";
-  const [busy, setBusy] = useState(false);
-  const change = async (via: string) => {
-    if (via === route || busy) return;
-    setBusy(true);
-    try {
-      toast.ok(changeText(await api.routeSite({ domain: site, via }), t));
-      reload();
-    } catch (e) {
-      toast.fail(e);
-    } finally {
-      setBusy(false);
-    }
-  };
-  const seg = (value: string, label: string): RouteSeg => ({ value, label });
-  // Opened from a row's "Route…": go straight to the choice.
-  const routeRef = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (!routeFirst || !routeRef.current) return;
-    routeRef.current.scrollIntoView({ block: "nearest" });
-    routeRef.current.querySelector<HTMLElement>("button:not([disabled]), select")?.focus();
-  }, [routeFirst, r.id]);
+  const { data } = usePoll(api.rules, 5000);
+  const same = !!r.rule_revision && r.rule_revision === data?.revision;
+  const canEdit = same && r.rule_index !== undefined && !!data?.rules[r.rule_index];
+  const canSource = same && !!r.layer;
+  const current = canEdit ? data?.rules[r.rule_index!] : undefined;
+  const ordinal = canEdit ? (data?.effective?.findIndex((e) => !e.layer && e.index === r.rule_index) ?? r.rule_index!) + 1 : undefined;
   const fail = connFailure(r, t);
-  const field = (label: string, value: React.ReactNode) => (
-    <div className="flex gap-3 py-1.5 text-[12px]">
-      <div className="w-20 shrink-0 text-muted">{label}</div>
-      <div className="selectable min-w-0 flex-1 break-words">{value}</div>
+  const field = (label: string, value: React.ReactNode) => <div className="flex items-start gap-3 py-1.5 text-[12px]"><span className="w-20 shrink-0 text-muted">{label}</span><span className="min-w-0 flex-1 break-all">{value}</span></div>;
+  return <Modal side title={t("req.details")} onClose={onClose} footer={<>
+    {r.active && running && <button className="btn-ghost" onClick={onDisconnect}><X size={13} />{t("req.close")}</button>}
+    <button className="btn-primary" onClick={() => inspectRequestRule(r, canEdit || canSource)} data-request-edit-rule>{t(canEdit ? "ruleedit.editMatched" : canSource ? "ruleedit.openSource" : "ruleedit.currentRules")}</button>
+  </>}>
+    <div className="space-y-5" data-request-detail>
+      <div><div className="break-all font-mono text-[20px] font-medium">{r.host || r.dest_ip}</div><div className="mt-2 text-[11px] text-muted">{r.active ? t("req.openFor", { d: duration(r) }) : t("req.closedAfter", { d: duration(r) })} · {r.network} · {r.dest_port || "—"}</div></div>
+      <div><div className="label">{t("req.route")}</div><div className="mt-2 flex flex-wrap items-center gap-1.5">{r.chain.map((n, i) => <span key={i} className="inline-flex items-center gap-1.5">{i > 0 && <ArrowRight size={12} className="text-muted" />}<span className={i === r.chain.length - 1 ? "font-medium text-accent2" : "text-[12px] text-muted"}>{n}</span></span>)}</div></div>
+      <div className="rounded-lg border border-line bg-accent/[0.07] p-3.5"><div className="text-[13px] font-medium">{t("ruleedit.why")}</div>{current && ordinal && <div className="mt-2 text-[12px] text-accent2">{t("ruleedit.at", { n: ordinal })}</div>}<div className="mt-2 selectable break-all font-mono text-[11px]">{current?.line || r.rule || "—"}</div><div className="mt-2"><LayerTag layer={r.layer} t={t} /></div>{!canEdit && !canSource && <p className="mt-2 text-[11px] leading-relaxed text-muted">{t(same ? "ruleedit.noMatchReference" : "ruleedit.changedRecord")}</p>}</div>
+      <details className="rounded-lg border border-line p-3"><summary className="cursor-pointer text-[12px] font-medium">{t("ruleedit.connectionInfo")}</summary><div className="mt-2">{r.app && field(t("req.fApp"), r.app)}{r.process && field(t("req.process"), <span className="font-mono text-[11px]">{r.process}</span>)}{field(t("req.target"), [r.dest_ip, r.dest_port].filter(Boolean).join(":"))}{field(t("req.traffic"), `↑ ${bytes(r.upload)} · ↓ ${bytes(r.download)}`)}{field(t("req.started"), clock(r.start))}{r.end && field(t("req.ended"), clock(r.end))}{r.inbound && field(t("req.inbound"), r.inbound)}</div></details>
+      {fail && <div data-error-code={r.error_code} className="rounded-lg bg-bad/10 p-3 text-[12px] text-bad">{fail.node ? `${fail.node} · ${fail.text}` : fail.text}</div>}
     </div>
-  );
-  return (
-    <aside
-      aria-label={t("req.details")}
-      className="card w-[360px] shrink-0 overflow-y-auto p-4 max-[1000px]:absolute max-[1000px]:bottom-10 max-[1000px]:right-10 max-[1000px]:top-0 max-[1000px]:z-10 max-[1000px]:shadow-xl"
-    >
-      <div className="flex items-start gap-2.5">
-        <AppBadge app={r.app} size={28} />
-        <div className="min-w-0 flex-1">
-          <div className="selectable break-all text-[14px] font-semibold">{r.host || r.dest_ip}</div>
-          <div className="truncate text-[12px] text-muted" title={r.process}>
-            {r.app || t("req.unknownApp")}
-          </div>
-        </div>
-        <button className="btn-icon" aria-label={t("req.closeDetails")} title={t("req.closeDetails")} onClick={onClose}>
-          <X size={14} />
-        </button>
-      </div>
-
-      <div className="mt-3 flex flex-wrap items-center gap-1">
-        {r.chain.map((n, i) => (
-          <span key={i} className="flex items-center gap-1">
-            {i > 0 && <ArrowRight size={10} className="text-muted" />}
-            <span
-              className={`rounded px-1.5 py-px text-[12px] ${i === r.chain.length - 1 ? (n === "DIRECT" ? "bg-fg/[0.07]" : "bg-accent/15 font-medium text-accent-ink") : "text-muted"}`}
-            >
-              {n}
-            </span>
-          </span>
-        ))}
-      </div>
-
-      {!isIP(r.host) && (
-        <div className="mt-4 rounded-lg" ref={routeRef} data-route-site>
-          <div className="text-[13px] font-medium">{t("req.siteFrom", { site })}</div>
-          <div className="mb-2 mt-0.5 text-[11px] text-muted">{t("req.siteHint")}</div>
-          <RouteControl
-            route={route}
-            countries={countries}
-            lines={lines}
-            onChange={change}
-            before={[seg("off", t("sites.r.off")), seg("proxy", t("apps.follow")), { ...seg("auto", t("apps.fastest")), disabled: countries.length === 0 }]}
-            after={[seg("direct", t("apps.direct"))]}
-            extras={[{ value: "reject", label: t("sites.r.rejectLong") }]}
-            wrap
-          />
-        </div>
-      )}
-      <div className="mt-3 divide-y divide-line/60 border-y border-line/60">
-        {field(
-          t("req.rule"),
-          <span className="inline-flex flex-wrap items-center gap-1.5">
-            <span className="font-mono">{r.rule}</span>
-            <LayerTag layer={r.layer} t={t} />
-          </span>,
-        )}
-        {field(t("req.state"), r.active ? t("req.openFor", { d: duration(r) }) : t("req.closedAfter", { d: duration(r) }))}
-        {field(t("req.started"), clock(r.start))}
-        {r.end && field(t("req.ended"), clock(r.end))}
-        {field(
-          t("req.traffic"),
-          <span className="font-mono tabular-nums">
-            ↑ {bytes(r.upload)} · ↓ {bytes(r.download)}
-          </span>,
-        )}
-        {field(
-          t("req.target"),
-          <span className="font-mono">
-            {[r.dest_ip, r.dest_port].filter(Boolean).join(":") || "—"} · {r.network}
-          </span>,
-        )}
-        {r.inbound && field(t("req.inbound"), <span className="font-mono">{r.inbound}</span>)}
-        {r.process && field(t("req.process"), <span className="font-mono text-[11px]">{r.process}</span>)}
-        {fail &&
-          field(
-            t("req.error"),
-            <span className="text-bad" title={fail.raw} data-error-code={r.error_code}>
-              {fail.node ? `${fail.node} · ${fail.text}` : fail.text}
-            </span>,
-          )}
-      </div>
-
-      <div className="mt-4 flex flex-wrap gap-2">
-        <button className="btn-ghost" onClick={onMore}>
-          <Split size={13} />
-          {t("route.title")}
-        </button>
-        {r.active && running && (
-          <button className="btn-ghost" onClick={onDisconnect}>
-            <X size={13} />
-            {t("req.close")}
-          </button>
-        )}
-      </div>
-    </aside>
-  );
+  </Modal>;
 }

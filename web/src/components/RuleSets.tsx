@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { AlertCircle, Database, Loader2, RefreshCw } from "lucide-react";
+import { AlertCircle, Database, Loader2, RefreshCw, Trash2 } from "lucide-react";
 import { api, type RuleSetInfo } from "../api";
 import { dateLocale, useT } from "../i18n";
 import { bytes } from "../format";
@@ -17,7 +17,7 @@ function host(source: string): string {
 
 // RuleSets lists the rule sets and GeoIP / GeoSite data Linker downloads,
 // with when each was updated, and updates them now.
-export function RuleSets({ onChanged }: { onChanged?: () => void }) {
+export function RuleSets({ onChanged, onRemoveList }: { onChanged?: () => void; onRemoveList?: (name: string) => void }) {
   const { t, lang } = useT();
   const toast = useToast();
   const { data, reload } = usePoll(api.ruleSets, 30000);
@@ -104,6 +104,7 @@ export function RuleSets({ onChanged }: { onChanged?: () => void }) {
           <button className="btn-icon shrink-0" aria-label={t("rs.update", { name: s.name })} title={t("rs.update", { name: s.name })} disabled={!!busy} onClick={() => update([s.name])}>
             {busy === s.name ? <Loader2 size={14} className="animate-spin" /> : <RefreshCw size={14} />}
           </button>
+          {s.kind === "list" && onRemoveList && <button className="btn-icon shrink-0" disabled={!!busy} onClick={() => onRemoveList(s.name)} aria-label={t("ruleedit.unsubscribeName", { name: s.name })} title={t("ruleedit.unsubscribeName", { name: s.name })}><Trash2 size={14} /></button>}
         </div>
       ))}
       {confirm && (
