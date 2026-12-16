@@ -28,6 +28,9 @@ type Request struct {
 	NetworkSnapshot *netinfo.Snapshot         `json:"-"`
 	// IPs are resolved addresses of Host; IP rules use them unless no-resolve.
 	IPs []string `json:"ips,omitempty"`
+	// TailnetSuffix is the embedded tailnet's MagicDNS suffix, once the
+	// running tailnet reported it; supplied by the daemon.
+	TailnetSuffix string `json:"-"`
 }
 
 // Step is one rule the explainer looked at.
@@ -87,6 +90,24 @@ func Explain(r *profile.Resolved, req Request, sel Selection, verbose bool) (*Ex
 		return nil, fmt.Errorf("network must be tcp or udp")
 	}
 	ex := &Explanation{Mode: r.Mode}
+	// The tailnet's own addresses and names go to it in every mode, before
+	// the rules (internal/compile tailnetRouteRules).
+	if tailnet := r.TailnetPolicy(); tailnet != "" {
+		switch res, step := tailnetStep(req, r.Tailscale.AcceptSearchDomain); res {
+		case "match":
+			ex.Rule, ex.Policy = step.Rule, tailnet
+			if verbose {
+				ex.Steps = append(ex.Steps, step)
+			}
+			ex.Chain, ex.Node = []string{tailnet}, tailnet
+			return ex, nil
+		case "unknown":
+			ex.Uncertain = append(ex.Uncertain, step)
+			if verbose {
+				ex.Steps = append(ex.Steps, step)
+			}
+		}
+	}
 	switch r.Mode {
 	case profile.ModeDirect:
 		ex.Policy = profile.PolicyDirect
@@ -352,4 +373,47 @@ func candidateIPs(hostIP netip.Addr, hostIsIP bool, resolved []string, noResolve
 		}
 	}
 	return out
+}
+
+// TailnetRule is how an explanation names the tailnet's own routing (it is
+// not one of the profile's rules).
+const TailnetRule = "(tailnet)"
+
+// tailnetRanges are the addresses a tailnet gives its nodes.
+var tailnetRanges = []netip.Prefix{netip.MustParsePrefix("100.64.0.0/10"), netip.MustParsePrefix("fd7a:115c:a1e0::/48")}
+
+// tailnetStep says whether req goes to the tailnet before any rule: its
+// addresses always do ("match"); a name does when it is one of the
+// tailnet's MagicDNS names, which is only known for its own suffix
+// ("match"), else for a name under ts.net (or, with search domains, a
+// name without a dot) "unknown".
+func tailnetStep(req Request, searchDomain bool) (string, Step) {
+	step := Step{Index: -1, Rule: TailnetRule}
+	ips := []string{req.Host}
+	if _, isIP := parseIP(req.Host); !isIP {
+		ips = req.IPs
+	}
+	for _, s := range ips {
+		if a, ok := parseIP(s); ok {
+			for _, r := range tailnetRanges {
+				if r.Contains(a.Unmap()) {
+					step.Result, step.Note = "match", "a tailnet address: it goes to the tailnet in every mode"
+					return "match", step
+				}
+			}
+		}
+	}
+	if _, isIP := parseIP(req.Host); isIP {
+		return "no-match", step
+	}
+	host := strings.TrimSuffix(strings.ToLower(req.Host), ".")
+	if req.TailnetSuffix != "" && hasSuffix(host, strings.ToLower(req.TailnetSuffix)) {
+		step.Result, step.Note = "match", "a MagicDNS name of the tailnet: it goes to the tailnet in every mode"
+		return "match", step
+	}
+	if hasSuffix(host, "ts.net") || (searchDomain && !strings.Contains(host, ".")) {
+		step.Result, step.Note = "unknown", "goes to the tailnet if the tailnet knows this name (decided when it is resolved)"
+		return "unknown", step
+	}
+	return "no-match", step
 }

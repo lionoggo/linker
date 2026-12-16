@@ -19,20 +19,22 @@ const Window = time.Hour
 type rule struct{ category, page string }
 
 var rules = map[string]rule{
-	api.EvSubExpired:      {api.NoteSubscription, "subscriptions"},
-	api.EvSubExhausted:    {api.NoteSubscription, "subscriptions"},
-	api.EvSubExpiring:     {api.NoteSubscription, "subscriptions"},
-	api.EvSubLow:          {api.NoteSubscription, "subscriptions"},
-	api.EvGroupFailover:   {api.NoteFailover, "locations"},
-	api.EvGroupSmart:      {api.NoteSmart, "locations"},
-	api.EvUpdateAvailable: {api.NoteUpdate, "whats-new"}, // Settings, with the release notes open
-	api.EvTUNFailed:       {api.NoteEnhanced, "home"},
-	api.EvHelperLost:      {api.NoteEnhanced, "home"},
-	api.EvNetPolicy:       {api.NoteNetwork, "settings"},
-	api.EvTempExpired:     {api.NoteTemporary, "rules"},
-	api.EvModuleUpdate:    {api.NoteModules, "rules"},
-	api.EvBackupFailed:    {api.NoteBackup, "backups"},
-	api.EvUploadFailed:    {api.NoteBackup, "backups"},
+	api.EvSubExpired:       {api.NoteSubscription, "subscriptions"},
+	api.EvSubExhausted:     {api.NoteSubscription, "subscriptions"},
+	api.EvSubExpiring:      {api.NoteSubscription, "subscriptions"},
+	api.EvSubLow:           {api.NoteSubscription, "subscriptions"},
+	api.EvGroupFailover:    {api.NoteFailover, "locations"},
+	api.EvGroupSmart:       {api.NoteSmart, "locations"},
+	api.EvUpdateAvailable:  {api.NoteUpdate, "whats-new"}, // Settings, with the release notes open
+	api.EvTUNFailed:        {api.NoteEnhanced, "home"},
+	api.EvHelperLost:       {api.NoteEnhanced, "home"},
+	api.EvNetPolicy:        {api.NoteNetwork, "settings"},
+	api.EvTempExpired:      {api.NoteTemporary, "rules"},
+	api.EvModuleUpdate:     {api.NoteModules, "rules"},
+	api.EvBackupFailed:     {api.NoteBackup, "backups"},
+	api.EvUploadFailed:     {api.NoteBackup, "backups"},
+	api.EvTaildropReceived: {api.NoteTailnet, "devices"},
+	api.EvTailnetLogin:     {api.NoteTailnet, "devices"},
 }
 
 // Category is the category of an event code, if it has one.
@@ -83,20 +85,22 @@ func Decide(ev api.Event, settings map[string]bool, last map[string]time.Time, n
 // pages have the same texts in web/src/i18n.tsx (note.<code>); a test
 // keeps them in step.
 var texts = map[string][3][2]string{
-	api.EvSubExpired:      {{"Subscription expired", "{name}: the plan expired on {date}."}, {"订阅已到期", "{name}：套餐已于 {date} 到期。"}, {"訂閱已到期", "{name}：方案已於 {date} 到期。"}},
-	api.EvSubExhausted:    {{"Subscription out of data", "{name}: the plan has no data left."}, {"订阅流量用完", "{name}：套餐流量已经用完。"}, {"訂閱流量用完", "{name}：方案流量已經用完。"}},
-	api.EvSubExpiring:     {{"Subscription expires soon", "{name}: the plan expires on {date}."}, {"订阅快到期", "{name}：套餐将于 {date} 到期。"}, {"訂閱快到期", "{name}：方案將於 {date} 到期。"}},
-	api.EvSubLow:          {{"Subscription data running low", "{name}: 90% of the plan's data is used."}, {"订阅流量快用完", "{name}：套餐流量已用 90%。"}, {"訂閱流量快用完", "{name}：方案流量已用 90%。"}},
-	api.EvGroupFailover:   {{"Switched lines", "{group}: {from} stopped answering; now using {to}."}, {"已自动切换线路", "{group}：{from} 连不上，已改用 {to}。"}, {"已自動切換線路", "{group}：{from} 連不上，已改用 {to}。"}},
-	api.EvGroupSmart:      {{"Switched to a better line", "{group}: now using {to}, which works better than {from}."}, {"已换到更好的线路", "{group}：{to} 比 {from} 更好，已改用 {to}。"}, {"已換到更好的線路", "{group}：{to} 比 {from} 更好，已改用 {to}。"}},
-	api.EvUpdateAvailable: {{"Linker {version} is out", "Open Linker to update."}, {"Linker {version} 已发布", "打开 Linker 即可更新。"}, {"Linker {version} 已發布", "開啟 Linker 即可更新。"}},
-	api.EvTUNFailed:       {{"Enhanced mode could not start", "Linker went back to normal mode."}, {"增强模式无法启动", "Linker 已回到普通模式。"}, {"增強模式無法啟動", "Linker 已回到普通模式。"}},
-	api.EvHelperLost:      {{"Linker Helper stopped", "Enhanced mode is not working until the Helper answers again."}, {"Linker Helper 已停止", "在 Helper 恢复之前，增强模式不起作用。"}, {"Linker Helper 已停止", "在 Helper 恢復之前，增強模式不起作用。"}},
-	api.EvNetPolicy:       {{"Network policy applied", "{name} is in effect on this network."}, {"网络策略已生效", "当前网络已启用「{name}」。"}, {"網路策略已生效", "目前網路已啟用「{name}」。"}},
-	api.EvTempExpired:     {{"Temporary rule ended", "{subject} goes the usual way again."}, {"临时规则已到期", "{subject} 恢复按原来的规则走。"}, {"臨時規則已到期", "{subject} 恢復按原來的規則走。"}},
-	api.EvModuleUpdate:    {{"Module update", "{name} has a newer version. Look at the changes before applying it."}, {"模块有更新", "「{name}」有新版本，看过改动后再应用。"}, {"模組有更新", "「{name}」有新版本，看過變更後再套用。"}},
-	api.EvUploadFailed:    {{"Backups are not reaching WebDAV", "Uploads to WebDAV keep failing. Open Backups to see why."}, {"备份未能上传到 WebDAV", "上传到 WebDAV 接连失败，打开「备份」查看原因。"}, {"備份未能上傳到 WebDAV", "上傳到 WebDAV 接連失敗，開啟「備份」查看原因。"}},
-	api.EvBackupFailed:    {{"Scheduled backups are failing", "Scheduled backups keep failing. Open Backups to see why."}, {"自动备份失败", "自动备份接连失败，打开「备份」查看原因。"}, {"自動備份失敗", "自動備份接連失敗，開啟「備份」查看原因。"}},
+	api.EvSubExpired:       {{"Subscription expired", "{name}: the plan expired on {date}."}, {"订阅已到期", "{name}：套餐已于 {date} 到期。"}, {"訂閱已到期", "{name}：方案已於 {date} 到期。"}},
+	api.EvSubExhausted:     {{"Subscription out of data", "{name}: the plan has no data left."}, {"订阅流量用完", "{name}：套餐流量已经用完。"}, {"訂閱流量用完", "{name}：方案流量已經用完。"}},
+	api.EvSubExpiring:      {{"Subscription expires soon", "{name}: the plan expires on {date}."}, {"订阅快到期", "{name}：套餐将于 {date} 到期。"}, {"訂閱快到期", "{name}：方案將於 {date} 到期。"}},
+	api.EvSubLow:           {{"Subscription data running low", "{name}: 90% of the plan's data is used."}, {"订阅流量快用完", "{name}：套餐流量已用 90%。"}, {"訂閱流量快用完", "{name}：方案流量已用 90%。"}},
+	api.EvGroupFailover:    {{"Switched lines", "{group}: {from} stopped answering; now using {to}."}, {"已自动切换线路", "{group}：{from} 连不上，已改用 {to}。"}, {"已自動切換線路", "{group}：{from} 連不上，已改用 {to}。"}},
+	api.EvGroupSmart:       {{"Switched to a better line", "{group}: now using {to}, which works better than {from}."}, {"已换到更好的线路", "{group}：{to} 比 {from} 更好，已改用 {to}。"}, {"已換到更好的線路", "{group}：{to} 比 {from} 更好，已改用 {to}。"}},
+	api.EvUpdateAvailable:  {{"Linker {version} is out", "Open Linker to update."}, {"Linker {version} 已发布", "打开 Linker 即可更新。"}, {"Linker {version} 已發布", "開啟 Linker 即可更新。"}},
+	api.EvTUNFailed:        {{"Enhanced mode could not start", "Linker went back to normal mode."}, {"增强模式无法启动", "Linker 已回到普通模式。"}, {"增強模式無法啟動", "Linker 已回到普通模式。"}},
+	api.EvHelperLost:       {{"Linker Helper stopped", "Enhanced mode is not working until the Helper answers again."}, {"Linker Helper 已停止", "在 Helper 恢复之前，增强模式不起作用。"}, {"Linker Helper 已停止", "在 Helper 恢復之前，增強模式不起作用。"}},
+	api.EvNetPolicy:        {{"Network policy applied", "{name} is in effect on this network."}, {"网络策略已生效", "当前网络已启用「{name}」。"}, {"網路策略已生效", "目前網路已啟用「{name}」。"}},
+	api.EvTempExpired:      {{"Temporary rule ended", "{subject} goes the usual way again."}, {"临时规则已到期", "{subject} 恢复按原来的规则走。"}, {"臨時規則已到期", "{subject} 恢復按原來的規則走。"}},
+	api.EvModuleUpdate:     {{"Module update", "{name} has a newer version. Look at the changes before applying it."}, {"模块有更新", "「{name}」有新版本，看过改动后再应用。"}, {"模組有更新", "「{name}」有新版本，看過變更後再套用。"}},
+	api.EvUploadFailed:     {{"Backups are not reaching WebDAV", "Uploads to WebDAV keep failing. Open Backups to see why."}, {"备份未能上传到 WebDAV", "上传到 WebDAV 接连失败，打开「备份」查看原因。"}, {"備份未能上傳到 WebDAV", "上傳到 WebDAV 接連失敗，開啟「備份」查看原因。"}},
+	api.EvBackupFailed:     {{"Scheduled backups are failing", "Scheduled backups keep failing. Open Backups to see why."}, {"自动备份失败", "自动备份接连失败，打开「备份」查看原因。"}, {"自動備份失敗", "自動備份接連失敗，開啟「備份」查看原因。"}},
+	api.EvTaildropReceived: {{"File received", "{sender} sent {name} over the tailnet."}, {"收到文件", "{sender} 通过 tailnet 发来了 {name}。"}, {"收到檔案", "{sender} 透過 tailnet 傳來了 {name}。"}},
+	api.EvTailnetLogin:     {{"Tailnet login needed", "Log in to the tailnet to reach its devices."}, {"tailnet 需要登录", "登录 tailnet 后才能访问其中的设备。"}, {"tailnet 需要登入", "登入 tailnet 後才能存取其中的裝置。"}},
 }
 
 // Text is the title and body of a notification in lang.

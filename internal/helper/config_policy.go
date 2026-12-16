@@ -155,7 +155,7 @@ func helperConfigShape() *configShape {
 	})
 	// Rules have recursive logical conditions; no arbitrary options object is a
 	// leaf, even when it occurs in an array or a future rule action.
-	rule := configObject("type mode invert inbound ip_version network protocol domain domain_suffix domain_keyword domain_regex ip_cidr ip_is_private source_ip_cidr source_ip_is_private source_mac_address port port_range source_port source_port_range process_name process_path process_path_regex package_name auth_user rule_set rule_set_ip_cidr_match_source action outbound override_address override_port server strategy query_type rewrite_ttl answer authority additional rcode match_response disable_cache disable_optimistic_cache", nil)
+	rule := configObject("type mode invert inbound ip_version network protocol domain domain_suffix domain_keyword domain_regex ip_cidr ip_is_private source_ip_cidr source_ip_is_private source_mac_address port port_range source_port source_port_range process_name process_path process_path_regex package_name auth_user rule_set rule_set_ip_cidr_match_source preferred_by action outbound override_address override_port server strategy query_type rewrite_ttl answer authority additional rcode match_response disable_cache disable_optimistic_cache", nil)
 	rule.fields["rules"] = configList(rule)
 	ruleSets := configVariants(map[string]*configShape{
 		"":       configObject("type tag rules", map[string]*configShape{"rules": configList(rule)}),
@@ -170,6 +170,8 @@ func helperConfigShape() *configShape {
 	// Unlike the general DNS dialers, it takes no detour or other dialer options.
 	dnsServers := map[string]*configShape{
 		compile.TypeTailscaleDNS: configObject("type tag server server_port network", nil),
+		// The embedded tailnet's MagicDNS: answered by its endpoint.
+		"tailscale": configObject("type tag endpoint accept_default_resolvers accept_search_domain", nil),
 	}
 	for _, typ := range strings.Fields("udp tcp tls https quic h3 local dhcp fakeip") {
 		dnsServers[typ] = configObject("type tag server server_port path detour inet4_range inet6_range interface", map[string]*configShape{"tls": tls, "domain_resolver": &dnsResolver})
@@ -179,7 +181,14 @@ func helperConfigShape() *configShape {
 		"certificate": configObject("store certificate certificate_path", nil),
 		"dns":         configObject("final strategy independent_cache reverse_mapping cache_capacity disable_cache disable_expire", map[string]*configShape{"servers": configList(configVariants(dnsServers)), "rules": configList(rule)}),
 		"inbounds":    configList(inbound), "outbounds": configList(configVariants(outbounds)),
-		"endpoints":    configList(configVariants(map[string]*configShape{"wireguard": configObject("type tag address private_key mtu detour", map[string]*configShape{"peers": configList(configObject("address port public_key pre_shared_key allowed_ips reserved", nil))})})),
+		"endpoints": configList(configVariants(map[string]*configShape{
+			"wireguard": configObject("type tag address private_key mtu detour", map[string]*configShape{"peers": configList(configObject("address port public_key pre_shared_key allowed_ips reserved", nil))}),
+			// The embedded tailnet: exactly what Linker's compiler emits. No
+			// SSH server, certificates, DERP or relay server, system
+			// interface or dialer; both folders are replaced by the
+			// Helper's own (tailnetDirs).
+			"tailscale": configObject("type tag state_directory taildrop_directory auth_key control_url hostname ephemeral accept_routes exit_node exit_node_allow_lan_access advertise_routes advertise_exit_node advertise_tags", nil),
+		})),
 		"route":        configObject("final auto_detect_interface find_process find_neighbor", map[string]*configShape{"default_domain_resolver": resolver, "rules": configList(rule), "rule_set": configList(ruleSets)}),
 		"experimental": configObject("", map[string]*configShape{"cache_file": configObject("enabled path store_fakeip", nil), "clash_api": configObject("external_controller secret external_ui external_ui_download_url external_ui_download_detour", nil)}),
 	})

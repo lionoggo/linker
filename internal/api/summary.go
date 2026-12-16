@@ -95,6 +95,16 @@ const (
 	SumModuleSet           = "module.set"             // name
 	SumTempExtended        = "temp.extended"          // subject, until
 	SumTempRemoved         = "temp.removed"           // subject
+	// The embedded tailnet (profile tailscale) and its Taildrop.
+	SumTailscaleExitNode    = "tailscale.exit_node"     // peer: the tailnet's exit node is now peer
+	SumTailscaleExitNodeOff = "tailscale.exit_node_off" // the tailnet uses no exit node
+	SumTailscaleLogin       = "tailscale.login"         // the tailnet logs in (with a saved key, or waits for the login page)
+	SumTailscaleLogout      = "tailscale.logout"        // this computer left the tailnet
+	SumTailscaleSettings    = "tailscale.settings"      // the profile's tailscale block was saved
+	SumTailscaleOff         = "tailscale.off"           // the profile's tailscale block was removed (the node's identity stays)
+	SumTaildropSent         = "taildrop.sent"           // name, peer
+	SumTaildropDeleted      = "taildrop.deleted"        // name
+	SumTaildropCancelled    = "taildrop.cancelled"      // name
 )
 
 // SumArgNewGroup is an optional value of any summary: the change made this
@@ -143,6 +153,9 @@ var Summaries = map[string][]string{
 	SumRuleAddedTemp: {"rule"},
 	SumModuleAdded:   {"name", "rules"}, SumModuleUpdated: {"name", "rules"}, SumModuleEnabled: {"name"},
 	SumModuleDisabled: {"name"}, SumModuleRemoved: {"name"}, SumModuleSet: {"name"}, SumTempExtended: {"subject", "until"}, SumTempRemoved: {"subject"},
+	SumTailscaleExitNode: {"peer"}, SumTailscaleExitNodeOff: nil, SumTailscaleLogin: nil, SumTailscaleLogout: nil,
+	SumTailscaleSettings: nil, SumTailscaleOff: nil,
+	SumTaildropSent: {"name", "peer"}, SumTaildropDeleted: {"name"}, SumTaildropCancelled: {"name"},
 }
 
 // Reason codes say which known problem an error, or a stored last_error,
@@ -197,6 +210,31 @@ const (
 	ReasonFakeIPFilterTooMany = "settings.fake_ip_filter_too_many" // count, max
 	ReasonFakeIPFilterEntry   = "settings.fake_ip_filter_entry"    // entry
 	ReasonFakeIPFilterRuleSet = "settings.fake_ip_filter_rule_set" // entry, name
+	// The embedded tailnet. The profile's tailscale block refused
+	// (profile.TailscaleError: "tailscale." + its code):
+	ReasonTailscaleNameInvalid  = "tailscale.name_invalid"  // value
+	ReasonTailscaleExternalMode = "tailscale.external_mode" // with tun_preserve_tailscale
+	ReasonTailscaleControlURL   = "tailscale.control_url"   // value
+	ReasonTailscaleHostname     = "tailscale.hostname"      // value
+	ReasonTailscaleExitConflict = "tailscale.exit_conflict" // exit_node with advertise_exit_node
+	ReasonTailscaleRoute        = "tailscale.route"         // value
+	ReasonTailscaleDefaultRoute = "tailscale.default_route" // value
+	ReasonTailscaleTag          = "tailscale.tag"           // value
+	ReasonTailscalePort         = "tailscale.port"          // value
+	ReasonTailscalePortReserved = "tailscale.port_reserved" // value, setting
+	ReasonTailscaleTaildropDir  = "tailscale.taildrop_dir"  // value
+	// Running it:
+	ReasonTailscaleNotConfigured  = "tailscale.not_configured"  // the profile has no tailscale block
+	ReasonTailscaleNotBuilt       = "tailscale.not_built"       // this build has no Tailscale
+	ReasonTailscaleUnsupported    = "tailscale.unsupported"     // the core in use cannot drive it (an older Linker Helper)
+	ReasonTailscaleExternalClient = "tailscale.external_client" // iface: a Tailscale app runs on this computer (enhanced mode)
+	ReasonTailscaleNotRunning     = "tailscale.not_running"     // Linker is off, so the tailnet is too
+	ReasonTailscaleNeedsLogin     = "tailscale.needs_login"     // not logged in yet
+	ReasonTailscalePeerUnknown    = "tailscale.peer_unknown"    // peer
+	ReasonTailscalePeerAmbiguous  = "tailscale.peer_ambiguous"  // peer
+	ReasonTailscaleNotExitNode    = "tailscale.not_exit_node"   // peer: it does not offer to be an exit node
+	ReasonTaildropNotFound        = "taildrop.not_found"        // name
+	ReasonTaildropNoSpace         = "taildrop.no_space"         // dir: no room to move a received file there
 )
 
 // Reasons lists every reason code with the names of its values.
@@ -212,4 +250,11 @@ var Reasons = map[string][]string{
 	ReasonListenInvalid: {"setting", "addr"}, ReasonListenConflict: {"setting", "other", "port"}, ReasonListenNotLocal: {"setting", "addr"},
 	ReasonTUNStack: {"value"}, ReasonTUNMTU: {"value", "min", "max"},
 	ReasonFakeIPFilterTooMany: {"count", "max"}, ReasonFakeIPFilterEntry: {"entry"}, ReasonFakeIPFilterRuleSet: {"entry", "name"},
+	ReasonTailscaleNameInvalid: {"value"}, ReasonTailscaleExternalMode: nil, ReasonTailscaleControlURL: {"value"}, ReasonTailscaleHostname: {"value"},
+	ReasonTailscaleExitConflict: nil, ReasonTailscaleRoute: {"value"}, ReasonTailscaleDefaultRoute: {"value"}, ReasonTailscaleTag: {"value"},
+	ReasonTailscalePort: {"value"}, ReasonTailscalePortReserved: {"value", "setting"}, ReasonTailscaleTaildropDir: {"value"},
+	ReasonTailscaleNotConfigured: nil, ReasonTailscaleNotBuilt: nil, ReasonTailscaleUnsupported: nil, ReasonTailscaleExternalClient: {"iface"},
+	ReasonTailscaleNotRunning: nil, ReasonTailscaleNeedsLogin: nil,
+	ReasonTailscalePeerUnknown: {"peer"}, ReasonTailscalePeerAmbiguous: {"peer"}, ReasonTailscaleNotExitNode: {"peer"},
+	ReasonTaildropNotFound: {"name"}, ReasonTaildropNoSpace: {"dir"},
 }

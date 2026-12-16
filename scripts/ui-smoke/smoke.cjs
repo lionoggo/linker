@@ -741,6 +741,37 @@ async function interactions(browser, base, api, shots) {
       }
     });
 
+    await step(page, problems, shots, "Devices: tailnet peers follow the LAN devices, marked, with LAN sharing off", async () => {
+      const devices = "**/v1/devices";
+      const lan = "**/v1/lan";
+      const now = new Date().toISOString();
+      await page.route(lan, (route) => route.fulfill({ json: { allow_lan: false, running: true, listen: "127.0.0.1:17890", port: 17890, addresses: [] } }));
+      await page.route(devices, (route) => route.fulfill({
+        json: {
+          days: 90,
+          devices: [
+            { ip: "192.0.2.20", name: "LAN phone", up: 1024, down: 2048, active: 0, last_seen: now, recent: [], route: "follow", source: "lan" },
+            { ip: "100.64.0.2", name: "exit", up: 0, down: 0, active: 0, last_seen: now, recent: [], route: "follow", source: "tailnet", tailnet: { online: true, uses_this_machine: false, addresses: ["100.64.0.2", "fd7a:115c:a1e0::2"] } },
+            { ip: "100.64.0.3", name: "sleepy", up: 0, down: 0, active: 0, recent: [], route: "direct", policy: "DIRECT", source: "tailnet", tailnet: { online: false, uses_this_machine: true, addresses: ["100.64.0.3"] } },
+          ],
+        },
+      }));
+      try {
+        await go("devices");
+        await page.locator('[data-source="tailnet"]').first().waitFor({ timeout: 8000 });
+        const sources = await page.locator("[data-source]").evaluateAll((els) => els.map((e) => e.getAttribute("data-source")));
+        if (sources.join(",") !== "lan,tailnet,tailnet") throw new Error(`order ${sources.join(",")}`);
+        if (await page.locator('[data-source="tailnet"][data-online="false"]').count() !== 1) throw new Error("the offline peer is not marked");
+        if (await page.getByText("Offline", { exact: true }).count() !== 1) throw new Error("no Offline marker");
+        if (await page.locator('[data-source="tailnet"]').first().getByText("Tailnet", { exact: true }).count() !== 1) throw new Error("no Tailnet badge");
+        if (await page.getByText("The route takes effect when this device uses this computer as its exit node or subnet router.", { exact: true }).count() !== 1) throw new Error("no hint for the peer that never used this computer");
+        if (await page.getByText("Turn on LAN access to see the address, port and setup QR code.", { exact: true }).count() !== 1) throw new Error("LAN sharing is not off in this check");
+      } finally {
+        await page.unroute(devices);
+        await page.unroute(lan);
+      }
+    });
+
     await step(page, problems, shots, "sidebar: Advanced opens into labelled groups", async () => {
       await go("home");
       for (const label of ["Monitoring", "Configuration"]) {

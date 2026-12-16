@@ -101,6 +101,9 @@ type Profile struct {
 	// TUNPreserveTailscale explicitly bypasses tailnet address ranges and known
 	// Tailscale process names. It is opt-in, including in global mode.
 	TUNPreserveTailscale bool `yaml:"tun_preserve_tailscale,omitempty" json:"tun_preserve_tailscale,omitempty"`
+	// Tailscale makes Linker a node of a tailnet (see Tailscale). It cannot
+	// be combined with TUNPreserveTailscale.
+	Tailscale *Tailscale `yaml:"tailscale,omitempty" json:"tailscale,omitempty"`
 
 	// FakeIP (enhanced mode only; on unless set to false) answers apps'
 	// DNS queries with addresses from a reserved range and maps them back
@@ -581,6 +584,15 @@ func (p *Profile) ResolveWith(subs SubscriptionNodes, countryOf CountryOf) (*Res
 		}
 		names[name] = what
 	}
+	// The tailnet claims its name first: a node or group by that name is an
+	// error, and a subscription node by that name is namespaced.
+	tailnet := p.TailnetPolicy()
+	if tailnet != "" {
+		for _, e := range p.CheckTailscale() {
+			errs = append(errs, e)
+		}
+		claim(tailnet, "tailscale")
+	}
 	for i, e := range p.Proxies {
 		n, err := e.Resolve()
 		if err != nil {
@@ -708,6 +720,11 @@ func (p *Profile) ResolveWith(subs SubscriptionNodes, countryOf CountryOf) (*Res
 		}
 		if g.Pick != "" && g.Pick != PickSpeed {
 			errs = append(errs, fmt.Errorf("group %q: pick %q, want speed or nothing", g.Name, g.Pick))
+		}
+		if tailnet != "" && slices.Contains(g.Proxies, tailnet) {
+			if err := tailnetInGroupError(g, tailnet); err != nil {
+				errs = append(errs, err)
+			}
 		}
 		if o := owner.Groups[g.Name]; o != "" {
 			if prev, taken := names[g.Name]; taken {
@@ -877,7 +894,7 @@ func (p *Profile) ResolveWith(subs SubscriptionNodes, countryOf CountryOf) (*Res
 		}
 		r.Rules = append(r.Rules, rule)
 	}
-	errs = append(errs, validatePolicies(p.NetworkPolicies, r.Groups)...)
+	errs = append(errs, validatePolicies(p.NetworkPolicies, r.Groups, p.TailnetPolicy())...)
 	errs = append(errs, validateAndroid(p.Android)...)
 	if len(errs) > 0 {
 		return nil, errors.Join(errs...)

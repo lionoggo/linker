@@ -773,6 +773,77 @@ func routes(s *Service) http.Handler {
 		}
 		return s.SetSystemProxy(req)
 	})
+	// The built-in tailnet (profile tailscale) and Taildrop.
+	h("GET /v1/tailscale", func(r *http.Request) (any, error) { return s.Tailscale(r.Context()), nil })
+	h("PUT /v1/tailscale", func(r *http.Request) (any, error) {
+		var req api.TailscaleSet
+		if err := decode(r, &req); err != nil {
+			return nil, err
+		}
+		return s.SetTailscale(req)
+	})
+	h("POST /v1/tailscale/login", func(r *http.Request) (any, error) {
+		var req api.TailscaleLogin
+		if err := decode(r, &req); err != nil {
+			return nil, err
+		}
+		return s.TailscaleLogin(r.Context(), req)
+	})
+	h("POST /v1/tailscale/logout", func(r *http.Request) (any, error) {
+		var req api.TailscaleLogout
+		if err := decode(r, &req); err != nil {
+			return nil, err
+		}
+		return s.TailscaleLogout(r.Context(), req)
+	})
+	h("PUT /v1/tailscale/exit-node", func(r *http.Request) (any, error) {
+		var req api.TailscaleExitNode
+		if err := decode(r, &req); err != nil {
+			return nil, err
+		}
+		return s.SetTailscaleExitNode(r.Context(), req)
+	})
+	h("GET /v1/taildrop", func(r *http.Request) (any, error) { return s.Taildrop(r.Context()) })
+	h("POST /v1/taildrop/delete", func(r *http.Request) (any, error) {
+		var req api.TaildropFileRequest
+		if err := decode(r, &req); err != nil {
+			return nil, err
+		}
+		return s.TaildropDelete(r.Context(), req)
+	})
+	h("POST /v1/taildrop/cancel", func(r *http.Request) (any, error) {
+		var req api.TaildropFileRequest
+		if err := decode(r, &req); err != nil {
+			return nil, err
+		}
+		return s.TaildropCancel(r.Context(), req)
+	})
+	// The file itself is the request body: it is streamed to the peer,
+	// never buffered, so this is not a JSON endpoint.
+	mux.HandleFunc("POST /v1/taildrop/send", func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		peer, name := strings.TrimSpace(q.Get("peer")), strings.TrimSpace(q.Get("name"))
+		dry := q.Get("dry_run") == "true"
+		if peer == "" || name == "" {
+			writeError(w, errorf(api.CodeBadRequest, "pass peer and name in the query string", "taildrop send needs a peer and a file name"))
+			return
+		}
+		size := r.ContentLength
+		if !dry && size < 0 {
+			writeError(w, errorf(api.CodeBadRequest, "send the file with a Content-Length (a file, not a stream)", "the file's size is unknown"))
+			return
+		}
+		var body io.Reader = r.Body
+		if size >= 0 {
+			body = io.LimitReader(r.Body, size)
+		}
+		v, err := s.TaildropSend(r.Context(), peer, name, size, body, dry)
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, v)
+	})
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, errorf(api.CodeNotFound, "see docs/api.md", "no endpoint %s %s", r.Method, r.URL.Path))
 	})
@@ -846,7 +917,7 @@ func (s *Service) Background(ctx context.Context) {
 		s.PickBySpeedLoop, s.UpdateLoop, s.WatchAlerts, s.TempLoop, s.ModuleLoop, s.WatchFallback, s.AutoBackupLoop, s.LoadWebDAVSecrets}
 	if !s.mobile() {
 		// Phone VPNs learn no process for a connection.
-		loops = append(loops, s.TrackApps)
+		loops = append(loops, s.TrackApps, s.TailnetLoop)
 	}
 	for _, loop := range loops {
 		s.goBackground(ctx, loop)
@@ -898,6 +969,9 @@ func Run(ctx context.Context, s *Service, opt RunOptions) error {
 	// SUBNET rules and network-policy overlays need a snapshot before a
 	// saved running profile resumes. The watcher keeps this snapshot fresh.
 	s.refreshNetwork(ctx)
+	// Peers of the embedded tailnet must never reach the API.
+	s.setReservedPorts(ep.Addr, opt.WebAddr)
+	s.loadTailnetKey()
 	if err := s.Resume(); err != nil {
 		log.Printf("linkerd: resume core: %v", err)
 	}

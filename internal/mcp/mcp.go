@@ -27,12 +27,29 @@ const ProtocolVersion = "2025-06-18"
 // Caller performs one daemon API call (client.Client.Do).
 type Caller func(ctx context.Context, method, path string, in, out any) error
 
+// Uploader streams a local file to the daemon (client.Client.Upload).
+type Uploader func(ctx context.Context, path string, query url.Values, file string, out any) error
+
+// Option configures Serve.
+type Option func(*serveOptions)
+
+type serveOptions struct{ uploader Uploader }
+
+// WithUploader lets the tools that send a local file work (send_taildrop).
+// Without it they answer with an error that points at the CLI.
+func WithUploader(up Uploader) Option {
+	return func(o *serveOptions) { o.uploader = up }
+}
+
 type tool struct {
 	Name        string         `json:"name"`
 	Description string         `json:"description"`
 	InputSchema map[string]any `json:"inputSchema"`
 	Annotations map[string]any `json:"annotations,omitempty"`
 	call        func(ctx context.Context, c Caller, args map[string]any) (any, error)
+	// upload is a tool that sends a local file; it takes the uploader
+	// Serve was given instead of the JSON caller.
+	upload func(ctx context.Context, up Uploader, args map[string]any) (any, error)
 }
 
 func schema(props map[string]any, required ...string) map[string]any {
@@ -200,6 +217,91 @@ func postKeys(path string, keys ...string) func(context.Context, Caller, map[str
 	}
 }
 
+// putKeys is put forwarding only keys.
+func putKeys(path string, keys ...string) func(context.Context, Caller, map[string]any) (any, error) {
+	return func(ctx context.Context, c Caller, args map[string]any) (any, error) {
+		in := map[string]any{}
+		for _, k := range keys {
+			if v, ok := args[k]; ok {
+				in[k] = v
+			}
+		}
+		var out json.RawMessage
+		err := c(ctx, http.MethodPut, path, in, &out)
+		return out, err
+	}
+}
+
+// setTailscale changes the profile's tailscale block: it reads the block
+// and the profile revision, applies the fields the tool declares (never the
+// policy name, never a key) and writes the whole block back.
+func setTailscale(ctx context.Context, c Caller, args map[string]any) (any, error) {
+	var st struct {
+		Config          json.RawMessage `json:"config"`
+		ProfileRevision string          `json:"profile_revision"`
+	}
+	if err := c(ctx, http.MethodGet, "/v1/tailscale", nil, &st); err != nil {
+		return nil, err
+	}
+	dry, _ := args["dry_run"].(bool)
+	body := map[string]any{"profile_revision": st.ProfileRevision, "dry_run": dry}
+	if off, _ := args["off"].(bool); off {
+		body["off"] = true
+	} else {
+		cfg := map[string]any{}
+		if len(st.Config) > 0 {
+			if err := json.Unmarshal(st.Config, &cfg); err != nil {
+				return nil, err
+			}
+		}
+		for _, k := range []string{"control_url", "hostname", "ephemeral", "accept_routes", "accept_search_domain", "exit_node",
+			"exit_node_allow_lan_access", "advertise_routes", "advertise_exit_node", "advertise_tags", "allow_local_ports", "taildrop_dir"} {
+			if v, ok := args[k]; ok {
+				cfg[k] = v
+			}
+		}
+		body["config"] = cfg
+	}
+	var out json.RawMessage
+	err := c(ctx, http.MethodPut, "/v1/tailscale", body, &out)
+	return out, err
+}
+
+// sendTaildrop streams a local file to a tailnet device. The file leaves
+// this computer, so it needs confirm=true unless it is a dry run.
+func sendTaildrop(ctx context.Context, up Uploader, args map[string]any) (any, error) {
+	peer, _ := args["peer"].(string)
+	path, _ := args["path"].(string)
+	name, _ := args["name"].(string)
+	dry, _ := args["dry_run"].(bool)
+	if peer == "" || path == "" {
+		return nil, &api.Error{Code: api.CodeBadRequest, Message: "peer and path are required"}
+	}
+	if !dry {
+		if confirm, _ := args["confirm"].(bool); !confirm {
+			return nil, &api.Error{Code: api.CodeBadRequest,
+				Message:    "send_taildrop sends the file to another device; call it with confirm=true when the user asked for it",
+				Suggestion: "use dry_run=true to check first, or `linker taildrop send --peer <device> --file <path>` on the command line"}
+		}
+	}
+	if up == nil {
+		return nil, &api.Error{Code: api.CodeUnsupported, Message: "this MCP server cannot send local files",
+			Suggestion: "use `linker taildrop send --peer <device> --file <path>` on the command line"}
+	}
+	q := url.Values{"peer": {peer}}
+	if name != "" {
+		q.Set("name", name)
+	}
+	if dry {
+		q.Set("dry_run", "true")
+	}
+	var out json.RawMessage
+	if err := up(ctx, "/v1/taildrop/send", q, path, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // installUpdate replaces the running app, so it needs confirm=true: agents
 // call it only when the person asked for the update.
 func installUpdate(ctx context.Context, c Caller, args map[string]any) (any, error) {
@@ -248,9 +350,41 @@ var tools = []tool{
 		InputSchema: schema(map[string]any{}), Annotations: readOnly, call: get("/v1/traffic")},
 	{Name: "list_connections", Description: "Open connections now with host, app (process path), matched rule and route chain (group → node), newest first. For connections that already ended use list_requests.",
 		InputSchema: schema(map[string]any{}), Annotations: readOnly, call: get("/v1/connections")},
-	{Name: "list_devices", Description: "LAN proxy clients grouped by source IP: retained 90-day traffic, active connections, up to five recent requests and exact device rule. Not a LAN scan; recent activity shares the 1000-closed-request window.", InputSchema: schema(map[string]any{}), Annotations: readOnly, call: get("/v1/devices")},
+	{Name: "list_devices", Description: "Devices grouped by source IP: LAN proxy clients and peers of the built-in tailnet (source: lan or tailnet), with retained 90-day traffic, active connections, up to five recent requests and the exact device rule. A tailnet peer is listed whether or not it ever used this computer; tailnet.uses_this_machine says whether it did. Not a LAN scan; recent activity shares the 1000-closed-request window.", InputSchema: schema(map[string]any{}), Annotations: readOnly, call: get("/v1/devices")},
 	{Name: "get_lan_setup", Description: "Proxy sharing state, candidate LAN interface addresses and HTTP/SOCKS5 port. Clients need allow_lan enabled and must configure their proxy manually; does not enable gateway mode.", InputSchema: schema(map[string]any{}), Annotations: readOnly, call: get("/v1/lan")},
-	{Name: "route_device", Description: "Put an ordinary exact SRC-IP-CIDR /32 or /128 rule first, overriding existing site, app, category and subnet rules; affects new connections only. follow removes exact host rules, preserving broader rules.", InputSchema: schema(map[string]any{"ip": str("device IPv4 or IPv6 address"), "via": str("follow, proxy, auto, direct, reject, country code or node:<name>"), "dry_run": boolean("validate without changing profile")}, "ip", "via"), Annotations: changes, call: post("/v1/devices/route")},
+	{Name: "route_device", Description: "Put an ordinary exact SRC-IP-CIDR /32 or /128 rule first, overriding existing site, app, category and subnet rules; affects new connections only. follow removes exact host rules, preserving broader rules. For a tailnet peer one rule is written for each of its addresses, and via also accepts the tailnet's policy name.", InputSchema: schema(map[string]any{"ip": str("device IPv4 or IPv6 address"), "via": str("follow, proxy, auto, direct, reject, country code, node:<name> or the tailnet's policy name"), "dry_run": boolean("validate without changing profile")}, "ip", "via"), Annotations: changes, call: post("/v1/devices/route")},
+	{Name: "tailscale_status", Description: "The built-in tailnet (profile tailscale): state, login page, this node, peers (online, exit-node capable, can receive files), the exit node in use and the one wanted, the Taildrop folder, and the profile's block with its revision. Without a tailscale block: configured false.",
+		InputSchema: schema(map[string]any{}), Annotations: readOnly, call: get("/v1/tailscale")},
+	{Name: "set_tailscale", Description: "Change the profile's tailscale block: only the fields given change, a list field replaces its list, and off: true removes the block (this computer's node identity stays until tailscale_logout). The policy name cannot be changed here. Call it with dry_run=true first when the person should see the change.",
+		InputSchema: schema(map[string]any{
+			"control_url":                str("coordination server (http:// or https://); empty uses Tailscale's own"),
+			"hostname":                   str("this node's name in the tailnet; empty uses the machine name"),
+			"ephemeral":                  boolean("leave the tailnet when this computer goes offline"),
+			"accept_routes":              boolean("use the subnets other nodes advertise"),
+			"accept_search_domain":       boolean("resolve short MagicDNS names"),
+			"exit_node":                  str("default exit node: a device name or tailnet address; empty for none"),
+			"exit_node_allow_lan_access": boolean("keep the local network reachable while an exit node is in use"),
+			"advertise_routes":           strs("subnets this computer offers the tailnet"),
+			"advertise_exit_node":        boolean("offer this computer as an exit node"),
+			"advertise_tags":             strs("ACL tags this node asks for, tag:name"),
+			"allow_local_ports":          map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "local ports tailnet peers may reach"},
+			"taildrop_dir":               str("folder for received files (absolute, or starting with ~/)"),
+			"off":                        boolean("remove the tailscale block from the profile"),
+			"dry_run":                    boolean("validate only"),
+		}), Annotations: changes, call: setTailscale},
+	{Name: "tailscale_login", Description: "Start logging in to the built-in tailnet: the login page URL, or the state when a key is already saved. No login key is accepted here; ask the person to run `linker tailscale login --auth-key-stdin < key.txt` for that.",
+		InputSchema: schema(map[string]any{"dry_run": boolean("validate only")}), Annotations: changes, call: postKeys("/v1/tailscale/login", "dry_run")},
+	{Name: "tailscale_logout", Description: "Leave the built-in tailnet: deletes this computer's node identity and the saved login key; the next login is a new device.",
+		InputSchema: schema(map[string]any{"dry_run": boolean("validate only")}), Annotations: destructive, call: postKeys("/v1/tailscale/logout", "dry_run")},
+	{Name: "set_tailscale_exit_node", Description: "Use a tailnet device as exit node, live (no restart), or none with an empty peer. tailscale_status lists the devices and says which offer to be one.",
+		InputSchema: schema(map[string]any{"peer": str("device name, MagicDNS name or tailnet address; empty uses none"), "dry_run": boolean("validate only")}, "peer"), Annotations: changes, call: putKeys("/v1/tailscale/exit-node", "peer", "dry_run")},
+	{Name: "list_taildrop", Description: "Files received over the built-in tailnet (Taildrop) and transfers in progress, with the folder they are in.",
+		InputSchema: schema(map[string]any{}), Annotations: readOnly, call: get("/v1/taildrop")},
+	{Name: "send_taildrop", Description: "Send a local file to a tailnet device of the same Tailscale user. The file leaves this computer: call it only when the user asked for it, with confirm=true; dry_run checks without sending. A device the control server reports offline is tried anyway, with a warning in the result.",
+		InputSchema: schema(map[string]any{"peer": str("device name, MagicDNS name or tailnet address"), "path": str("path of a local regular file"), "name": str("name the device receives it under (default: the file's name)"), "dry_run": boolean("validate only"), "confirm": boolean("the user asked to send this file")}, "peer", "path"),
+		Annotations: map[string]any{"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": true}, upload: sendTaildrop},
+	{Name: "delete_taildrop", Description: "Delete a file received over the built-in tailnet.",
+		InputSchema: schema(map[string]any{"name": str("the received file's name"), "dry_run": boolean("validate only")}, "name"), Annotations: destructive, call: postKeys("/v1/taildrop/delete", "name", "dry_run")},
 	{Name: "list_requests", Description: "Request history: open and recently closed connections (the last 1000), newest first, with app, host, matched rule, route chain (group → node), via (direct/proxy/reject), bytes and start/end time. Use to see what an app connected to and which line it took.",
 		InputSchema: schema(map[string]any{
 			"app": str("only this app (name or path, substring)"), "host": str("only hosts containing this"),
@@ -355,7 +489,7 @@ var tools = []tool{
 		InputSchema: schema(map[string]any{"names": strs("rule list names from list_sites"), "if_exists": boolean("nothing to remove is not an error (changed false)"), "dry_run": boolean("validate only")}, "names"), Annotations: destructive, call: ifExists(post("/v1/rulelists/remove"))},
 	{Name: "remove_nodes", Description: "Remove nodes the profile defines (names; subscription nodes come and go with their subscription). Fails, with the reason, while groups, rules or chains still name them.",
 		InputSchema: schema(map[string]any{"names": strs("node names from list_nodes"), "if_exists": boolean("nothing to remove is not an error (changed false)"), "dry_run": boolean("validate only")}, "names"), Annotations: destructive, call: ifExists(post("/v1/nodes/remove"))},
-	{Name: "get_settings", Description: "Everyday settings: local proxy address (listen), allow_lan, test_url, DNS resolvers (dns_remote, dns_direct, dns_servers), dns_hosts, dns_policy, tun_preserve_tailscale, and in the app launch_at_login, launch_silently, lightweight_window, menu_bar_speed and quick_links_trusted (linker:// kinds that run without asking); browser_listen (the browser extension's address); accent (the app's and LAN web UI's accent colour, accent_chosen false while it is the default nobody picked).",
+	{Name: "get_settings", Description: "Everyday settings: local proxy address (listen), allow_lan, test_url, DNS resolvers (dns_remote, dns_direct, dns_servers), dns_hosts, dns_policy, tun_preserve_tailscale, and in the app launch_at_login, launch_silently, lightweight_window, menu_bar_speed and quick_links_trusted (linker:// kinds that run without asking); browser_listen (the browser extension's address); accent (the app's and LAN web UI's accent colour, accent_chosen false while it is the default nobody picked). The built-in tailnet is not here: it has its own tools (tailscale_status, set_tailscale, tailscale_login, tailscale_logout, set_tailscale_exit_node, list_taildrop, send_taildrop, delete_taildrop).",
 		InputSchema: schema(map[string]any{}), Annotations: readOnly, call: get("/v1/settings")},
 	{Name: "set_settings", Description: "Change settings: pass only the ones to change (others stay, even if something else changes settings at the same time). dns_hosts, dns_servers and dns_policy replace those collections whole. Changing listen or DNS reloads the core.",
 		InputSchema: schema(map[string]any{
@@ -676,7 +810,12 @@ type response struct {
 }
 
 // Serve answers MCP requests from r on w until r ends or ctx is done.
-func Serve(ctx context.Context, r io.Reader, w io.Writer, call Caller) error {
+// WithUploader lets the tools that send a local file work.
+func Serve(ctx context.Context, r io.Reader, w io.Writer, call Caller, opts ...Option) error {
+	var o serveOptions
+	for _, opt := range opts {
+		opt(&o)
+	}
 	in := bufio.NewScanner(r)
 	in.Buffer(make([]byte, 1<<20), 32<<20)
 	var mu sync.Mutex
@@ -702,14 +841,14 @@ func Serve(ctx context.Context, r io.Reader, w io.Writer, call Caller) error {
 		if len(req.ID) == 0 {
 			continue // notification (e.g. notifications/initialized)
 		}
-		result, rerr := handle(ctx, req, call)
+		result, rerr := handle(ctx, req, call, o)
 		resp := response{JSONRPC: "2.0", ID: req.ID, Result: result, Error: rerr}
 		send(resp)
 	}
 	return in.Err()
 }
 
-func handle(ctx context.Context, req request, call Caller) (any, *rpcError) {
+func handle(ctx context.Context, req request, call Caller, o serveOptions) (any, *rpcError) {
 	switch req.Method {
 	case "initialize":
 		return map[string]any{
@@ -738,7 +877,13 @@ func handle(ctx context.Context, req request, call Caller) (any, *rpcError) {
 			if p.Arguments == nil {
 				p.Arguments = map[string]any{}
 			}
-			out, err := t.call(ctx, call, p.Arguments)
+			var out any
+			var err error
+			if t.upload != nil {
+				out, err = t.upload(ctx, o.uploader, p.Arguments)
+			} else {
+				out, err = t.call(ctx, call, p.Arguments)
+			}
 			if err != nil {
 				return toolError(err), nil
 			}

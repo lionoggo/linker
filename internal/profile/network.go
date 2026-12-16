@@ -24,7 +24,10 @@ type NetworkPolicy struct {
 }
 
 // validatePolicies checks network policies against the resolved groups.
-func validatePolicies(ps []NetworkPolicy, groups []ResolvedGroup) []error {
+// select may also name the tailnet (tailnet, its policy name; "" without
+// one): its value is the exit node there, a peer name or "" for none,
+// which only the running tailnet can check.
+func validatePolicies(ps []NetworkPolicy, groups []ResolvedGroup, tailnet string) []error {
 	var errs []error
 	seen := map[string]bool{}
 	for i, p := range ps {
@@ -53,6 +56,9 @@ func validatePolicies(ps []NetworkPolicy, groups []ResolvedGroup) []error {
 			errs = append(errs, fmt.Errorf("%s: set mode, select or both", what))
 		}
 		for g, m := range p.Select {
+			if tailnet != "" && g == tailnet {
+				continue
+			}
 			i := slices.IndexFunc(groups, func(x ResolvedGroup) bool { return x.Name == g })
 			switch {
 			case i < 0:

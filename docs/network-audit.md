@@ -125,6 +125,22 @@ connections, use `dns.policy` to return real answers for the affected names
 via a resolver that works without the tailnet. The setting does not discover
 or exempt public or custom DERP names automatically.
 
+## Built-in tailnet
+
+When the profile has a `tailscale` block (the [built-in tailnet](profile.md#tailnet)),
+the audit adds findings about it. They carry no address, device name or login
+page, so they stay in a redacted report:
+
+| ID | Severity | What it says |
+| --- | --- | --- |
+| `tailnet_state` | info; warning while it waits for a login, or when the core cannot read it | The tailnet's state as Linker sees it: running, waiting for a login, or why it could not be read. |
+| `tailnet_external_client` | warning in enhanced mode, info in normal mode | A Tailscale app is connected on this computer as well. The built-in tailnet and an external client cannot both be used in enhanced mode (disconnect the app in its menu; quitting it leaves the VPN connected); with a built-in tailnet this replaces the general `tailscale_coexistence` note. |
+| `tailnet_exit_node` | warning | The chosen exit node is not in use (an unknown or offline peer). |
+| `taildrop_pending` | warning | Received files wait in the Linker Helper (enhanced mode), or the Taildrop folder has no room for them. |
+| `tailnet_inbound_protection` | info; warning when it is missing | Tailnet peers are kept out of this computer's own services: how many local ports they may reach, and whether this computer advertises routes or an exit node. |
+
+The audit never logs in, switches an exit node or moves files.
+
 ## Recorded changes and DNS recovery
 
 The updated Helper stores private, atomic records in its own data directory:

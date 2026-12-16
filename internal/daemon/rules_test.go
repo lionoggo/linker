@@ -206,3 +206,18 @@ func TestExplainRuleIndex(t *testing.T) {
 		t.Fatalf("explain final: %+v %v", ex, err)
 	}
 }
+
+func TestRulePoliciesIncludeTailnet(t *testing.T) {
+	s, _ := newHistService(t)
+	if _, e := s.checkRule(s.prof, "IP-CIDR,10.0.0.0/8,TAILNET", nil); e == nil {
+		t.Fatal("TAILNET accepted without a tailscale block")
+	}
+	s.prof.Tailscale = &profile.Tailscale{}
+	rt := s.RuleTypes()
+	if len(rt.Policies) < 3 || rt.Policies[2] != "TAILNET" {
+		t.Fatalf("policies: %v", rt.Policies)
+	}
+	if _, e := s.checkRule(s.prof, "IP-CIDR,10.0.0.0/8,TAILNET", nil); e != nil {
+		t.Fatalf("tailnet policy refused: %v", e)
+	}
+}

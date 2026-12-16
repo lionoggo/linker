@@ -489,6 +489,14 @@ func (s *Service) checkRuleListCandidateLocked(key string, l *ruleset.List) erro
 // records for the core to load (layers, overrides, modules, selections,
 // rule layers, files, geo sets) are put back. Callers hold s.mu.
 func (s *Service) checkBuildLocked(override map[string]compile.LocalRuleSet) error {
+	_, err := s.checkOnlyBuildLocked(s.prof, override)
+	return err
+}
+
+// checkOnlyBuildLocked builds p as checkBuildLocked does (no state
+// changes, no tailnet folders, no check for the Tailscale app) and returns
+// the configuration. Callers hold s.mu.
+func (s *Service) checkOnlyBuildLocked(p *profile.Profile, override map[string]compile.LocalRuleSet) ([]byte, error) {
 	prevLayers, prevOvr, prevModView := s.layers, s.ovr, s.modView
 	prevWant, prevRules, prevFiles, prevGeo, prevNamed := s.wantSel, s.builtRules, s.builtFiles, s.builtGeo, s.builtNamedDNS
 	s.ruleFileOverride, s.checkOnlyBuild = override, true
@@ -497,8 +505,8 @@ func (s *Service) checkBuildLocked(override map[string]compile.LocalRuleSet) err
 		s.layers, s.ovr, s.modView = prevLayers, prevOvr, prevModView
 		s.wantSel, s.builtRules, s.builtFiles, s.builtGeo, s.builtNamedDNS = prevWant, prevRules, prevFiles, prevGeo, prevNamed
 	}()
-	_, _, _, err := s.build(s.prof)
-	return err
+	_, _, cfg, err := s.build(p)
+	return cfg, err
 }
 
 // dnsRuleListRejected is a downloaded copy that a named DNS policy cannot

@@ -15,6 +15,7 @@ import (
 	"net"
 	"net/http"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -24,7 +25,12 @@ import (
 
 // Wire types, shared by Client and Handler.
 type (
-	startReq  struct{ Config []byte }
+	startReq struct {
+		Config []byte
+		// Tailnet is the tailnet's identity, handed to a Helper whose core
+		// does not run it yet (core.TailnetState). Never logged.
+		Tailnet *core.TailnetState `json:",omitempty"`
+	}
 	selectReq struct{ Group, Member string }
 	testReq   struct {
 		Names     []string
@@ -62,9 +68,18 @@ type (
 		// version reinstalls it.
 		Linker   string
 		NamedDNS bool `json:",omitempty"`
+		// Tailscale: the helper runs the embedded tailnet (state hand-over,
+		// Taildrop over this socket).
+		Tailscale bool `json:",omitempty"`
 	}
-	errResp struct{ Error string }
-	logsReq struct {
+	errResp struct {
+		Error string
+		// Code keeps a known error across the socket (wireError).
+		Code string `json:",omitempty"`
+		Peer string `json:",omitempty"`
+	}
+	exitNodeReq struct{ Peer string }
+	logsReq     struct {
 		Since int64
 		Level string // the least wanted; an earlier daemon sends none
 	}
@@ -98,7 +113,7 @@ func Handler(c core.Core) http.Handler {
 			w.Header().Set("Content-Type", "application/json")
 			if err != nil {
 				w.WriteHeader(http.StatusInternalServerError)
-				_ = json.NewEncoder(w).Encode(errResp{Error: err.Error()})
+				_ = json.NewEncoder(w).Encode(wireError(err))
 				return
 			}
 			_ = json.NewEncoder(w).Encode(v)
@@ -116,7 +131,9 @@ func Handler(c core.Core) http.Handler {
 	}
 	h("/info", func(*http.Request) (any, error) {
 		dns, ok := c.(core.NamedDNSCapability)
-		return infoResp{Name: c.Name(), Version: c.Version(), Running: c.Running(), Linker: version.Version, NamedDNS: ok && dns.SupportsNamedDNS()}, nil
+		tn, tok := c.(core.TailnetCapability)
+		return infoResp{Name: c.Name(), Version: c.Version(), Running: c.Running(), Linker: version.Version, NamedDNS: ok && dns.SupportsNamedDNS(),
+			Tailscale: tok && tn.SupportsTailnet()}, nil
 	})
 	h("/network-state", func(*http.Request) (any, error) {
 		if n, ok := c.(interface {
@@ -140,6 +157,15 @@ func Handler(c core.Core) http.Handler {
 		var q startReq
 		if err := dec(r, &q); err != nil {
 			return nil, err
+		}
+		if q.Tailnet != nil {
+			// The identity is written only once the config passed every
+			// check, just before the core starts.
+			im, ok := c.(tailnetStateStore)
+			if !ok {
+				return nil, core.ErrTailnetUnsupported
+			}
+			return struct{}{}, im.StartWithTailnetState(r.Context(), q.Config, *q.Tailnet)
 		}
 		if contextual, ok := c.(requestConfigCore); ok {
 			return struct{}{}, contextual.StartContext(r.Context(), q.Config)
@@ -284,6 +310,41 @@ func Handler(c core.Core) http.Handler {
 		}
 		return d.QueryDNS(r.Context(), q.Name, q.Type)
 	})
+	// The tailnet: its status, the exit node and logging out. Peer names
+	// are looked up by the core, among the tailnet's own peers.
+	tailnet := func() (core.Tailnet, error) {
+		t, ok := c.(core.Tailnet)
+		if !ok {
+			return nil, core.ErrTailnetUnsupported
+		}
+		return t, nil
+	}
+	h("/tailnet/status", func(r *http.Request) (any, error) {
+		t, err := tailnet()
+		if err != nil {
+			return nil, err
+		}
+		return t.TailnetStatus(r.Context())
+	})
+	h("/tailnet/exit-node", func(r *http.Request) (any, error) {
+		var q exitNodeReq
+		if err := dec(r, &q); err != nil {
+			return nil, err
+		}
+		t, err := tailnet()
+		if err != nil {
+			return nil, err
+		}
+		return struct{}{}, t.TailnetSetExitNode(r.Context(), q.Peer)
+	})
+	h("/tailnet/logout", func(r *http.Request) (any, error) {
+		t, err := tailnet()
+		if err != nil {
+			return nil, err
+		}
+		return struct{}{}, t.TailnetLogout(r.Context())
+	})
+	tailnetHandlers(mux, h, dec, c)
 	h("/download", func(r *http.Request) (any, error) {
 		var q fetchReq
 		if err := dec(r, &q); err != nil {
@@ -303,6 +364,10 @@ func Handler(c core.Core) http.Handler {
 type Client struct {
 	socket string
 	hc     *http.Client
+
+	mu sync.Mutex
+	// pendingTailnet goes with the next Start (SetTailnetState).
+	pendingTailnet *core.TailnetState
 }
 
 // Dial returns a client for the socket; it does not connect until used.
@@ -343,7 +408,7 @@ func (c *Client) call(ctx context.Context, path string, in, out any) error {
 	if resp.StatusCode != http.StatusOK {
 		var e errResp
 		if json.NewDecoder(resp.Body).Decode(&e) == nil && e.Error != "" {
-			return errors.New(e.Error)
+			return e.err()
 		}
 		return fmt.Errorf("Linker Helper: HTTP %s", resp.Status)
 	}
@@ -436,7 +501,24 @@ func (c *Client) slow(path string, in, out any) error {
 
 func (c *Client) Check(config []byte) error { return c.slow("/check", startReq{Config: config}, nil) }
 
-func (c *Client) Start(config []byte) error { return c.slow("/start", startReq{Config: config}, nil) }
+// Start runs config in the helper. A tailnet identity handed over with
+// SetTailnetState goes with every start until one succeeds: a start that
+// failed (a busy port, retried right after a switch) must not leave the
+// retry without it, or the helper starts an older copy of the node.
+func (c *Client) Start(config []byte) error {
+	c.mu.Lock()
+	st := c.pendingTailnet
+	c.mu.Unlock()
+	err := c.slow("/start", startReq{Config: config, Tailnet: st}, nil)
+	if err == nil {
+		c.mu.Lock()
+		if c.pendingTailnet == st {
+			c.pendingTailnet = nil
+		}
+		c.mu.Unlock()
+	}
+	return err
+}
 
 func (c *Client) Stop() error { return c.quick("/stop", nil, nil) }
 
@@ -529,7 +611,72 @@ func (c *Client) QueryDNS(ctx context.Context, name, qtype string) (*core.DNSRes
 	return &d, nil
 }
 
+// TailnetStatus implements core.Tailnet. A Helper from before the
+// tailnet says it cannot drive one.
+func (c *Client) TailnetStatus(ctx context.Context) (core.TailnetStatus, error) {
+	var st core.TailnetStatus
+	err := c.call(ctx, "/tailnet/status", nil, &st)
+	return st, tailnetErr(err)
+}
+
+// TailnetSetExitNode implements core.Tailnet.
+func (c *Client) TailnetSetExitNode(ctx context.Context, peer string) error {
+	return tailnetErr(c.call(ctx, "/tailnet/exit-node", exitNodeReq{Peer: peer}, nil))
+}
+
+// TailnetLogout implements core.Tailnet.
+func (c *Client) TailnetLogout(ctx context.Context) error {
+	return tailnetErr(c.call(ctx, "/tailnet/logout", nil, nil))
+}
+
+func tailnetErr(err error) error {
+	if errors.Is(err, errNoPath) {
+		return core.ErrTailnetUnsupported
+	}
+	return err
+}
+
+// Codes of the errors wireError keeps.
+const (
+	codeNotRunning  = "not_running"
+	codeNoTailnet   = "no_tailnet"
+	codeUnsupported = "tailnet_unsupported"
+)
+
+// wireError is err for the socket: a known error keeps its kind, so the
+// daemon can tell "no such peer" from a failure.
+func wireError(err error) errResp {
+	out := errResp{Error: err.Error()}
+	var pe *core.PeerError
+	switch {
+	case errors.As(err, &pe):
+		out.Code, out.Peer = pe.Code, pe.Peer
+	case errors.Is(err, core.ErrNoTailnet):
+		out.Code = codeNoTailnet
+	case errors.Is(err, core.ErrTailnetUnsupported):
+		out.Code = codeUnsupported
+	case errors.Is(err, core.ErrNotRunning):
+		out.Code = codeNotRunning
+	}
+	return out
+}
+
+func (e errResp) err() error {
+	switch e.Code {
+	case "peer_unknown", "peer_ambiguous", "not_exit_node":
+		return &core.PeerError{Peer: e.Peer, Code: e.Code}
+	case codeNoTailnet:
+		return core.ErrNoTailnet
+	case codeUnsupported:
+		return core.ErrTailnetUnsupported
+	case codeNotRunning:
+		return core.ErrNotRunning
+	}
+	return errors.New(e.Error)
+}
+
 var (
+	_ core.Tailnet     = (*Client)(nil)
 	_ core.DNSResolver = (*Client)(nil)
 	_ core.Core        = (*Client)(nil)
 	_ core.Stats       = (*Client)(nil)

@@ -13,7 +13,7 @@ import (
 func TestHelperRejectsUnclassifiedCapabilitiesBeforeFileReads(t *testing.T) {
 	for name, config := range map[string]string{
 		"tor":                   `{"outbounds":[{"type":"tor","data_directory":"/outside"}]}`,
-		"tailscale":             `{"endpoints":[{"type":"tailscale","state_directory":"/outside"}]}`,
+		"tailscale SSH":         `{"endpoints":[{"type":"tailscale","ssh":{"enabled":true}}]}`,
 		"openconnect":           `{"outbounds":[{"type":"openconnect"}]}`,
 		"service":               `{"services":[{"type":"ssmapi","cache_path":"/outside"}]}`,
 		"ACME":                  `{"inbounds":[{"type":"http","tls":{"acme":{}}}]}`,
@@ -38,7 +38,7 @@ func TestHelperRejectsUnclassifiedCapabilitiesBeforeFileReads(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			reads := 0
-			_, err := sanitizeConfig([]byte(config), t.TempDir(), func(path string) (string, error) { reads++; return path, nil })
+			_, err := sanitizeConfig([]byte(config), t.TempDir(), -1, func(path string) (string, error) { reads++; return path, nil })
 			if err == nil || reads != 0 {
 				t.Fatalf("unsafe capability reached a file reader: err=%v reads=%d", err, reads)
 			}
@@ -71,7 +71,7 @@ func TestHelperPluginOptionPolicyMatchesEscapedKeys(t *testing.T) {
 func TestHelperDataMapsAreNotFileOptions(t *testing.T) {
 	config := []byte(`{"outbounds":[{"type":"http","transport":{"type":"ws","headers":{"certificate_path":"/literal/header","plugin_opts":"cert=/literal","netns":"literal"}}}]}`)
 	reads := 0
-	out, err := sanitizeConfig(config, t.TempDir(), func(path string) (string, error) { reads++; return path, nil })
+	out, err := sanitizeConfig(config, t.TempDir(), -1, func(path string) (string, error) { reads++; return path, nil })
 	if err != nil || reads != 0 {
 		t.Fatalf("HTTP header data treated as files: %v reads=%d", err, reads)
 	}
@@ -119,7 +119,7 @@ func TestHelperConfigUnknownFieldsRejectedAtEveryObject(t *testing.T) {
 		obj["unreviewed_writer"] = "secret-value-must-not-be-logged"
 		b, _ := json.Marshal(original)
 		reads := 0
-		_, err := sanitizeConfig(b, t.TempDir(), func(p string) (string, error) { reads++; return p, nil })
+		_, err := sanitizeConfig(b, t.TempDir(), -1, func(p string) (string, error) { reads++; return p, nil })
 		if err == nil || reads != 0 {
 			t.Fatalf("object %d: unknown field reached file I/O: %v reads=%d", i, err, reads)
 		}
@@ -199,7 +199,7 @@ rules:
 			if err != nil {
 				t.Fatal(err)
 			}
-			b, err := sanitizeConfig(cfg.JSON(), t.TempDir(), func(p string) (string, error) {
+			b, err := sanitizeConfig(cfg.JSON(), t.TempDir(), -1, func(p string) (string, error) {
 				t.Fatal("external Tailscale configuration should not request a file input")
 				return p, nil
 			})
@@ -253,7 +253,7 @@ func TestHelperConfigExternalTailscaleRejectsUnreviewedFields(t *testing.T) {
 		"cache option shape": `{"route":{"default_domain_resolver":{"server":"dns","disable_cache":{"path":"/not-opened"}}}}`,
 	} {
 		t.Run(name, func(t *testing.T) {
-			_, err := sanitizeConfig([]byte(config), t.TempDir(), func(p string) (string, error) {
+			_, err := sanitizeConfig([]byte(config), t.TempDir(), -1, func(p string) (string, error) {
 				t.Fatal("unreviewed config reached the input reader")
 				return p, nil
 			})
@@ -272,7 +272,7 @@ func TestHelperConfigMalformedShapes(t *testing.T) {
 		`{"outbounds":[{"type":"shadowsocks","plugin":true}]}`, `{"route":{"rules":[{"domain":[{"acme":{}}]}]}}`,
 	} {
 		reads := 0
-		if _, err := sanitizeConfig([]byte(cfg), t.TempDir(), func(p string) (string, error) { reads++; return p, nil }); err == nil || reads != 0 {
+		if _, err := sanitizeConfig([]byte(cfg), t.TempDir(), -1, func(p string) (string, error) { reads++; return p, nil }); err == nil || reads != 0 {
 			t.Fatalf("malformed config allowed or opened input: %v reads=%d", err, reads)
 		}
 	}
@@ -280,7 +280,7 @@ func TestHelperConfigMalformedShapes(t *testing.T) {
 
 func TestHelperRemoteRuleSetInputIsAuthorized(t *testing.T) {
 	reads := 0
-	b, err := sanitizeConfig([]byte(`{"route":{"rule_set":[{"type":"remote","tag":"x","url":"https://example.test/rules.srs","initial_path":"/input/rules.srs"}]}}`), t.TempDir(), func(p string) (string, error) { reads++; return "/private/copy.srs", nil })
+	b, err := sanitizeConfig([]byte(`{"route":{"rule_set":[{"type":"remote","tag":"x","url":"https://example.test/rules.srs","initial_path":"/input/rules.srs"}]}}`), t.TempDir(), -1, func(p string) (string, error) { reads++; return "/private/copy.srs", nil })
 	if err != nil || reads != 1 || !strings.Contains(string(b), "/private/copy.srs") {
 		t.Fatalf("remote initial input bypassed authorization: %v reads=%d", err, reads)
 	}
@@ -292,7 +292,7 @@ func TestHelperConfigNestingBound(t *testing.T) {
 		rule = map[string]any{"type": "logical", "rules": []any{rule}}
 	}
 	b, _ := json.Marshal(map[string]any{"route": map[string]any{"rules": []any{rule}}})
-	if _, err := sanitizeConfig(b, t.TempDir(), func(p string) (string, error) { t.Fatal("input reader called"); return p, nil }); err == nil {
+	if _, err := sanitizeConfig(b, t.TempDir(), -1, func(p string) (string, error) { t.Fatal("input reader called"); return p, nil }); err == nil {
 		t.Fatal("unbounded recursive config accepted")
 	}
 }
@@ -326,7 +326,7 @@ func TestHelperConfigTUNAcceptanceServer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := sanitizeConfig(b, t.TempDir(), func(p string) (string, error) { t.Fatal("acceptance server requested a file"); return p, nil }); err != nil {
+	if _, err := sanitizeConfig(b, t.TempDir(), -1, func(p string) (string, error) { t.Fatal("acceptance server requested a file"); return p, nil }); err != nil {
 		t.Fatal(err)
 	}
 }

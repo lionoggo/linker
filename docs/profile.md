@@ -561,7 +561,150 @@ the transport. Rules already selecting DIRECT also get a narrower bound TCP/UDP
 route for tailnet addresses on macOS, in normal and enhanced mode; preceding REJECT/proxy
 rules retain their priority. Windows and Linux keep their existing Quad100 DNS
 behavior. See [network audit](network-audit.md) for caching
-and platform limits. This does not enable an embedded Tailscale client.
+and platform limits. This does not enable an embedded Tailscale client; for
+that, see the next section. The two cannot be combined.
+
+## Tailnet (built-in Tailscale)
+
+> Work in progress ([plan](embedded-tailscale-plan.md)): the tailnet runs in
+> normal and enhanced mode (macOS and Linux) and has API, CLI and MCP
+> commands; there is no app page for it yet.
+
+A `tailscale` block makes Linker itself a node of a tailnet, without the
+Tailscale app. The tailnet is a policy, like `DIRECT`, not a line: it is not
+in the main group, the automatic group, speed tests, smart picking or service
+checks.
+
+```yaml
+tailscale:
+  name: TAILNET              # the policy name (default TAILNET)
+  control_url: ""            # empty: Tailscale's servers; set for Headscale
+  hostname: ""               # empty: the machine name
+  ephemeral: false
+  accept_routes: false       # use subnets other nodes advertise
+  accept_search_domain: false
+  exit_node: ""              # default exit node: a peer name or tailnet IP
+  exit_node_allow_lan_access: false
+  advertise_routes: []       # subnets this machine offers, e.g. [192.168.1.0/24]
+  advertise_exit_node: false # offer this machine as an exit node
+  advertise_tags: []         # e.g. ["tag:linker"]
+  allow_local_ports: []      # local ports tailnet peers may reach
+  taildrop_dir: ""           # where Taildrop files go; absolute or ~/...
+```
+
+The name can be used by rules (`IP-CIDR,10.0.0.0/8,TAILNET`), by `global`, by
+`select` groups (not url-test, fallback, load-balance or smart groups, and not
+with `pick: speed`), as `via` for a node, and as `via` for a named DNS
+resolver. A node or group cannot have the same name; a subscription node that
+has it is renamed `<subscription>/<name>`.
+
+Linker refuses:
+
+- `tailscale` together with `tun_preserve_tailscale: true`;
+- `exit_node` together with `advertise_exit_node`;
+- `advertise_routes` that are not networks (`192.168.1.1/24`) or that are a
+  default route (`0.0.0.0/0`, `::/0`: use `advertise_exit_node`);
+- `advertise_tags` not of the form `tag:name`;
+- `allow_local_ports` outside 1–65535, repeated, or one of Linker's own ports
+  (`listen`, `socks_listen`, `http_listen`, `browser_listen`);
+- a `control_url` that is not an http(s) URL, or carries a user name;
+- a `hostname` other than letters, digits and inner hyphens (at most 63);
+- a relative `taildrop_dir`.
+
+The auth key and the node's identity are never stored in the profile.
+
+What the tailnet does, in every mode (rule, global, direct):
+
+- Its MagicDNS names and the addresses it knows (peers, and subnets with
+  `accept_routes`) go to it before the profile's rules, and so do
+  `100.64.0.0/10` and `fd7a:115c:a1e0::/48`. MagicDNS names get real
+  addresses, never Fake IPs; names of other tailnets (`*.ts.net`) are not
+  taken. Hosts in an accepted subnet reached by name need a rule for the
+  name (`DOMAIN-SUFFIX,corp.lan,TAILNET`).
+- Through its tailnet address, peers reach this machine only on
+  `allow_local_ports`. Every other local port, and Linker's own ports (the
+  proxy ports, the core's controller, the app's API) on any address, are
+  refused to them; a port of Linker's own listed in `allow_local_ports` is
+  left out, with a warning. Beyond this machine they reach only what it
+  advertises: the `advertise_routes` subnets, or anything with
+  `advertise_exit_node`, where their traffic follows this profile's rules
+  and their DNS queries get real answers.
+- Advertising reaches this machine too, as with the Tailscale app: when an
+  `advertise_routes` subnet holds one of its own addresses (its LAN
+  address, say), or with `advertise_exit_node`, peers reach every service
+  listening on that address (SSH, file sharing), not just
+  `allow_local_ports`. Linker's own ports stay refused. Add a `REJECT` rule
+  for that address if peers must not reach it.
+- Linker warns when `global`, or the final rule, sends traffic to the
+  tailnet while it has no exit node (only tailnet addresses would work), and
+  about `dns.policy` entries for `100.100.100.100` and `ts.net` rules written
+  for the Tailscale app.
+
+How Linker runs it:
+
+- **Login.** Without a saved key the tailnet waits with a login page (shown in
+  the status, and a `tailnet` notification). A login key is kept in the
+  system's secret store, never in the profile or the API's answers, and
+  deleted once the node has logged in (kept for an `ephemeral` node, which
+  needs it at every start). The node's identity is kept in
+  `<Linker home>/tailscale/<name>/state` (0700) and never goes into backups,
+  WebDAV uploads, exports or diagnostics. Logging out deletes it and the key;
+  the next login is a new device.
+- **Exit node.** `exit_node` is where it starts. A live choice, made without
+  restarting the core, is kept with the select groups' choices (so restore
+  points and backups carry it), and Linker puts the tailnet back on it after
+  every start; choosing none is a choice too, which also clears an exit node
+  the node itself remembered. A network policy can pick it on a network:
+  `select: {TAILNET: <device>}` (or `""` for none). A device that is offline
+  or unknown is reported and tried again.
+- **Taildrop.** Files sent from devices of the same Tailscale user go to
+  `taildrop_dir`, else `<Linker home>/tailscale/<name>/taildrop`; each arrival
+  is a `tailnet` notification. Receiving cannot be turned off in Linker: turn
+  file sharing off for the tailnet (Tailscale admin console, or Headscale's
+  `taildrop.enabled`) if it must not.
+- **Enhanced mode.** The core runs in the Linker Helper, so every app reaches
+  the tailnet by address and MagicDNS name. It is one device across modes:
+  Linker hands the node's identity to the Helper before the Helper starts
+  the tailnet and takes it back while it runs and before it stops (each
+  hand-over numbered, so an older copy never replaces Linker's). The Helper
+  keeps its copy and received files in its own folder, per user; Linker
+  moves each received file into `taildrop_dir` as you (never over an
+  existing file: `name (1).ext`), and says so when there is no room there
+  (`taildrop.no_space`; the file waits in the Helper). A Helper too old for
+  the tailnet refuses enhanced mode (`tailscale.unsupported`) until it is
+  updated. Windows runs the tailnet in normal mode only.
+- **The Tailscale app.** In normal mode both can run; Linker warns, since apps
+  that do not use Linker's ports reach the tailnet through the app. Enhanced
+  mode is refused while the app is connected (`tailscale.external_client`):
+  choose Disconnect in its menu. Quitting the app is not enough; on macOS and
+  Windows its VPN stays connected without the app's window or menu bar item.
+
+### Commands and tools
+
+| What | CLI | MCP |
+| --- | --- | --- |
+| State, login page, peers, exit node, Taildrop folder, the profile block | `linker tailscale status` | `tailscale_status` |
+| Change the block (only the flags given change; a list flag replaces its list) | `linker tailscale set --control-url … --hostname … --ephemeral on\|off --accept-routes on\|off --accept-search-domain on\|off --exit-node … --exit-node-allow-lan-access on\|off --advertise-routes … --advertise-exit-node on\|off --advertise-tags … --allow-local-ports … --taildrop-dir … [--dry-run]` | `set_tailscale` |
+| Remove the block (the node's identity stays until you log out) | `linker tailscale set --off [--dry-run]` | `set_tailscale` with `off: true` |
+| Log in | `linker tailscale login [--auth-key-stdin] [--dry-run]` | `tailscale_login` (the login page only) |
+| Log out (deletes the identity and the saved key) | `linker tailscale logout [--dry-run]` | `tailscale_logout` |
+| Use an exit node, live | `linker tailscale exit-node --peer <device> \| --none [--dry-run]` | `set_tailscale_exit_node` |
+| Received files and transfers in progress | `linker taildrop list` | `list_taildrop` |
+| Send a file | `linker taildrop send --peer <device> --file <path> [--name <n>] [--dry-run]` | `send_taildrop` (`path`, needs `confirm: true`) |
+| Delete a received file | `linker taildrop delete --name <n> [--dry-run]` | `delete_taildrop` |
+| Stop receiving a file | `linker taildrop cancel --name <n> [--sender <id>] [--dry-run]` | — |
+
+The policy name cannot be changed through the API or the CLI (it would be a
+new node, and rules naming it would stop matching): edit the profile for
+that. A login key is read from the first line of standard input
+(`linker tailscale login --auth-key-stdin < key.txt`) and never appears in
+the command line, in output or in the API's answers; over MCP the login tool
+only returns the login page or the state, and takes no key. A key only
+creates a node: while this computer has one (unless `ephemeral`), a login
+with a key is refused; log out first, or log in again at the login page. Every tailnet
+peer that is online is listed on the Devices page and by `linker device
+list` (`source: tailnet`), and `linker device route --via TAILNET` (or any
+policy name) routes a device's traffic into the tailnet.
 
 ## Network policies
 

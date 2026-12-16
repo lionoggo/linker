@@ -57,6 +57,10 @@ type Options struct {
 	Dir string
 	// Core runs the configs.
 	Core core.Core
+	// Resolver is this process's own name resolver, pinned while a config
+	// with the built-in tailnet and a TUN interface runs (see selfdns.go).
+	// Production passes net.DefaultResolver; nil leaves it alone.
+	Resolver *net.Resolver
 	// flush is overridden by isolated tests so they never flush the host DNS cache.
 	flush func()
 	// beforeConfig can disable privileged config handling during a staged
@@ -96,7 +100,11 @@ func Serve(ctx context.Context, o Options) error {
 	if err := finishNetwork(o.Dir); err != nil {
 		log.Printf("linker helper: network recovery audit: %v", err)
 	}
-	fc := &filtered{Core: o.Core, home: o.OwnerHome, dir: o.Dir, ownerUID: o.OwnerUID, flush: o.flush, beforeConfig: o.beforeConfig, requireConfigAuth: o.requireConfigAuth, authorizeConfig: o.authorizeConfig}
+	own := newOwnDNS()
+	// Only this process's own lookups: sing-box never uses
+	// net.DefaultResolver, and the pin is cleared when the config stops.
+	pinResolver(o.Resolver, own)
+	fc := &filtered{Core: o.Core, home: o.OwnerHome, dir: o.Dir, ownerUID: o.OwnerUID, flush: o.flush, beforeConfig: o.beforeConfig, requireConfigAuth: o.requireConfigAuth, authorizeConfig: o.authorizeConfig, own: own}
 	srv := &http.Server{Handler: remote.Handler(fc), ReadHeaderTimeout: 10 * time.Second, ConnContext: configConnContext}
 	serveCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -135,6 +143,12 @@ type filtered struct {
 	// Track an installed enhanced-mode DNS takeover, including one held
 	// with no running core after a failed named DNS reload.
 	tunDNSActive, namedTUNDNSHeld bool
+	// tailnet is the folder name of the tailnet the running core runs
+	// ("" for none): its identity is in use, not replaced.
+	tailnet string
+	// own pins this process's own name lookups while a config with the
+	// tailnet and a TUN interface runs (selfdns.go); nil in tests.
+	own *ownDNS
 }
 
 func (f *filtered) SupportsNamedDNS() bool {
@@ -217,6 +231,16 @@ func (f *filtered) CheckContext(ctx context.Context, config []byte) error {
 
 func (f *filtered) Start(config []byte) error { return f.StartContext(context.Background(), config) }
 func (f *filtered) StartContext(ctx context.Context, config []byte) error {
+	return f.start(ctx, config, nil)
+}
+
+// StartWithTailnetState is StartContext with the tailnet's identity
+// handed over (tailnet.go): written once config passed every check.
+func (f *filtered) StartWithTailnetState(ctx context.Context, config []byte, st core.TailnetState) error {
+	return f.start(ctx, config, &st)
+}
+
+func (f *filtered) start(ctx context.Context, config []byte, st *core.TailnetState) error {
 	ctx, release, err := leaseConfigContext(ctx, f.requireConfigAuth)
 	if err != nil {
 		return err
@@ -255,6 +279,11 @@ func (f *filtered) StartContext(ctx context.Context, config []byte) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	if st != nil {
+		if err := f.importTailnetLocked(*st); err != nil {
+			return err
+		}
+	}
 	addr := tunDNS(b)
 	if f.tunDNSActive && hasNamedDNSTransport(b) {
 		f.namedTUNDNSHeld = true
@@ -270,10 +299,16 @@ func (f *filtered) StartContext(ctx context.Context, config []byte) error {
 			return err
 		}
 	}
+	// Before the core starts: the tailnet endpoint dials its relay as
+	// soon as it has a netmap, and that dial resolves the relay's name
+	// through this process's resolver.
+	prevOwn := f.pinOwn(b)
 	if err := f.Core.Start(b); err != nil {
 		if f.Core.Running() {
+			f.unpinOwn(prevOwn)
 			return err
 		} // a failed validation may leave the previous core intact
+		f.unpinOwn("")
 		inputsErr := f.releaseInputs()
 		if f.namedTUNDNSHeld {
 			f.flushCache()
@@ -284,6 +319,7 @@ func (f *filtered) StartContext(ctx context.Context, config []byte) error {
 		f.flushCache()
 		return errors.Join(err, inputsErr, recoveryErr, journalErr)
 	}
+	f.tailnet = tailnetOf(b)
 	// Start replaced the previous core: retain only its successor's inputs.
 	if err := f.releaseInputs(); err != nil {
 		log.Printf("linker helper: input cleanup: %v", err)
@@ -330,6 +366,8 @@ func (f *filtered) Stop() error {
 	defer f.mu.Unlock()
 	err := f.Core.Stop()
 	if !f.Core.Running() {
+		f.tailnet = ""
+		f.unpinOwn("")
 		err = errors.Join(err, f.releaseInputs())
 	}
 	err = errors.Join(err, f.restoreTUNDNS(), finishNetwork(f.dir))
@@ -345,6 +383,8 @@ func (f *filtered) SuspendDNSReload() error {
 	f.namedTUNDNSHeld = f.namedTUNDNSHeld || f.tunDNSActive
 	err := f.Core.Stop()
 	if !f.Core.Running() {
+		f.tailnet = ""
+		f.unpinOwn("")
 		err = errors.Join(err, f.releaseInputs())
 	}
 	if f.namedTUNDNSHeld {
@@ -482,12 +522,12 @@ var _ core.DNSResolver = (*filtered)(nil)
 // helper additionally snapshots those inputs with prepareConfig so the core
 // never reopens a caller-controlled source path after validation.
 func Sanitize(config []byte, home, dir string) ([]byte, error) {
-	return sanitizeConfig(config, dir, func(p string) (string, error) {
+	return sanitizeConfig(config, dir, -1, func(p string) (string, error) {
 		return validateInputPath(p, home)
 	})
 }
 
-func sanitizeConfig(config []byte, dir string, input func(string) (string, error)) ([]byte, error) {
+func sanitizeConfig(config []byte, dir string, owner int, input func(string) (string, error)) ([]byte, error) {
 	var cfg map[string]any
 	if err := json.Unmarshal(config, &cfg); err != nil {
 		return nil, fmt.Errorf("config: %w", err)
@@ -547,6 +587,11 @@ func sanitizeConfig(config []byte, dir string, input func(string) (string, error
 		if k != "cache_file" && k != "clash_api" {
 			delete(exp, k) // e.g. v2ray_api: nothing Linker uses
 		}
+	}
+	// The embedded tailnet keeps its identity and received files in the
+	// helper's own folder, per owner: never in a folder the client names.
+	if err := forceTailnetDirs(cfg, dir, owner); err != nil {
+		return nil, err
 	}
 	// Enhanced mode on Linux: this helper's own routing table and rule
 	// priorities, so after a crash it can remove exactly what it added
@@ -610,6 +655,9 @@ func sanitizeConfig(config []byte, dir string, input func(string) (string, error
 	if err := walk(cfg); err != nil {
 		return nil, err
 	}
+	// This process's own name lookups (the tailnet endpoint's relay dials)
+	// take the direct resolver, like the endpoint's control-plane lookups.
+	injectOwnDNSRule(cfg, ownPaths())
 	return json.Marshal(cfg)
 }
 

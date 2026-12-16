@@ -8,8 +8,8 @@ import "errors"
 // Even if that gate is changed accidentally, never give the core a source path
 // to reopen. Client-token authorization and copying from its held handle must
 // replace this rejection before Windows file inputs can be activated.
-func prepareConfig(config []byte, home, dir string, _ int) (preparedConfig, error) {
-	b, err := sanitizeConfig(config, dir, func(p string) (string, error) {
+func prepareConfig(config []byte, home, dir string, owner int) (preparedConfig, error) {
+	b, err := sanitizeConfig(config, dir, owner, func(p string) (string, error) {
 		if p == "" {
 			return "", nil
 		}

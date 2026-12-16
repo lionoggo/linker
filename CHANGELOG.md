@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased
+
+The built-in tailnet (profile `tailscale`) can now be driven from the API, the CLI and MCP tools, and its peers show up on the Devices page.
+
+- **Tailnet API, CLI and MCP:** `GET`/`PUT /v1/tailscale`, `POST /v1/tailscale/login`, `POST /v1/tailscale/logout`, `PUT /v1/tailscale/exit-node`, `GET /v1/taildrop`, `POST /v1/taildrop/send` (the file's bytes as the request body), `POST /v1/taildrop/delete`, `POST /v1/taildrop/cancel`. CLI `linker tailscale status|set|login|logout|exit-node` and `linker taildrop list|send|delete|cancel`; MCP `tailscale_status`, `set_tailscale`, `tailscale_login`, `tailscale_logout`, `set_tailscale_exit_node`, `list_taildrop`, `send_taildrop`, `delete_taildrop`. A login key is read only from standard input (`--auth-key-stdin`) and is never accepted over MCP; `set --off` removes the block and keeps this computer's node identity, `logout` deletes it.
+- **Tailnet peers on the Devices page:** every online peer is listed (`source: tailnet`), an offline one stays while it has a device rule, and a device route writes one rule for each of a peer's addresses. `route_site`, `route_app` and `device route` accept the tailnet's policy name.
+- **Tunnel audit:** five findings about the built-in tailnet (`tailnet_state`, `tailnet_external_client`, `tailnet_exit_node`, `taildrop_pending`, `tailnet_inbound_protection`); with a built-in tailnet the general Tailscale-coexistence note is replaced.
+- **Self-hosted relays given by host name:** in enhanced mode the Linker Helper resolves a relay's host name through the direct resolver and pins its own resolver to the core's DNS, so a DERP node the coordination server gives by name only (Headscale's embedded relay) is reached at its real address instead of a Fake IP.
+- **Taildrop sends to a device reported offline:** a peer the coordination server reports as offline is no longer refused. Like `tailscale file cp`, Linker tries anyway and says so in the change's warnings; a real failure is reported as before. (The `taildrop.peer_offline` reason code is gone.)
+
+**中文**
+
+内置 tailnet（配置里的 `tailscale` 块）现在可以通过 API、命令行和 MCP 工具操作，它的设备也会出现在「设备」页。
+
+- **tailnet 的 API、命令行与 MCP：** `GET`/`PUT /v1/tailscale`、`POST /v1/tailscale/login`、`POST /v1/tailscale/logout`、`PUT /v1/tailscale/exit-node`、`GET /v1/taildrop`、`POST /v1/taildrop/send`（请求体就是文件内容）、`POST /v1/taildrop/delete`、`POST /v1/taildrop/cancel`。命令行 `linker tailscale status|set|login|logout|exit-node` 与 `linker taildrop list|send|delete|cancel`；MCP `tailscale_status`、`set_tailscale`、`tailscale_login`、`tailscale_logout`、`set_tailscale_exit_node`、`list_taildrop`、`send_taildrop`、`delete_taildrop`。登录密钥只从标准输入读取（`--auth-key-stdin`），MCP 一律不接受；`set --off` 只移除配置块、保留本机节点身份，`logout` 才会删除身份。
+- **「设备」页显示 tailnet 设备：** 所有在线设备都会列出（`source: tailnet`），离线设备只要有设备规则就保留；给某台设备设路由时，会为它的每个地址各写一条规则。`route_site`、`route_app`、`device route` 现在接受 tailnet 的策略名。
+- **隧道体检：** 新增五项关于内置 tailnet 的检查（`tailnet_state`、`tailnet_external_client`、`tailnet_exit_node`、`taildrop_pending`、`tailnet_inbound_protection`）；有内置 tailnet 时，原来的 Tailscale 共存提示不再出现。
+- **只给主机名的自建中继：** 增强模式下，Linker Helper 会用直连解析器解析中继的主机名，并把自身进程的解析器固定到内核的 DNS 入口，因此协调服务器只给主机名的 DERP 节点（Headscale 内嵌中继）会连到真实地址，而不是 Fake IP。
+- **Taildrop 不再拒绝“报告离线”的设备：** 协调服务器报告离线的设备不再被拒绝。和 `tailscale file cp` 一样，Linker 会照常尝试，并在变更的警告里说明；真正发送失败仍按原样报错。（`taildrop.peer_offline` 这个原因代码已删除。）
+
 ## v0.3.15
 
 **Downloads.** `Linker_v0.3.15_macos.dmg` is the Mac app for Apple silicon and Intel (also zipped as `_macos_universal.zip`, `_macos_arm64.zip` and `_macos_amd64.zip`). `Linker_v0.3.15_windows_amd64.exe` and `_windows_arm64.exe` are the Windows app. `Linker_v0.3.15_linux_amd64.deb` / `_arm64.deb`, `.rpm` and `.AppImage` are the Linux app (Ubuntu 24.04, Debian 13, Fedora 39 or newer). `linker_v0.3.15_openwrt_arm64.ipk`, `_armv7.ipk` and `_amd64.ipk` are Linker for OpenWrt routers (pick your router's CPU). The `linker_v0.3.15_<os>_<arch>` archives hold the command-line tool alone, and the Linux ones can run Linker as a server (see below). `SHA256SUMS` lists checksums.
