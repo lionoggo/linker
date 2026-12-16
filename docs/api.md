@@ -324,7 +324,10 @@ AAAA]`. Mutations support `--dry-run`. MCP: `get_settings`, `set_settings`
 
 `GET /v1/diagnostics` includes `settings.dns_servers` as names and configured
 `via` values only. With named resolvers, `route explain --resolve` uses the
-running Linker DNS policy and does not fall back to the OS resolver.
+running Linker DNS policy and does not fall back to the OS resolver. While the
+core is stopped it explains without IP addresses (as without `--resolve`), so
+IP rules do not match; while the core runs a DNS policy that does not match the
+saved profile, it fails instead of guessing.
 
 GET/PUT `/v1/settings` additionally supports optional `tun_preserve_tailscale`.
 

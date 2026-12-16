@@ -248,8 +248,18 @@ rules:
   a manual `REJECT`. Automatic groups can fail over **within that group**
   and can select different members by network protocol; use `select`
   for one fixed choice. A saved member that disappears blocks that
-  selector until it is picked again. The proxy must support the server's
-  network (for example UDP for DoQ).
+  selector until it is picked again; a `select` group with no saved
+  choice uses its first member, like any other. The proxy must support the
+  server's network (for example UDP for DoQ).
+- A `dns.policy` `server` with a URL fragment (`https://1.1.1.1/dns-query#Proxy`,
+  as mihomo writes it) is rejected: the fragment never chose an outbound.
+  Profiles saved by older Linker imports are fixed when Linker starts: the
+  fragment is removed (those servers always resolved directly) and the
+  event log names the policies. Use a named resolver with `via` instead.
+- Unknown keys directly under `dns:` are kept and do not stop Linker from
+  starting, but the profile does not validate until they are fixed, since
+  a typo such as `policys` would drop every policy. Unknown keys inside a
+  `servers` or `policy` entry are rejected when the profile is read.
 - A matched resolver has no backup DNS server. Transport errors return
   `SERVFAIL` or fail the connection. An unreachable member never turns
   its DNS query into `dns.direct`, `dns.remote`, system DNS or a query to

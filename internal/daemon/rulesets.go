@@ -1,8 +1,10 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -251,7 +253,7 @@ func (s *Service) updateRuleSets(ctx context.Context, names []string, dry, expli
 		item := api.RuleSetUpdateItem{Name: t.name}
 		l, err := s.fetchRuleSet(ctx, t)
 		if err == nil {
-			item.Changed, err = s.storeRuleList(t.key, l)
+			item.Changed, err = s.storeFetchedRuleList(t.key, l)
 			changed[t.key] = item.Changed
 		}
 		if err == nil {
@@ -263,7 +265,7 @@ func (s *Service) updateRuleSets(ctx context.Context, names []string, dry, expli
 			}
 			s.event("rules", "rule set %s updated (%s)", t.name, l.Kind)
 		} else {
-			item.Error = scrubURLs(shortError(err), t.url)
+			item.Error = scrubURLs(ruleListError(err), t.url)
 			m := s.ruleListMeta(t.key)
 			m.Error, m.TriedAt = item.Error, time.Now().UTC()
 			s.saveRuleListMeta(t.key, m)
@@ -411,3 +413,105 @@ func shortDuration(d time.Duration) string {
 // sourceURL is where a rule set comes from, without anything that may be
 // a token: scheme://host/… (a path, even a file name, can be one).
 func sourceURL(raw string) string { return MaskURL(raw) }
+
+// storeFetchedRuleList stores a downloaded copy l of key like
+// storeRuleList. Whether a named DNS policy uses the set is decided here,
+// under s.mu, from the profile in force now: it may have changed while the
+// copy downloaded. Such a set accepts only domain rules, so a new copy is
+// checked first as a candidate file of its own (checkRuleListCandidateLocked)
+// and replaces the stored copy only when the configuration builds with it.
+// Until then, and when it does not, the stored copy and its metadata stay
+// as they are: no reader sees an unchecked copy, and the running core is
+// not suspended for it. Callers hold s.updMu but not s.mu.
+func (s *Service) storeFetchedRuleList(key string, l *ruleset.List) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !dnsPolicyRuleSets(s.prof)[key] {
+		return s.storeRuleList(key, l)
+	}
+	// The copy in use is the file of the format its metadata names: a file
+	// of the other format may be an old, unused one with the same bytes.
+	inUse := s.ruleListMeta(key).Format
+	if inUse == l.Format {
+		if old, err := os.ReadFile(ruleListFile(s.ruleListBase(key), l.Format)); err == nil && bytes.Equal(old, l.Data) {
+			return s.storeRuleList(key, l) // the copy in use itself: nothing new to check
+		}
+	}
+	if err := s.checkRuleListCandidateLocked(key, l); err != nil {
+		return false, &dnsRuleListRejected{"the update cannot be used by a named DNS policy, so the previous copy is kept: " + err.Error()}
+	}
+	changed, err := s.storeRuleList(key, l)
+	// A new format is a new copy for the core, even when a file of that
+	// format with these bytes was already there: report it, so the frozen
+	// set is reloaded.
+	return err == nil && (changed || inUse != l.Format), err
+}
+
+// ruleListCandidateDir holds candidate copies while they are checked: a
+// folder of their own in Linker's home, apart from the copies the core
+// loads and watches.
+func (s *Service) ruleListCandidateDir() string {
+	return filepath.Join(s.home, "rulesets", ".candidates")
+}
+
+// checkRuleListCandidateLocked checks the current configuration with key's
+// copy replaced by l, written to a candidate file that is removed
+// afterwards (checkBuildLocked). The error names no resolver URL. Callers
+// hold s.mu.
+func (s *Service) checkRuleListCandidateLocked(key string, l *ruleset.List) error {
+	dir := s.ruleListCandidateDir()
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("cannot prepare the candidate copy: %w", err)
+	}
+	f, err := os.CreateTemp(dir, "candidate-*"+filepath.Ext(ruleListFile("", l.Format)))
+	if err != nil {
+		return fmt.Errorf("cannot prepare the candidate copy: %w", err)
+	}
+	name := f.Name()
+	defer os.Remove(name)
+	_, err = f.Write(l.Data)
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return fmt.Errorf("cannot write the candidate copy: %w", err)
+	}
+	if err := s.checkBuildLocked(map[string]compile.LocalRuleSet{key: {Path: name, Format: l.Format}}); err != nil {
+		return errors.New(redactDNSURLs(err.Error(), s.prof))
+	}
+	return nil
+}
+
+// checkBuildLocked builds and checks the current configuration (the same
+// compiler and core check as build) with the rule set files in override,
+// and changes no state: layers that ended are left out but stay for
+// expireTemp, nothing is noted or saved, and the views and results a build
+// records for the core to load (layers, overrides, modules, selections,
+// rule layers, files, geo sets) are put back. Callers hold s.mu.
+func (s *Service) checkBuildLocked(override map[string]compile.LocalRuleSet) error {
+	prevLayers, prevOvr, prevModView := s.layers, s.ovr, s.modView
+	prevWant, prevRules, prevFiles, prevGeo, prevNamed := s.wantSel, s.builtRules, s.builtFiles, s.builtGeo, s.builtNamedDNS
+	s.ruleFileOverride, s.checkOnlyBuild = override, true
+	defer func() {
+		s.ruleFileOverride, s.checkOnlyBuild = nil, false
+		s.layers, s.ovr, s.modView = prevLayers, prevOvr, prevModView
+		s.wantSel, s.builtRules, s.builtFiles, s.builtGeo, s.builtNamedDNS = prevWant, prevRules, prevFiles, prevGeo, prevNamed
+	}()
+	_, _, _, err := s.build(s.prof)
+	return err
+}
+
+// dnsRuleListRejected is a downloaded copy that a named DNS policy cannot
+// use. Its whole text is the result: shortError would drop the part that
+// says the previous copy is kept.
+type dnsRuleListRejected struct{ msg string }
+
+func (e *dnsRuleListRejected) Error() string { return e.msg }
+
+func ruleListError(err error) string {
+	var rejected *dnsRuleListRejected
+	if errors.As(err, &rejected) {
+		return rejected.msg
+	}
+	return shortError(err)
+}

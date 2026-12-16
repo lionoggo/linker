@@ -222,3 +222,46 @@ FINAL,DIRECT
 		}
 	}
 }
+
+// Older imports stored mihomo's "#outbound" suffix, which was ignored.
+func TestStripLegacyDNSFragments(t *testing.T) {
+	p := Default()
+	p.DNS.Policy = []DNSPolicy{
+		{Match: "openai.com", Server: "https://1.1.1.1/dns-query#Proxy"},
+		{Match: "corp.test", Server: "10.0.0.53"},
+		{Match: "direct.test", Server: DNSServerDirect},
+	}
+	if got := p.StripLegacyDNSFragments(); !slices.Equal(got, []string{"openai.com"}) {
+		t.Fatalf("changed %v", got)
+	}
+	if p.DNS.Policy[0].Server != "https://1.1.1.1/dns-query" || p.DNS.Policy[1].Server != "10.0.0.53" {
+		t.Fatal("fragment not stripped, or another server changed")
+	}
+	if _, err := p.Resolve(nil); err != nil {
+		t.Fatalf("migrated profile does not validate: %v", err)
+	}
+}
+
+// Unknown dns keys must not stop the profile from loading (Linker would not
+// start), but must keep it from validating: a typo would drop policies.
+func TestUnknownDNSKeysLoadButDoNotValidate(t *testing.T) {
+	p, err := Parse([]byte("dns:\n  enable: true\n  direct: [system]\n"))
+	if err != nil {
+		t.Fatalf("unknown dns key refused at load: %v", err)
+	}
+	out, _ := p.Marshal()
+	if !strings.Contains(string(out), "enable: true") {
+		t.Fatal("unknown dns key was not preserved")
+	}
+	if _, err := p.Resolve(nil); err == nil || !strings.Contains(err.Error(), "unknown key enable") {
+		t.Fatalf("unknown dns key validated: %v", err)
+	}
+	var d DNS
+	if err := json.Unmarshal([]byte(`{"enable":true,"direct":["system"]}`), &d); err != nil || len(d.Direct) != 1 {
+		t.Fatalf("JSON with an unknown dns key: %v", err)
+	}
+	// Entries stay strict: an unknown key there could change where DNS goes.
+	if _, err := Parse([]byte("dns:\n  policy: [{match: a.test, server: 10.0.0.1, via: X}]\n")); err == nil {
+		t.Fatal("unknown policy key accepted")
+	}
+}

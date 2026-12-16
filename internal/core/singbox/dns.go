@@ -46,6 +46,20 @@ type namedDNSTransport struct {
 	logger log.ContextLogger
 }
 
+// The idle-connection hooks are optional in sing-box; forward them so the
+// reference manager reaches the transport it wraps.
+func (t *namedDNSTransport) SetKeepIdleConnections(keep bool) {
+	if k, ok := t.DNSTransport.(adapter.IdleConnectionKeeper); ok {
+		k.SetKeepIdleConnections(keep)
+	}
+}
+
+func (t *namedDNSTransport) CloseIdleConnections() {
+	if k, ok := t.DNSTransport.(adapter.IdleConnectionKeeper); ok {
+		k.CloseIdleConnections()
+	}
+}
+
 func (t *namedDNSTransport) References() ([]string, []string) {
 	if r, ok := t.DNSTransport.(adapter.Referrer); ok {
 		return r.References()
@@ -117,6 +131,7 @@ type dnsSelectionCache struct {
 	protected map[string]*option.SelectorOutboundOptions
 }
 
+// LoadSelected is only called by sing-box's selector at start.
 func (c dnsSelectionCache) LoadSelected(group string) string {
 	selector := c.protected[group]
 	if selector != nil && selector.Default != "" {

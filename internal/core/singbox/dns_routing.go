@@ -96,6 +96,11 @@ func readNamedDNSRuleSet(ctx context.Context, rs option.RuleSet) (option.PlainRu
 	}
 	defer f.Close()
 	const limit = 32 << 20
+	// Refuse an oversized file up front rather than decode a truncated one;
+	// the binary format is then decoded as a stream, not read into memory.
+	if info, err := f.Stat(); err == nil && info.Size() > limit {
+		return option.PlainRuleSet{}, fmt.Errorf("DNS policy rule set is too large")
+	}
 	var compat option.PlainRuleSetCompat
 	if rs.Format == C.RuleSetFormatBinary {
 		compat, err = srs.Read(io.LimitReader(f, limit), false)
@@ -165,15 +170,20 @@ func (r hideBoundAddresses) Match(m *adapter.InboundContext) bool {
 
 // prepareNamedDNSRouting decorates the pinned core's existing rules before
 // it starts. The actions (sniff, resolve, route) still run natively.
-func prepareNamedDNSRouting(router adapter.Router, opts option.Options) {
+func prepareNamedDNSRouting(router adapter.Router, opts option.Options) error {
 	if opts.Route == nil {
-		return
+		return nil
 	}
 	raw := opts.Route.Rules
 	end := namedResolvePrefix(raw)
-	if end == 0 || end+1 >= len(raw) || routeAction(raw[end]).Action != C.RuleActionTypeSniff ||
+	if end == 0 {
+		return nil // no named resolver: native routing is unchanged
+	}
+	// With named resolvers the compiler's order is a contract. Refuse to
+	// start rather than run without the DNS authority guards.
+	if end+1 >= len(raw) || routeAction(raw[end]).Action != C.RuleActionTypeSniff ||
 		routeAction(raw[end+1]).Action != C.RuleActionTypeHijackDNS {
-		return
+		return fmt.Errorf("named DNS routing: the sniff and hijack-dns rules must follow the resolve rules")
 	}
 	rules := router.Rules()
 	rules[end+1] = preserveDNSAuthority{rules[end+1]}
@@ -199,4 +209,5 @@ func prepareNamedDNSRouting(router adapter.Router, opts option.Options) {
 			rules[i] = hideBoundAddresses{Rule: rules[i], hosts: hosts}
 		}
 	}
+	return nil
 }

@@ -31,6 +31,7 @@ import (
 	"github.com/chenhg5/linker/internal/compile"
 	"github.com/chenhg5/linker/internal/core"
 	"github.com/chenhg5/linker/internal/core/dual"
+	"github.com/chenhg5/linker/internal/core/remote"
 	"github.com/chenhg5/linker/internal/migration"
 	"github.com/chenhg5/linker/internal/netaudit"
 	"github.com/chenhg5/linker/internal/netinfo"
@@ -305,6 +306,15 @@ type Service struct {
 	// builtGeo are the geo sets of the latest build: a preview's are not
 	// recorded, only those of a build the core loads.
 	builtGeo []compile.GeoSet
+	// ruleFileOverride replaces rule set copies in build with candidate
+	// files while a downloaded copy is checked, and checkOnlyBuild marks
+	// that build as a check that changes no state (checkBuildLocked).
+	// Guarded by mu.
+	ruleFileOverride map[string]compile.LocalRuleSet
+	checkOnlyBuild   bool
+	// reloadPending is an automatic reload that waits for the Linker
+	// Helper to answer (network.go). Guarded by mu.
+	reloadPending *pendingReload
 	// updMu lets one rule set or rule list update run at a time.
 	updMu sync.Mutex
 	// storeMu guards writing a rule set copy and its metadata.
@@ -468,6 +478,14 @@ func New(cfg Config) (*Service, error) {
 			return nil, err
 		}
 	}
+	if fixed := p.StripLegacyDNSFragments(); len(fixed) > 0 {
+		// Older imports kept mihomo's "#outbound" suffix, which was always
+		// ignored. Keep that direct behavior rather than refuse to start.
+		if err := p.Save(s.profilePath()); err != nil {
+			return nil, err
+		}
+		s.event("config", "DNS policies for %s: removed an ignored #outbound suffix from the server URL; they still resolve directly (use a named resolver to choose an outbound)", strings.Join(fixed, ", "))
+	}
 	s.prof = p
 	s.gatewayOn.Store(p.GatewayOn())
 	s.rev = revision(p)
@@ -596,6 +614,9 @@ func (s *Service) build(p *profile.Profile) (*profile.Resolved, *compile.Result,
 	s.overlaySelections(r, sel)
 	s.wantSel = sel
 	files := s.ruleSetFiles(p)
+	for key, f := range s.ruleFileOverride {
+		files[key] = f
+	}
 	ctrl := s.ctrl
 	remote := s.wantRemote(p)
 	if remote {
@@ -672,6 +693,13 @@ func (s *Service) captureSelection() {
 		// A temporary rule's own group is not either.
 		if strings.HasPrefix(g.Name, tempGroupPrefix) {
 			continue
+		}
+		// Nor a pick of an earlier network's policy that a reload still
+		// waiting for the Linker Helper has not replaced yet.
+		if p := s.reloadPending; p != nil {
+			if _, stale := p.staleSel[g.Name]; stale {
+				continue
+			}
 		}
 		if g.Type == "select" && g.Selected != "" {
 			s.st.Selected[g.Name] = g.Selected
@@ -857,16 +885,43 @@ func (s *Service) pickCore(p *profile.Profile) error {
 }
 
 func (s *Service) checkNamedDNSHelper() error {
-	h, ok := s.core.(interface{ HelperSupportsNamedDNS(context.Context) bool })
-	if !ok {
-		return nil // only the daemon's dual core talks to the installed Helper
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	if !h.HelperSupportsNamedDNS(ctx) {
+	var supported bool
+	switch h := s.core.(type) {
+	case interface {
+		HelperSupportsNamedDNSContext(context.Context) (bool, error)
+	}:
+		var err error
+		supported, err = h.HelperSupportsNamedDNSContext(ctx)
+		if err != nil {
+			if remote.Unreachable(err) {
+				return &helperStateUnknown{errorf(api.CodeUnavailable, "check that the Linker Helper is running, then try again", "the Linker Helper did not answer whether it supports named DNS resolvers")}
+			}
+			supported = false // an answer that is an error is not support
+		}
+	case interface{ HelperSupportsNamedDNS(context.Context) bool }:
+		supported = h.HelperSupportsNamedDNS(ctx)
+	default:
+		return nil // only the daemon's dual core talks to the installed Helper
+	}
+	if !supported {
 		return actFirst(errorf(api.CodeUnavailable, "start or update the Linker Helper before using named DNS resolvers in enhanced mode", "the Linker Helper does not advertise named DNS resolver support"))
 	}
 	return nil
+}
+
+// helperStateUnknown marks a failure to learn the Helper's state (it could
+// not be reached or did not answer in time), as opposed to a configuration
+// it rejected. A reload that fails this way keeps the running core.
+type helperStateUnknown struct{ err *api.Error }
+
+func (e *helperStateUnknown) Error() string { return e.err.Error() }
+func (e *helperStateUnknown) Unwrap() error { return e.err }
+
+func isHelperStateUnknown(err error) bool {
+	var u *helperStateUnknown
+	return errors.As(err, &u)
 }
 
 // wantRemote reports whether p's core runs in the Linker Helper: in
@@ -1142,6 +1197,9 @@ func (s *Service) Stop() (api.Change, error) {
 	defer s.mu.Unlock()
 	ch := sum(api.SumCoreStopped, "core stopped").change(api.Change{Applied: true, Revision: s.rev})
 	ch.Changed = s.core.Running() || s.st.SystemProxy
+	// An explicit stop: a reload waiting for the Helper must not start
+	// the core again later.
+	s.clearReloadPendingLocked()
 	s.event("stop", "Linker stopped")
 	if s.st.SystemProxy {
 		s.forgetSystemProxy()
@@ -1238,10 +1296,19 @@ func (s *Service) Resume() error {
 }
 
 func (s *Service) stopHandedOffHelper() error {
-	if h, ok := s.core.(interface{ StopHelper() error }); ok {
-		return h.StopHelper()
+	h, ok := s.core.(interface{ StopHelper() error })
+	if !ok {
+		return errors.New("the previous Helper could not be stopped by this core")
 	}
-	return errors.New("the previous Helper could not be stopped by this core")
+	err := h.StopHelper()
+	if err != nil && (errors.Is(err, dual.ErrNoHelper) || remote.HelperAbsent(err)) {
+		// No Helper endpoint at all: nothing still serves the previous DNS
+		// policy. Any other failure (refused, a timeout, a Helper that
+		// answers with an error) may mean DNS is still held: keep it.
+		s.event("stop", "the previous Linker Helper is not running; its handoff is cleared")
+		return nil
+	}
+	return err
 }
 
 func (s *Service) listenHostPort() (string, int, error) {
@@ -2106,6 +2173,7 @@ func (s *Service) Explain(ctx context.Context, req api.ExplainRequest) (*route.E
 		s.mu.Lock()
 		named = s.protectsDNS()
 		lookupGeneration, lookupRevision = s.runDNSGeneration, s.rev
+		lookupCore := s.core
 		s.mu.Unlock()
 		if named {
 			// The OS resolver can bypass the configured detour. For a profile
@@ -2115,9 +2183,28 @@ func (s *Service) Explain(ctx context.Context, req api.ExplainRequest) (*route.E
 				if err != nil {
 					return nil, err
 				}
-				if !answer.Live || answer.Rcode != "NOERROR" {
-					if typ == "AAAA" && answer.Live && len(req.IPs) > 0 {
+				if !answer.Live {
+					if len(req.IPs) > 0 {
+						continue // the other family already answered
+					}
+					stopped, err := coreStopped(rctx, lookupCore)
+					if err != nil {
+						// Unknown is not stopped: do not explain offline.
+						return nil, errorf(api.CodeUnavailable, "check the Linker Helper, or omit --resolve to explain without IP addresses", "could not determine whether the core is running: %s", redactDNSURLs(err.Error(), s.prof))
+					}
+					if stopped {
+						// The core is stopped: explain offline without
+						// addresses, as without --resolve. The OS resolver
+						// is never used here.
 						break
+					}
+					// A running core whose DNS policy is out of date (or
+					// cannot answer) must not yield a misleading route.
+					return nil, errorf(api.CodeUnavailable, "inspect with `linker dns query`, or omit --resolve to explain without IP addresses", "cannot resolve %s with the running DNS policy: %s", req.Host, answer.LiveError)
+				}
+				if answer.Rcode != "NOERROR" {
+					if len(req.IPs) > 0 {
+						continue // the other family already answered
 					}
 					detail := answer.Rcode
 					if detail == "" {
@@ -2425,14 +2512,10 @@ func (s *Service) UpdateSubscriptions(ctx context.Context, names []string) ([]ap
 		// Validate automatic updates with staged, in-memory caches before
 		// replacing files. For example, a resolver can name a subscription
 		// node that the new subscription no longer contains.
-		old := s.subs
-		s.subs = maps.Clone(old)
-		for name, c := range fetched {
-			s.subs[name] = c
-		}
-		p := s.withOverlay(s.prof)
-		_, err := s.resolve(p)
-		s.subs = old
+		err := s.withStagedSubsLocked(fetched, func() error {
+			_, err := s.resolve(s.withOverlay(s.prof))
+			return err
+		})
 		if err != nil {
 			return results, errorf(api.CodeInvalid, "review the named DNS outbounds; the previous subscriptions were kept", "subscription update would invalidate the DNS configuration: %s", scrubURLs(err.Error()))
 		}

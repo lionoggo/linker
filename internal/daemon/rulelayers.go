@@ -49,6 +49,9 @@ func (s *Service) startCore(cfg []byte, previous ...*profile.Profile) error {
 	s.runNamedDNS, s.runDNSRevision = s.builtNamedDNS, s.rev
 	s.dnsReloadSuspended = false
 	s.runDNSGeneration++
+	// Whatever loaded this config built the state in force: an automatic
+	// reload waiting for the Linker Helper (network.go) is done.
+	s.clearReloadPendingLocked()
 	return nil
 }
 

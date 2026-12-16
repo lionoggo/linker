@@ -421,6 +421,12 @@ func (o onOff) String() string {
 }
 func (o onOff) IsBoolFlag() bool { return true }
 func (o onOff) Set(s string) error {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "on", "yes":
+		s = "true"
+	case "off", "no":
+		s = "false"
+	}
 	b, err := strconv.ParseBool(s)
 	if err != nil {
 		return fmt.Errorf("want true or false")

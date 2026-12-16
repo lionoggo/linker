@@ -94,6 +94,7 @@ rules: ["DOMAIN-SUFFIX,bound.test,Protected", "MATCH,DIRECT"]
 	if code, _, _ := h.run("dns", "resolver-remove", "--name", "work-tcp"); code != cli.ExitInvalid {
 		t.Fatalf("resolver removal while referenced: exit %d", code)
 	}
+	// No saved choice: the protected group uses its first member.
 	h.ok(nil, "core", "start", "--system-proxy")
 	status, _ := h.sys.Get()
 	if !status.Enabled || status.Server != fmt.Sprintf("127.0.0.1:%d", h.mixed) {
@@ -147,6 +148,12 @@ rules: ["DOMAIN-SUFFIX,bound.test,Protected", "MATCH,DIRECT"]
 	}
 	if lookups.Load() != afterQuery {
 		t.Fatal("selected REJECT reused the old DNS path")
+	}
+	// With the core stopped there is no answer to ask: explain must still
+	// work offline, without addresses, instead of failing.
+	h.ok(nil, "core", "stop")
+	if code, _, _ := h.run("route", "explain", "--host", "app.bound.test", "--resolve"); code != 0 {
+		t.Fatalf("route explain --resolve with the core stopped: exit %d", code)
 	}
 }
 

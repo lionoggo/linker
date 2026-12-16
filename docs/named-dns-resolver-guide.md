@@ -167,6 +167,32 @@ block for cached IPs, app-controlled DNS, or traffic that bypasses Linker.
   already on disk. Fix the reported problem and restart the core, or
   restore the preceding revision before starting it again. Turning off
   enhanced mode explicitly can release a retained OS DNS takeover.
+- A downloaded update of a rule list or GeoSite that a named DNS policy
+  uses (by the profile in force when the download ends) is checked as a
+  separate candidate file before it replaces the stored copy; until then
+  the stored copy and its details stay as they were. If it cannot be used
+  (for example, upstream added an IP rule), or the configuration does not
+  build with it for any other reason, the previous copy is kept, the core
+  keeps running, and the rule list shows why.
+- When an automatic reload (a network change, temporary rules that end or
+  that you remove) cannot be made because the Linker Helper did not answer,
+  either whether its core runs or whether it supports named resolvers, the
+  running core keeps its previous configuration instead of being
+  suspended. Linker shows the pending change as the last error and retries
+  every few seconds, waiting longer each time (up to two minutes), until
+  the Helper answers; the retry loads the settings in force then. It never
+  starts a core that was stopped meanwhile, and never stops one because
+  the Helper stays silent. A new temporary rule or module change is refused
+  instead, and nothing is retried for it. A configuration the Helper or the
+  core rejects still suspends named DNS, as described above.
+- After an update, Linker refuses configuration changes until the previous
+  Linker Helper is taken over or stopped, since it may still hold the OS
+  DNS settings. `linker core stop` stops it. If the Helper is gone (its
+  socket or Windows service no longer exists, as after an uninstall),
+  `core stop` clears that state instead of failing. If the Helper exists but
+  does not answer, `core stop` keeps failing, because it may still hold the
+  DNS settings: restart or reinstall the Helper (one that starts again
+  first restores DNS settings a crashed one left).
 - Do not stop the 10535 DNS bridge or the 2336 backend just because
   the mock tests pass. First inventory the old consumers, verify their
   equivalent native paths on the intended platform, and migrate one at
