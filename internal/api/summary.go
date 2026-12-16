@@ -6,77 +6,105 @@ package api
 // clients that do not know a code. The daemon writes the English text,
 // the code and the values in one call, so they cannot drift apart.
 const (
-	SumAppFollow          = "app.follow"           // app
-	SumAppRoute           = "app.route"            // app, via
-	SumConnClosed         = "conn.closed"          // id
-	SumConnClosedAll      = "conn.closed_all"      //
-	SumCoreStarted        = "core.started"         // listen
-	SumCoreStartedProxy   = "core.started_proxy"   // listen; the system proxy was turned on too
-	SumCoreStopped        = "core.stopped"         //
-	SumCoreStoppedProxy   = "core.stopped_proxy"   // the system proxy was turned off too
-	SumDeviceFollow       = "device.follow"        // ip
-	SumDeviceRoute        = "device.route"         // ip, via
-	SumGroupSelected      = "group.selected"       // group, member
-	SumGroupSet           = "group.set"            // name
-	SumGroupRemoved       = "group.removed"        // name
-	SumModeSet            = "mode.set"             // mode
-	SumNetPolicySet       = "netpolicy.set"        // name
-	SumNetPolicyRemoved   = "netpolicy.removed"    // name
-	SumNodesImported      = "nodes.imported"       // count
-	SumNodesRemoved       = "nodes.removed"        // count
-	SumNodesLocated       = "nodes.located"        //
-	SumNickname           = "node.nickname"        // name, nickname
-	SumNicknameCleared    = "node.nickname_clear"  // name
-	SumViaSet             = "node.via"             // name, via
-	SumViaDirect          = "node.via_direct"      // name
-	SumProfileReplaced    = "profile.replaced"     //
-	SumProfileValid       = "profile.valid"        //
-	SumProfileClash       = "profile.clash"        //
-	SumProfileSurge       = "profile.surge"        //
-	SumRestoreValid       = "restore.valid"        //
-	SumRestoreUnchanged   = "restore.unchanged"    //
-	SumRestored           = "restore.done"         //
-	SumRuleAdded          = "rule.added"           // rule, pos
-	SumRuleAddedReplacing = "rule.added_replacing" // rule, pos, replaced
-	SumRuleMoved          = "rule.moved"           // rule, to
-	SumRuleRemoved        = "rule.removed"         // rule
-	SumRuleReplaced       = "rule.replaced"        // index, old, rule
-	SumRuleUnchanged      = "rule.unchanged"       // index
-	SumRuleListAdded      = "rulelist.added"       // name, rules, kind, via
-	SumRuleListAddedKind  = "rulelist.added_kind"  // name, kind, via
-	SumRuleListsRemoved   = "rulelist.removed"     // names
-	SumRuleListsUpdated   = "rulelist.updated"     //
-	SumSettingsSaved      = "settings.saved"       //
-	SumSettingsLoginOn    = "settings.login_on"    // saved; opens at login
-	SumSettingsLoginOff   = "settings.login_off"   // saved; does not open at login
-	SumSettingsUnchanged  = "settings.unchanged"   //
-	SumSiteCategory       = "site.category"        // category, via
-	SumSiteCategoryClear  = "site.category_clear"  // category
-	SumSiteDomain         = "site.domain"          // domain, via
-	SumSiteDomainClear    = "site.domain_clear"    // domain
-	SumSiteList           = "site.list"            // list, via
-	SumSiteListOff        = "site.list_off"        // list
-	SumSiteFinal          = "site.final"           // via
-	SumSubAdded           = "sub.added"            // name
-	SumSubAddedNodes      = "sub.added_nodes"      // name, count
-	SumSubChanged         = "sub.changed"          // name
-	SumSubChangedRenamed  = "sub.changed_renamed"  // name, count
-	SumSubsRemoved        = "sub.removed"          // names
-	SumSubsUpdated        = "sub.updated"          //
-	SumSysProxyOn         = "sysproxy.on"          // addr
-	SumSysProxyOff        = "sysproxy.off"         //
-	SumTUNOn              = "tun.on"               //
-	SumTUNOff             = "tun.off"              //
-	SumTUNFallback        = "tun.fallback"         //
-	SumRuleAddedTemp      = "rule.added_temp"      // rule: a temporary rule, before the person's rules
-	SumModuleAdded        = "module.added"         // name, rules
-	SumModuleUpdated      = "module.updated"       // name, rules
-	SumModuleEnabled      = "module.enabled"       // name
-	SumModuleDisabled     = "module.disabled"      // name
-	SumModuleRemoved      = "module.removed"       // name
-	SumModuleSet          = "module.set"           // name
-	SumTempExtended       = "temp.extended"        // subject, until
-	SumTempRemoved        = "temp.removed"         // subject
+	SumAppFollow           = "app.follow"             // app
+	SumAppRoute            = "app.route"              // app, via
+	SumConnClosed          = "conn.closed"            // id
+	SumConnClosedAll       = "conn.closed_all"        //
+	SumCoreStarted         = "core.started"           // listen
+	SumCoreStartedProxy    = "core.started_proxy"     // listen; the system proxy was turned on too
+	SumCoreStopped         = "core.stopped"           //
+	SumCoreStoppedProxy    = "core.stopped_proxy"     // the system proxy was turned off too
+	SumDeviceFollow        = "device.follow"          // ip
+	SumDeviceRoute         = "device.route"           // ip, via
+	SumGatewayOn           = "gateway.on"             // interfaces
+	SumGatewayOff          = "gateway.off"            //
+	SumGroupSelected       = "group.selected"         // group, member
+	SumGroupSet            = "group.set"              // name
+	SumGroupRemoved        = "group.removed"          // name
+	SumOverrideSet         = "override.set"           // name
+	SumOverrideRemoved     = "override.removed"       // name
+	SumOverrideEnabled     = "override.enabled"       // name
+	SumOverrideDisabled    = "override.disabled"      // name
+	SumOverrideMoved       = "override.moved"         // name, to
+	SumModeSet             = "mode.set"               // mode
+	SumNetPolicySet        = "netpolicy.set"          // name
+	SumNetPolicyRemoved    = "netpolicy.removed"      // name
+	SumNodesImported       = "nodes.imported"         // count
+	SumNodesRemoved        = "nodes.removed"          // count
+	SumNodesLocated        = "nodes.located"          //
+	SumNickname            = "node.nickname"          // name, nickname
+	SumNicknameCleared     = "node.nickname_clear"    // name
+	SumViaSet              = "node.via"               // name, via
+	SumViaDirect           = "node.via_direct"        // name
+	SumProfileReplaced     = "profile.replaced"       //
+	SumProfileValid        = "profile.valid"          //
+	SumProfileClash        = "profile.clash"          //
+	SumProfileSurge        = "profile.surge"          //
+	SumRestoreValid        = "restore.valid"          //
+	SumRestoreUnchanged    = "restore.unchanged"      //
+	SumRestored            = "restore.done"           //
+	SumRuleAdded           = "rule.added"             // rule, pos
+	SumRuleAddedReplacing  = "rule.added_replacing"   // rule, pos, replaced
+	SumRuleMoved           = "rule.moved"             // rule, to
+	SumRuleRemoved         = "rule.removed"           // rule
+	SumRuleReplaced        = "rule.replaced"          // index, old, rule
+	SumRuleUnchanged       = "rule.unchanged"         // index
+	SumRuleListAdded       = "rulelist.added"         // name, rules, kind, via
+	SumRuleListAddedKind   = "rulelist.added_kind"    // name, kind, via
+	SumRuleListsRemoved    = "rulelist.removed"       // names
+	SumRuleListsUpdated    = "rulelist.updated"       //
+	SumSettingsSaved       = "settings.saved"         //
+	SumSettingsLoginOn     = "settings.login_on"      // saved; opens at login
+	SumSettingsLoginOff    = "settings.login_off"     // saved; does not open at login
+	SumSettingsUnchanged   = "settings.unchanged"     //
+	SumSiteCategory        = "site.category"          // category, via
+	SumSiteCategoryClear   = "site.category_clear"    // category
+	SumSiteDomain          = "site.domain"            // domain, via
+	SumSiteDomainClear     = "site.domain_clear"      // domain
+	SumSiteList            = "site.list"              // list, via
+	SumSiteListOff         = "site.list_off"          // list
+	SumSiteFinal           = "site.final"             // via
+	SumSubAdded            = "sub.added"              // name
+	SumSubAddedNodes       = "sub.added_nodes"        // name, count
+	SumSubChanged          = "sub.changed"            // name
+	SumSubChangedRenamed   = "sub.changed_renamed"    // name, count
+	SumSubsRemoved         = "sub.removed"            // names
+	SumLinesAll            = "lines.all"              // every line again
+	SumLinesManual         = "lines.manual"           // only the lines added by hand
+	SumLinesManualMoved    = "lines.manual_moved"     // node: ... and the main group moved to it
+	SumLinesSub            = "lines.sub"              // name: only the lines of this subscription
+	SumLinesSubMoved       = "lines.sub_moved"        // name, node
+	SumLinesSubOn          = "lines.sub_on"           // name: this subscription's lines are in again
+	SumLinesSubOff         = "lines.sub_off"          // name: this subscription's lines are left out
+	SumLinesSubOffMoved    = "lines.sub_off_moved"    // name, node
+	SumLinesManualOn       = "lines.manual_on"        // the lines added by hand are in again
+	SumLinesManualOff      = "lines.manual_off"       // the lines added by hand are left out
+	SumLinesManualOffMoved = "lines.manual_off_moved" // node
+	SumSubsUpdated         = "sub.updated"            //
+	SumSysProxyOn          = "sysproxy.on"            // addr
+	SumSysProxyOff         = "sysproxy.off"           //
+	SumTUNOn               = "tun.on"                 //
+	SumTUNOff              = "tun.off"                //
+	SumTUNFallback         = "tun.fallback"           //
+	SumRuleAddedTemp       = "rule.added_temp"        // rule: a temporary rule, before the person's rules
+	SumModuleAdded         = "module.added"           // name, rules
+	SumModuleUpdated       = "module.updated"         // name, rules
+	SumModuleEnabled       = "module.enabled"         // name
+	SumModuleDisabled      = "module.disabled"        // name
+	SumModuleRemoved       = "module.removed"         // name
+	SumModuleSet           = "module.set"             // name
+	SumTempExtended        = "temp.extended"          // subject, until
+	SumTempRemoved         = "temp.removed"           // subject
+	// The embedded tailnet (profile tailscale) and its Taildrop.
+	SumTailscaleExitNode    = "tailscale.exit_node"     // peer: the tailnet's exit node is now peer
+	SumTailscaleExitNodeOff = "tailscale.exit_node_off" // the tailnet uses no exit node
+	SumTailscaleLogin       = "tailscale.login"         // the tailnet logs in (with a saved key, or waits for the login page)
+	SumTailscaleLogout      = "tailscale.logout"        // this computer left the tailnet
+	SumTailscaleSettings    = "tailscale.settings"      // the profile's tailscale block was saved
+	SumTailscaleOff         = "tailscale.off"           // the profile's tailscale block was removed (the node's identity stays)
+	SumTaildropSent         = "taildrop.sent"           // name, peer
+	SumTaildropDeleted      = "taildrop.deleted"        // name
+	SumTaildropCancelled    = "taildrop.cancelled"      // name
 )
 
 // SumArgNewGroup is an optional value of any summary: the change made this
@@ -95,7 +123,9 @@ var Summaries = map[string][]string{
 	SumConnClosed: {"id"}, SumConnClosedAll: nil,
 	SumCoreStarted: {"listen"}, SumCoreStartedProxy: {"listen"}, SumCoreStopped: nil, SumCoreStoppedProxy: nil,
 	SumDeviceFollow: {"ip"}, SumDeviceRoute: {"ip", "via"},
+	SumGatewayOn: {"interfaces"}, SumGatewayOff: nil,
 	SumGroupSelected: {"group", "member"}, SumGroupSet: {"name"}, SumGroupRemoved: {"name"},
+	SumOverrideSet: {"name"}, SumOverrideRemoved: {"name"}, SumOverrideEnabled: {"name"}, SumOverrideDisabled: {"name"}, SumOverrideMoved: {"name", "to"},
 	SumModeSet:      {"mode"},
 	SumNetPolicySet: {"name"}, SumNetPolicyRemoved: {"name"},
 	SumNodesImported: {"count"}, SumNodesRemoved: {"count"}, SumNodesLocated: nil,
@@ -115,11 +145,17 @@ var Summaries = map[string][]string{
 	SumSubAdded: {"name"}, SumSubAddedNodes: {"name", "count"},
 	SumSubChanged: {"name"}, SumSubChangedRenamed: {"name", "count"},
 	SumSubsRemoved: {"names"}, SumSubsUpdated: nil,
+	SumLinesAll: nil, SumLinesManual: nil, SumLinesManualMoved: {"node"}, SumLinesSub: {"name"}, SumLinesSubMoved: {"name", "node"},
+	SumLinesSubOn: {"name"}, SumLinesSubOff: {"name"}, SumLinesSubOffMoved: {"name", "node"},
+	SumLinesManualOn: nil, SumLinesManualOff: nil, SumLinesManualOffMoved: {"node"},
 	SumSysProxyOn: {"addr"}, SumSysProxyOff: nil,
 	SumTUNOn: nil, SumTUNOff: nil, SumTUNFallback: nil,
 	SumRuleAddedTemp: {"rule"},
 	SumModuleAdded:   {"name", "rules"}, SumModuleUpdated: {"name", "rules"}, SumModuleEnabled: {"name"},
 	SumModuleDisabled: {"name"}, SumModuleRemoved: {"name"}, SumModuleSet: {"name"}, SumTempExtended: {"subject", "until"}, SumTempRemoved: {"subject"},
+	SumTailscaleExitNode: {"peer"}, SumTailscaleExitNodeOff: nil, SumTailscaleLogin: nil, SumTailscaleLogout: nil,
+	SumTailscaleSettings: nil, SumTailscaleOff: nil,
+	SumTaildropSent: {"name", "peer"}, SumTaildropDeleted: {"name"}, SumTaildropCancelled: {"name"},
 }
 
 // Reason codes say which known problem an error, or a stored last_error,
@@ -159,6 +195,46 @@ const (
 	ReasonConnClosed      = "conn.closed"      // the connection was closed
 	ReasonConnUnreachable = "conn.unreachable" // no route to the server
 	ReasonConnFailed      = "conn.failed"      // another failure
+	// Update download failures (UpdateInfo.download_error_code).
+	ReasonUpdateNetwork  = "update.network"  // the download host could not be reached or the transfer broke off
+	ReasonUpdateServer   = "update.server"   // the server answered with an error
+	ReasonUpdateChecksum = "update.checksum" // the file did not match the release's SHA256SUMS
+	// Settings refused.
+	ReasonListenInvalid  = "settings.listen_invalid"   // setting, addr: not host:port with an IP host and a port 1-65535
+	ReasonListenConflict = "settings.listen_conflict"  // setting, other, port: two of Linker's ports on one port number
+	ReasonListenNotLocal = "settings.listen_not_local" // setting, addr: an extra port off loopback while LAN access is off
+	ReasonTUNStack       = "settings.tun_stack"        // value: not system, gvisor or mixed
+	ReasonTUNMTU         = "settings.tun_mtu"          // value, min, max: out of range
+	// fake_ip_filter refused: too many entries, one Linker cannot read, or
+	// a rule-set: the profile does not have.
+	ReasonFakeIPFilterTooMany = "settings.fake_ip_filter_too_many" // count, max
+	ReasonFakeIPFilterEntry   = "settings.fake_ip_filter_entry"    // entry
+	ReasonFakeIPFilterRuleSet = "settings.fake_ip_filter_rule_set" // entry, name
+	// The embedded tailnet. The profile's tailscale block refused
+	// (profile.TailscaleError: "tailscale." + its code):
+	ReasonTailscaleNameInvalid  = "tailscale.name_invalid"  // value
+	ReasonTailscaleExternalMode = "tailscale.external_mode" // with tun_preserve_tailscale
+	ReasonTailscaleControlURL   = "tailscale.control_url"   // value
+	ReasonTailscaleHostname     = "tailscale.hostname"      // value
+	ReasonTailscaleExitConflict = "tailscale.exit_conflict" // exit_node with advertise_exit_node
+	ReasonTailscaleRoute        = "tailscale.route"         // value
+	ReasonTailscaleDefaultRoute = "tailscale.default_route" // value
+	ReasonTailscaleTag          = "tailscale.tag"           // value
+	ReasonTailscalePort         = "tailscale.port"          // value
+	ReasonTailscalePortReserved = "tailscale.port_reserved" // value, setting
+	ReasonTailscaleTaildropDir  = "tailscale.taildrop_dir"  // value
+	// Running it:
+	ReasonTailscaleNotConfigured  = "tailscale.not_configured"  // the profile has no tailscale block
+	ReasonTailscaleNotBuilt       = "tailscale.not_built"       // this build has no Tailscale
+	ReasonTailscaleUnsupported    = "tailscale.unsupported"     // the core in use cannot drive it (an older Linker Helper)
+	ReasonTailscaleExternalClient = "tailscale.external_client" // iface: a Tailscale app runs on this computer (enhanced mode)
+	ReasonTailscaleNotRunning     = "tailscale.not_running"     // Linker is off, so the tailnet is too
+	ReasonTailscaleNeedsLogin     = "tailscale.needs_login"     // not logged in yet
+	ReasonTailscalePeerUnknown    = "tailscale.peer_unknown"    // peer
+	ReasonTailscalePeerAmbiguous  = "tailscale.peer_ambiguous"  // peer
+	ReasonTailscaleNotExitNode    = "tailscale.not_exit_node"   // peer: it does not offer to be an exit node
+	ReasonTaildropNotFound        = "taildrop.not_found"        // name
+	ReasonTaildropNoSpace         = "taildrop.no_space"         // dir: no room to move a received file there
 )
 
 // Reasons lists every reason code with the names of its values.
@@ -170,4 +246,15 @@ var Reasons = map[string][]string{
 	ReasonCoreNotRunning: nil, ReasonProfileConflict: nil, ReasonSecretPlaceholder: {"name"}, ReasonModuleFetch: nil, ReasonModuleInvalid: nil,
 	ReasonDelayTimeout: nil, ReasonDelayRefused: nil, ReasonDelayDNS: nil, ReasonDelayTLS: nil, ReasonDelayClosed: nil, ReasonDelayFailed: nil,
 	ReasonConnTimeout: nil, ReasonConnRefused: nil, ReasonConnDNS: nil, ReasonConnTLS: nil, ReasonConnClosed: nil, ReasonConnUnreachable: nil, ReasonConnFailed: nil,
+	ReasonUpdateNetwork: nil, ReasonUpdateServer: nil, ReasonUpdateChecksum: nil,
+	ReasonListenInvalid: {"setting", "addr"}, ReasonListenConflict: {"setting", "other", "port"}, ReasonListenNotLocal: {"setting", "addr"},
+	ReasonTUNStack: {"value"}, ReasonTUNMTU: {"value", "min", "max"},
+	ReasonFakeIPFilterTooMany: {"count", "max"}, ReasonFakeIPFilterEntry: {"entry"}, ReasonFakeIPFilterRuleSet: {"entry", "name"},
+	ReasonTailscaleNameInvalid: {"value"}, ReasonTailscaleExternalMode: nil, ReasonTailscaleControlURL: {"value"}, ReasonTailscaleHostname: {"value"},
+	ReasonTailscaleExitConflict: nil, ReasonTailscaleRoute: {"value"}, ReasonTailscaleDefaultRoute: {"value"}, ReasonTailscaleTag: {"value"},
+	ReasonTailscalePort: {"value"}, ReasonTailscalePortReserved: {"value", "setting"}, ReasonTailscaleTaildropDir: {"value"},
+	ReasonTailscaleNotConfigured: nil, ReasonTailscaleNotBuilt: nil, ReasonTailscaleUnsupported: nil, ReasonTailscaleExternalClient: {"iface"},
+	ReasonTailscaleNotRunning: nil, ReasonTailscaleNeedsLogin: nil,
+	ReasonTailscalePeerUnknown: {"peer"}, ReasonTailscalePeerAmbiguous: {"peer"}, ReasonTailscaleNotExitNode: {"peer"},
+	ReasonTaildropNotFound: {"name"}, ReasonTaildropNoSpace: {"dir"},
 }

@@ -361,7 +361,7 @@ func (s *Service) PreviewModule(ctx context.Context, req api.ModuleSource) (api.
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if _, err := s.findModule(mod.Name); err == nil {
-		return api.ModulePreview{}, errorf(api.CodeConflict, "pick another name (--name), or remove the module first", "a module named %q exists", mod.Name)
+		return api.ModulePreview{}, actFirst(errorf(api.CodeConflict, "pick another name (--name), or remove the module first", "a module named %q exists", mod.Name))
 	}
 	if err := s.checkModuleVia(req.Via); err != nil {
 		return api.ModulePreview{}, err
@@ -589,7 +589,7 @@ func (s *Service) ApplyModule(req api.ModuleApply) (api.Change, error) {
 		return api.Change{}, errorf(api.CodeNotFound, "preview the module again", "no preview %q (previews last a day)", req.PreviewID)
 	}
 	if _, err := s.findModule(p.meta.Name); err == nil {
-		return api.Change{}, errorf(api.CodeConflict, "pick another name, or remove the module first", "a module named %q exists", p.meta.Name)
+		return api.Change{}, actFirst(errorf(api.CodeConflict, "pick another name, or remove the module first", "a module named %q exists", p.meta.Name))
 	}
 	if err := s.moduleWorks(p.meta, p.mod); err != nil {
 		return api.Change{}, err
@@ -796,7 +796,7 @@ func (s *Service) SetModuleEnabled(req api.ModuleRef, enabled bool) (api.Change,
 		}
 	}
 	if s.st.Modules[i].Enabled == enabled {
-		return sm.change(api.Change{DryRun: req.DryRun, Revision: s.rev}), nil
+		return unchanged(sm.change(api.Change{DryRun: req.DryRun, Revision: s.rev})), nil
 	}
 	return s.changeModules(sm, req.DryRun, func() { s.st.Modules[i].Enabled = enabled })
 }

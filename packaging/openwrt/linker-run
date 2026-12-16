@@ -1,0 +1,80 @@
+#!/bin/sh
+# What procd runs for /etc/init.d/linker: the Linker daemon, and with
+# "option lan_dns 1" the dnsmasq forwarding to it, for exactly as long as
+# the daemon lives. When the daemon exits (stopped, crashed, killed) the
+# forwarding goes and dnsmasq answers from its usual upstream again, so the
+# LAN keeps DNS even when procd gives up restarting Linker.
+#
+# Environment (from the init script): LINKER_HOME_DIR, LINKER_LAN_DNS (0/1),
+# LINKER_DNS_SERVER (dnsmasq server= value), LINKER_WEB (lan, off or
+# host:port) and LINKER_WEB_PORT (for lan).
+PROG=/usr/bin/linker
+HOME_DIR=${LINKER_HOME_DIR:-/etc/linker}
+DNS_CONF=linker.conf
+
+dns_on() {
+	[ "${LINKER_LAN_DNS:-0}" = 1 ] || return 0
+	local d
+	for d in /tmp/dnsmasq*.d; do
+		[ -d "$d" ] || continue
+		printf 'no-resolv\nserver=%s\n' "${LINKER_DNS_SERVER:-127.0.0.1#1053}" > "$d/$DNS_CONF"
+	done
+	/etc/init.d/dnsmasq restart > /dev/null 2>&1
+}
+
+dns_off() {
+	local d had=0
+	for d in /tmp/dnsmasq*.d; do
+		[ -f "$d/$DNS_CONF" ] && { rm -f "$d/$DNS_CONF"; had=1; }
+	done
+	[ "$had" = 1 ] && /etc/init.d/dnsmasq restart > /dev/null 2>&1
+	return 0
+}
+
+# web_addr: where the web page is served, or nothing. "lan" is the device
+# of OpenWrt's "lan" network (br-lan): the daemon listens on its address,
+# once it has one.
+web_addr() {
+	local dev
+	case "${LINKER_WEB:-lan}" in
+	off | 0 | "") return 0 ;;
+	lan)
+		. /lib/functions/network.sh
+		network_get_device dev lan
+		echo "${dev:-br-lan}:${LINKER_WEB_PORT:-9099}"
+		;;
+	*) echo "$LINKER_WEB" ;;
+	esac
+}
+
+# Left over from a daemon that was killed together with this script.
+dns_off
+set -- --home "$HOME_DIR" daemon run --no-updates
+web=$(web_addr)
+[ -n "$web" ] && set -- "$@" --web-addr "$web"
+"$PROG" "$@" &
+pid=$!
+trap 'kill -TERM "$pid" 2> /dev/null' TERM INT HUP
+
+# The daemon starts the core again by itself if it was running when it last
+# stopped (also after a crash). On the first start, or after `linker core
+# stop`, start it here: a router that runs Linker means the core runs.
+i=0
+while [ "$i" -lt 15 ] && kill -0 "$pid" 2> /dev/null; do
+	if st=$("$PROG" --home "$HOME_DIR" --json status 2> /dev/null); then
+		echo "$st" | grep -q '"running": true' || "$PROG" --home "$HOME_DIR" --json core start > /dev/null 2>&1
+		kill -0 "$pid" 2> /dev/null && dns_on
+		break
+	fi
+	sleep 1
+	i=$((i + 1))
+done
+
+# A signal interrupts wait; wait again until the daemon is really gone.
+rc=0
+while kill -0 "$pid" 2> /dev/null; do
+	wait "$pid"
+	rc=$?
+done
+dns_off
+exit "$rc"

@@ -259,10 +259,21 @@ func TestSmartSuccessRateBeatsSpeed(t *testing.T) {
 	}
 }
 
-func TestSmartWaitsForTheCurrentMembersFirstResult(t *testing.T) {
+// The group never stays on a member nothing got through while another
+// tested good, and never picks one: undecided it stays undecided.
+func TestSmartLeavesAnUntestedMember(t *testing.T) {
 	scores := []smartScore{{}, {Known: true, Score: 90}}
-	if next, _ := smartDecide(0, scores, smartT0, time.Time{}); next != 0 {
-		t.Fatalf("moved to %d before the current member was tested", next)
+	if next, move := smartDecide(0, scores, smartT0, smartT0); next != 1 || move != smartTested {
+		t.Fatalf("stayed on an untested member: %d %v", next, move)
+	}
+	if next, move := smartDecide(-1, scores, smartT0, time.Time{}); next != 1 || move != smartFirst {
+		t.Fatalf("undecided: %d %v", next, move)
+	}
+	if next, _ := smartDecide(-1, []smartScore{{}, {}}, smartT0, time.Time{}); next != -1 {
+		t.Fatalf("picked an untested member: %d", next)
+	}
+	if next, _ := smartDecide(-1, []smartScore{{Down: true, Known: true}, {}}, smartT0, time.Time{}); next != -1 {
+		t.Fatalf("picked without a member that tested good: %d", next)
 	}
 	scores[0] = smartScore{Down: true, Why: "health check failed"}
 	if next, move := smartDecide(0, scores, smartT0, smartT0); next != 1 || move != smartFailover {

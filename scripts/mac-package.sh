@@ -19,6 +19,14 @@
 # profile (default: the login keychain). Without an identity everything is
 # signed ad hoc: the first open needs right-click > Open.
 set -eu
+
+# Zips hold the files alone: no resource forks, extended attributes,
+# quarantine or ACLs. A Mac that has used the files (a self-hosted runner,
+# a maintainer's Mac) has extended attributes on them; ditto would store
+# them as ._ files beside each one, which Finder merges back but unzip
+# leaves inside the app, and the signature check then fails. The
+# signature and the stapled ticket live in the files themselves.
+ZIP_PLAIN="--norsrc --noextattr --noqtn --noacl"
 VERSION=${1:?usage: scripts/mac-package.sh <version>}
 ID=${LINKER_SIGN_IDENTITY:-}
 PROFILE=${LINKER_NOTARY_PROFILE:-}
@@ -94,7 +102,7 @@ if [ -n "$ID" ] && [ -n "$PROFILE" ]; then
   for a in universal arm64 amd64; do
     mkdir -p "$work/notarize/$a" && ditto "dist/$a.app" "$work/notarize/$a/Linker.app"
   done
-  ditto -c -k --keepParent "$work/notarize" dist/notarize.zip
+  ditto -c -k $ZIP_PLAIN --keepParent "$work/notarize" dist/notarize.zip
   notarize dist/notarize.zip
   rm -rf dist/notarize.zip "$work/notarize"
   for a in universal arm64 amd64; do
@@ -115,7 +123,7 @@ fi
 for a in universal arm64 amd64; do
   rm -rf "$work/zip" && mkdir -p "$work/zip"
   ditto "dist/$a.app" "$work/zip/Linker.app"
-  ditto -c -k --keepParent "$work/zip/Linker.app" "dist/${base}_$a.zip"
+  ditto -c -k $ZIP_PLAIN --keepParent "$work/zip/Linker.app" "dist/${base}_$a.zip"
 done
 rm -rf "$work/zip" dist/arm64.app dist/amd64.app
 mv dist/universal.app dist/Linker.app

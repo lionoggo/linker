@@ -178,3 +178,62 @@ rules:
 		t.Fatal(err)
 	}
 }
+
+// dns.fake-ip-filter comes over as fake_ip_filter; entries Linker cannot
+// express, and rule-set: names whose provider did not come over, are
+// skipped with a warning. ImportLocal lists it as a setting of this
+// computer, kept unless taken.
+func TestClashImportsFakeIPFilter(t *testing.T) {
+	conf := []byte(`
+proxies:
+  - {name: HK, type: trojan, server: hk.example.com, port: 443, password: pw}
+proxy-groups:
+  - {name: Proxy, type: select, proxies: [HK, DIRECT]}
+rule-providers:
+  corp: {type: http, behavior: domain, url: "https://example.com/corp.yaml"}
+dns:
+  fake-ip-filter: ['+.lan', '*.msftncsi.com', 'time.apple.com', 'geosite:private', 'rule-set:corp', 'rule-set:missing', '*', 'geoip:cn']
+rules:
+  - MATCH,Proxy
+`)
+	p, warns, err := FromClash(conf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(p.FakeIPFilter, " "); got != "+.lan *.msftncsi.com time.apple.com geosite:private rule-set:corp" {
+		t.Fatalf("filter: %s", got)
+	}
+	var items []string
+	for _, w := range warns {
+		items = append(items, w.Item)
+	}
+	all := strings.Join(items, "|")
+	for _, w := range []string{"fake-ip-filter rule-set:missing", "fake-ip-filter *", "fake-ip-filter geoip:cn"} {
+		if !strings.Contains(all, w) {
+			t.Errorf("missing warning %q in %s", w, all)
+		}
+	}
+	if err := p.CheckNetwork(); err != nil {
+		t.Fatal(err)
+	}
+	imp, _, err := ClashForImport(conf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cur := Default()
+	got, settings := ImportLocal(cur, imp, nil)
+	if len(got.FakeIPFilter) != 0 {
+		t.Fatal("taken without asking")
+	}
+	listed := false
+	for _, s := range settings {
+		listed = listed || (s.Key == LocalFakeIPFilter && s.Imported == "5")
+	}
+	if !listed {
+		t.Fatalf("not listed: %+v", settings)
+	}
+	got, _ = ImportLocal(cur, imp, []string{LocalFakeIPFilter})
+	if len(got.FakeIPFilter) != 5 {
+		t.Fatalf("taken: %v", got.FakeIPFilter)
+	}
+}

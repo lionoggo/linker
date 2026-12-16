@@ -83,9 +83,8 @@ func TestEndToEndLoadBalanceAndChain(t *testing.T) {
 	defer sticky.Close()
 	portOf := func(s *httptest.Server) string { u, _ := url.Parse(s.URL); return u.Port() }
 
-	exit, hop := freePort(t), freePort(t)
-	startServer(t, exit, "exit-secret")
-	startServer(t, hop, "hop-secret")
+	exit, _ := serverOnFreePort(t, "exit-secret")
+	hop, _ := serverOnFreePort(t, "hop-secret")
 	mixed := freePort(t)
 	y := fmt.Sprintf(`
 mode: rule

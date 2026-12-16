@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"runtime/debug"
 	"strconv"
 	"strings"
 
@@ -35,17 +36,57 @@ type List struct {
 	Rules, Skipped int
 }
 
+// Set is a converted list as sing-box headless rules: within one rule,
+// domain and IP fields match if any matches; a set matches if any of its
+// rules matches.
+type Set struct {
+	Rules []SetRule
+}
+
+// SetRule is one headless rule.
+type SetRule struct {
+	Domain, DomainSuffix, DomainKeyword, DomainRegex, IPCIDR []string
+	ProcessName, ProcessPath                                 []string
+	Port                                                     []uint16
+	PortRange                                                []string
+}
+
+// CompileBinary, when set, writes a Set as a sing-box binary rule set
+// (.srs). The embedded core registers it (internal/core/singbox), so
+// converted lists are stored in the binary form, which the core loads
+// with a small fraction of the memory a JSON source rule set needs. This
+// package stays free of sing-box.
+var CompileBinary func(Set) ([]byte, error)
+
+// CheckBinary, when set, reads a sing-box binary rule set (.srs) through
+// and reports whether it is whole and well formed. The embedded core
+// registers it too; without it a .srs is only recognised by its header.
+var CheckBinary func([]byte) error
+
 // Empty is a valid source rule set that matches nothing, used until a
 // list's first download.
 var Empty = []byte(`{"version":2,"rules":[{"domain":["linker.invalid"]}]}`)
 
 // Convert reads a fetched list in any supported format.
 func Convert(body []byte) (*List, error) {
+	if len(body) > 1<<20 {
+		// A large list (geosite-sized ones hold 100k entries) makes a
+		// lot of short-lived garbage: collect it eagerly and hand the
+		// memory back, so converting does not raise the process's peak
+		// (a router may have 128 MB in all). It happens rarely.
+		defer debug.SetGCPercent(debug.SetGCPercent(10))
+		defer debug.FreeOSMemory()
+	}
 	b := bytes.TrimSpace(bytes.TrimPrefix(body, []byte("\xef\xbb\xbf")))
 	if len(b) == 0 {
 		return nil, fmt.Errorf("the list is empty")
 	}
 	if bytes.HasPrefix(b, []byte("SRS")) {
+		if CheckBinary != nil {
+			if err := CheckBinary(body); err != nil {
+				return nil, fmt.Errorf("not a readable sing-box rule set: %w", err)
+			}
+		}
 		return &List{Format: FormatBinary, Data: body, Kind: "sing-box binary", Rules: -1}, nil
 	}
 	if b[0] == '{' {
@@ -97,7 +138,16 @@ func Convert(body []byte) (*List, error) {
 	if a.rules() == 0 {
 		return nil, fmt.Errorf("no rules Linker understands in the list (%d skipped)", a.skipped)
 	}
-	data, err := a.json()
+	set := a.set()
+	a.seen = nil // let the dedup map go before the output is built
+	if CompileBinary != nil {
+		data, err := CompileBinary(set)
+		if err != nil {
+			return nil, err
+		}
+		return &List{Format: FormatBinary, Data: data, Kind: kind, Rules: a.rules(), Skipped: a.skipped}, nil
+	}
+	data, err := set.json()
 	if err != nil {
 		return nil, err
 	}
@@ -123,18 +173,25 @@ type acc struct {
 	ports                                                      []int
 	portRanges                                                 []string
 	skipped                                                    int
-	seen                                                       map[string]bool
+	seen                                                       map[seenKey]struct{}
+}
+
+// seenKey is one value in one of acc's lists, for dropping duplicates
+// without building a key string per entry.
+type seenKey struct {
+	list *[]string
+	v    string
 }
 
 func (a *acc) add(list *[]string, v string) {
 	if a.seen == nil {
-		a.seen = map[string]bool{}
+		a.seen = map[seenKey]struct{}{}
 	}
-	k := fmt.Sprintf("%p|%s", list, v)
-	if a.seen[k] {
+	k := seenKey{list, v}
+	if _, ok := a.seen[k]; ok {
 		return
 	}
-	a.seen[k] = true
+	a.seen[k] = struct{}{}
 	*list = append(*list, v)
 }
 
@@ -232,37 +289,56 @@ func cidr(v string) (string, bool) {
 	return "", false
 }
 
-// json builds the rule set. Within one sing-box rule, domain and IP fields
+// set builds the rule set. Within one sing-box rule, domain and IP fields
 // match if any matches, but process and port fields must all match too, so
 // those go into rules of their own (rules of a set match if any matches).
-func (a *acc) json() ([]byte, error) {
-	type obj = map[string]any
-	var rules []obj
-	dest := obj{}
-	put := func(m obj, k string, v []string) {
-		if len(v) > 0 {
-			m[k] = v
-		}
-	}
-	put(dest, "domain", a.domain)
-	put(dest, "domain_suffix", a.suffix)
-	put(dest, "domain_keyword", a.keyword)
-	put(dest, "domain_regex", a.regex)
-	put(dest, "ip_cidr", a.cidr)
-	if len(dest) > 0 {
-		rules = append(rules, dest)
+func (a *acc) set() Set {
+	var out Set
+	if dest := (SetRule{Domain: a.domain, DomainSuffix: a.suffix, DomainKeyword: a.keyword, DomainRegex: a.regex, IPCIDR: a.cidr}); len(a.domain)+len(a.suffix)+len(a.keyword)+len(a.regex)+len(a.cidr) > 0 {
+		out.Rules = append(out.Rules, dest)
 	}
 	if len(a.process) > 0 {
-		rules = append(rules, obj{"process_name": a.process})
+		out.Rules = append(out.Rules, SetRule{ProcessName: a.process})
 	}
 	if len(a.processPath) > 0 {
-		rules = append(rules, obj{"process_path": a.processPath})
+		out.Rules = append(out.Rules, SetRule{ProcessPath: a.processPath})
 	}
 	if len(a.ports) > 0 {
-		rules = append(rules, obj{"port": a.ports})
+		ports := make([]uint16, len(a.ports))
+		for i, p := range a.ports {
+			ports[i] = uint16(p)
+		}
+		out.Rules = append(out.Rules, SetRule{Port: ports})
 	}
 	if len(a.portRanges) > 0 {
-		rules = append(rules, obj{"port_range": a.portRanges})
+		out.Rules = append(out.Rules, SetRule{PortRange: a.portRanges})
+	}
+	return out
+}
+
+// json writes the set as a sing-box source rule set (version 2).
+func (set Set) json() ([]byte, error) {
+	type obj = map[string]any
+	rules := make([]obj, 0, len(set.Rules))
+	for _, r := range set.Rules {
+		m := obj{}
+		put := func(k string, v []string) {
+			if len(v) > 0 {
+				m[k] = v
+			}
+		}
+		put("domain", r.Domain)
+		put("domain_suffix", r.DomainSuffix)
+		put("domain_keyword", r.DomainKeyword)
+		put("domain_regex", r.DomainRegex)
+		put("ip_cidr", r.IPCIDR)
+		put("process_name", r.ProcessName)
+		put("process_path", r.ProcessPath)
+		if len(r.Port) > 0 {
+			m["port"] = r.Port
+		}
+		put("port_range", r.PortRange)
+		rules = append(rules, m)
 	}
 	return json.Marshal(obj{"version": 2, "rules": rules})
 }

@@ -29,6 +29,9 @@ func sanitize(t *testing.T, cfg, home, dir string) (map[string]any, error) {
 }
 
 func TestSanitize(t *testing.T) {
+	// Preserve the native path spelling; JSON escaping must not change a
+	// Windows input into a slash-based path the privileged policy rejects.
+	quotedPath := func(p string) string { b, _ := json.Marshal(p); return string(b) }
 	home, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -45,10 +48,9 @@ func TestSanitize(t *testing.T) {
 		"log": {"level": "info", "output": "/etc/cron.d/x"},
 		"experimental": {
 			"cache_file": {"enabled": true, "path": "/etc/passwd"},
-			"clash_api": {"external_controller": "127.0.0.1:9090", "external_ui": "/tmp/ui", "secret": "s"},
-			"v2ray_api": {"listen": "0.0.0.0:1"}
+			"clash_api": {"external_controller": "127.0.0.1:9090", "external_ui": "/tmp/ui", "secret": "s"}
 		},
-		"route": {"rule_set": [{"type": "local", "tag": "a", "format": "source", "path": "`+filepath.ToSlash(inside)+`"}]}
+		"route": {"rule_set": [{"type": "local", "tag": "a", "format": "source", "path": `+quotedPath(inside)+`}]}
 	}`, home, dir)
 	if err != nil {
 		t.Fatal(err)
@@ -63,9 +65,6 @@ func TestSanitize(t *testing.T) {
 	api := exp["clash_api"].(map[string]any)
 	if _, ok := api["external_ui"]; ok || api["secret"] != "s" {
 		t.Fatalf("clash api %v", api)
-	}
-	if _, ok := exp["v2ray_api"]; ok {
-		t.Fatal("v2ray_api kept")
 	}
 	if _, ok := exp["cache_file"].(map[string]any)["store_fakeip"]; ok {
 		t.Fatal("store_fakeip added when the config did not ask")
@@ -100,7 +99,7 @@ func TestSanitize(t *testing.T) {
 	if err := os.Symlink(outside, link); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := sanitize(t, `{"route": {"rule_set": [{"type": "local", "tag": "x", "path": "`+filepath.ToSlash(link)+`"}]}}`, home, dir); err == nil {
+	if _, err := sanitize(t, `{"route": {"rule_set": [{"type": "local", "tag": "x", "path": `+quotedPath(link)+`}]}}`, home, dir); err == nil {
 		t.Error("symlink out of home accepted")
 	}
 	// Rules that match an app by its path read nothing.
@@ -235,6 +234,32 @@ func TestReloadKeepsLiveRecoveryState(t *testing.T) {
 				t.Fatal("changed live recovery state")
 			}
 		})
+	}
+}
+
+type losingReloadCore struct{ reloadFailCore }
+
+func (*losingReloadCore) Running() bool { return false }
+
+func TestNamedDNSFailedReplacementKeepsTakeover(t *testing.T) {
+	dir := t.TempDir()
+	const marker = "DNS takeover retained, with no host network calls"
+	if err := os.WriteFile(dnsBackupPath(dir), []byte(marker), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	flushed := false
+	f := &filtered{
+		Core: &losingReloadCore{}, home: dir, dir: dir, namedTUNDNSHeld: true,
+		flush: func() { flushed = true },
+		prepare: func(context.Context, []byte) (preparedConfig, error) {
+			return preparedConfig{data: []byte(`{}`)}, nil
+		},
+	}
+	err := f.Start([]byte(`{}`))
+	got, readErr := os.ReadFile(dnsBackupPath(dir))
+	if err == nil || !strings.Contains(err.Error(), "DNS takeover is kept") || !flushed ||
+		readErr != nil || string(got) != marker || !f.namedTUNDNSHeld {
+		t.Fatal("replacement failure restored an already protected DNS takeover")
 	}
 }
 

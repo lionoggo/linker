@@ -29,6 +29,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/chenhg5/linker/internal/compile"
 	"github.com/chenhg5/linker/internal/core"
 	"github.com/chenhg5/linker/internal/core/remote"
 )
@@ -56,12 +57,20 @@ type Options struct {
 	Dir string
 	// Core runs the configs.
 	Core core.Core
+	// Resolver is this process's own name resolver, pinned while a config
+	// with the built-in tailnet and a TUN interface runs (see selfdns.go).
+	// Production passes net.DefaultResolver; nil leaves it alone.
+	Resolver *net.Resolver
 	// flush is overridden by isolated tests so they never flush the host DNS cache.
 	flush func()
 	// beforeConfig can disable privileged config handling during a staged
 	// platform rollout. It runs before Sanitize touches any referenced path.
 	beforeConfig func([]byte) error
-	ready        func()
+	// requireConfigAuth is set for production Windows even while its total
+	// activation gate remains closed. No missing state/identity fallback.
+	requireConfigAuth bool
+	authorizeConfig   func(context.Context, []byte) error
+	ready             func()
 }
 
 // Serve runs the helper until ctx ends; it stops the core on the way out.
@@ -91,8 +100,12 @@ func Serve(ctx context.Context, o Options) error {
 	if err := finishNetwork(o.Dir); err != nil {
 		log.Printf("linker helper: network recovery audit: %v", err)
 	}
-	fc := &filtered{Core: o.Core, home: o.OwnerHome, dir: o.Dir, ownerUID: o.OwnerUID, flush: o.flush, beforeConfig: o.beforeConfig}
-	srv := &http.Server{Handler: remote.Handler(fc), ReadHeaderTimeout: 10 * time.Second}
+	own := newOwnDNS()
+	// Only this process's own lookups: sing-box never uses
+	// net.DefaultResolver, and the pin is cleared when the config stops.
+	pinResolver(o.Resolver, own)
+	fc := &filtered{Core: o.Core, home: o.OwnerHome, dir: o.Dir, ownerUID: o.OwnerUID, flush: o.flush, beforeConfig: o.beforeConfig, requireConfigAuth: o.requireConfigAuth, authorizeConfig: o.authorizeConfig, own: own}
+	srv := &http.Server{Handler: remote.Handler(fc), ReadHeaderTimeout: 10 * time.Second, ConnContext: configConnContext}
 	serveCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	go func() {
@@ -116,12 +129,47 @@ func Serve(ctx context.Context, o Options) error {
 // filtered checks every config before the core sees it.
 type filtered struct {
 	core.Core
-	home, dir    string
-	ownerUID     int
-	inputs       []func() error
-	mu           sync.Mutex
-	flush        func()
-	beforeConfig func([]byte) error
+	home, dir         string
+	ownerUID          int
+	inputs            []func() error
+	mu                sync.Mutex
+	flush             func()
+	beforeConfig      func([]byte) error
+	requireConfigAuth bool
+	authorizeConfig   func(context.Context, []byte) error
+	// prepare is a request-aware seam for future platform input authorization.
+	// The current default keeps platform preparation, including Windows denial.
+	prepare func(context.Context, []byte) (preparedConfig, error)
+	// Track an installed enhanced-mode DNS takeover, including one held
+	// with no running core after a failed named DNS reload.
+	tunDNSActive, namedTUNDNSHeld bool
+	// tailnet is the folder name of the tailnet the running core runs
+	// ("" for none): its identity is in use, not replaced.
+	tailnet string
+	// own pins this process's own name lookups while a config with the
+	// tailnet and a TUN interface runs (selfdns.go); nil in tests.
+	own *ownDNS
+}
+
+func (f *filtered) SupportsNamedDNS() bool {
+	c, ok := f.Core.(core.NamedDNSCapability)
+	return ok && c.SupportsNamedDNS()
+}
+
+// SetLogSink passes the core's log lines on (remote.Handler serves them
+// at /logs), when the core has any.
+func (f *filtered) SetLogSink(fn func(core.LogLine)) {
+	if ls, ok := f.Core.(core.LogSource); ok {
+		ls.SetLogSink(fn)
+	}
+}
+
+// SetLogLevel passes the least wanted level on, when the core can skip
+// the lines below it.
+func (f *filtered) SetLogLevel(level string) {
+	if lv, ok := f.Core.(core.LogLeveler); ok {
+		lv.SetLogLevel(level)
+	}
 }
 
 func (f *filtered) flushCache() {
@@ -132,60 +180,146 @@ func (f *filtered) flushCache() {
 	}
 }
 
-func (f *filtered) Check(config []byte) error {
+// restoreTUNDNS clears ownership as soon as DNS recovery succeeds, even
+// if an unrelated input or route-journal cleanup fails.
+func (f *filtered) restoreTUNDNS() error {
+	err := restoreDNS(f.dir)
+	if err == nil {
+		f.tunDNSActive, f.namedTUNDNSHeld = false, false
+	}
+	return err
+}
+
+func (f *filtered) Check(config []byte) error { return f.CheckContext(context.Background(), config) }
+func (f *filtered) CheckContext(ctx context.Context, config []byte) error {
+	ctx, release, err := leaseConfigContext(ctx, f.requireConfigAuth)
+	if err != nil {
+		return err
+	}
+	defer release()
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if f.beforeConfig != nil {
 		if err := f.beforeConfig(config); err != nil {
 			return err
 		}
 	}
-	p, err := prepareConfig(config, f.home, f.dir, f.ownerUID)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if f.authorizeConfig != nil {
+		if err := f.authorizeConfig(ctx, config); err != nil {
+			return err
+		}
+	}
+	p, err := f.prepareRequest(ctx, config)
 	if err != nil {
 		return err
 	}
 	defer p.close()
-	return f.Core.Check(p.data)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := f.Core.Check(p.data); err != nil {
+		return err
+	}
+	return ctx.Err()
 }
 
-func (f *filtered) Start(config []byte) error {
+func (f *filtered) Start(config []byte) error { return f.StartContext(context.Background(), config) }
+func (f *filtered) StartContext(ctx context.Context, config []byte) error {
+	return f.start(ctx, config, nil)
+}
+
+// StartWithTailnetState is StartContext with the tailnet's identity
+// handed over (tailnet.go): written once config passed every check.
+func (f *filtered) StartWithTailnetState(ctx context.Context, config []byte, st core.TailnetState) error {
+	return f.start(ctx, config, &st)
+}
+
+func (f *filtered) start(ctx context.Context, config []byte, st *core.TailnetState) error {
+	ctx, release, err := leaseConfigContext(ctx, f.requireConfigAuth)
+	if err != nil {
+		return err
+	}
+	defer release()
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if f.beforeConfig != nil {
 		if err := f.beforeConfig(config); err != nil {
 			return err
 		}
 	}
-	p, err := prepareConfig(config, f.home, f.dir, f.ownerUID)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if f.authorizeConfig != nil {
+		if err := f.authorizeConfig(ctx, config); err != nil {
+			return err
+		}
+	}
+	p, err := f.prepareRequest(ctx, config)
 	if err != nil {
 		return err
 	}
 	defer p.close()
 	b := p.data
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if err := f.Core.Check(b); err != nil {
 		return err
 	}
-	if tunDNS(b) != "" {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if st != nil {
+		if err := f.importTailnetLocked(*st); err != nil {
+			return err
+		}
+	}
+	addr := tunDNS(b)
+	if f.tunDNSActive && hasNamedDNSTransport(b) {
+		f.namedTUNDNSHeld = true
+	}
+	if addr != "" {
 		if err := beginNetwork(f.dir); err != nil {
 			return err
 		}
-		if err := prepareDNSAt(f.dir, tunDNS(b)); err != nil {
-			if !f.Core.Running() {
+		if err := prepareDNSAt(f.dir, addr); err != nil {
+			if !f.Core.Running() && !f.namedTUNDNSHeld {
 				_ = finishNetwork(f.dir)
 			}
 			return err
 		}
 	}
+	// Before the core starts: the tailnet endpoint dials its relay as
+	// soon as it has a netmap, and that dial resolves the relay's name
+	// through this process's resolver.
+	prevOwn := f.pinOwn(b)
 	if err := f.Core.Start(b); err != nil {
 		if f.Core.Running() {
+			f.unpinOwn(prevOwn)
 			return err
 		} // a failed validation may leave the previous core intact
+		f.unpinOwn("")
 		inputsErr := f.releaseInputs()
-		recoveryErr := restoreDNS(f.dir)
+		if f.namedTUNDNSHeld {
+			f.flushCache()
+			return errors.Join(err, inputsErr, errors.New("the previous DNS takeover is kept until Linker restarts or is explicitly stopped"))
+		}
+		recoveryErr := f.restoreTUNDNS()
 		journalErr := finishNetwork(f.dir)
 		f.flushCache()
 		return errors.Join(err, inputsErr, recoveryErr, journalErr)
 	}
+	f.tailnet = tailnetOf(b)
 	// Start replaced the previous core: retain only its successor's inputs.
 	if err := f.releaseInputs(); err != nil {
 		log.Printf("linker helper: input cleanup: %v", err)
@@ -194,24 +328,29 @@ func (f *filtered) Start(config []byte) error {
 		f.inputs = append(f.inputs, p.release)
 		p.release = nil
 	}
-	if addr := tunDNS(b); addr != "" {
+	if addr != "" {
 		if err := pointDNSAt(f.dir, addr); err != nil {
 			stopErr := f.Core.Stop()
 			var inputsErr error
 			if !f.Core.Running() {
 				inputsErr = f.releaseInputs()
 			}
-			restoreErr := restoreDNS(f.dir)
+			if f.namedTUNDNSHeld {
+				f.flushCache()
+				return errors.Join(err, stopErr, inputsErr, errors.New("the previous DNS takeover is kept until Linker restarts or is explicitly stopped"))
+			}
+			restoreErr := f.restoreTUNDNS()
 			f.flushCache()
 			return errors.Join(err, stopErr, inputsErr, restoreErr, finishNetwork(f.dir))
 		}
+		f.tunDNSActive, f.namedTUNDNSHeld = true, hasNamedDNSTransport(b)
 	} else {
-		if err := errors.Join(restoreDNS(f.dir), finishNetwork(f.dir)); err != nil {
+		if err := errors.Join(f.restoreTUNDNS(), finishNetwork(f.dir)); err != nil {
 			f.flushCache()
 			return err
 		} // normal mode
 	}
-	if tunDNS(b) != "" {
+	if addr != "" {
 		if err := activeNetwork(f.dir); err != nil {
 			log.Printf("linker helper: active network audit: %v", err)
 		}
@@ -227,11 +366,50 @@ func (f *filtered) Stop() error {
 	defer f.mu.Unlock()
 	err := f.Core.Stop()
 	if !f.Core.Running() {
+		f.tailnet = ""
+		f.unpinOwn("")
 		err = errors.Join(err, f.releaseInputs())
 	}
-	err = errors.Join(err, restoreDNS(f.dir), finishNetwork(f.dir))
+	err = errors.Join(err, f.restoreTUNDNS(), finishNetwork(f.dir))
 	f.flushCache()
 	return err
+}
+
+// SuspendDNSReload drains a rejected predecessor without repointing the
+// OS resolver. A later successful start or explicit Stop owns recovery.
+func (f *filtered) SuspendDNSReload() error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.namedTUNDNSHeld = f.namedTUNDNSHeld || f.tunDNSActive
+	err := f.Core.Stop()
+	if !f.Core.Running() {
+		f.tailnet = ""
+		f.unpinOwn("")
+		err = errors.Join(err, f.releaseInputs())
+	}
+	if f.namedTUNDNSHeld {
+		f.flushCache()
+	}
+	return err
+}
+
+func hasNamedDNSTransport(config []byte) bool {
+	var cfg struct {
+		DNS struct {
+			Servers []struct {
+				Tag string `json:"tag"`
+			} `json:"servers"`
+		} `json:"dns"`
+	}
+	if json.Unmarshal(config, &cfg) != nil {
+		return false
+	}
+	for _, server := range cfg.DNS.Servers {
+		if strings.HasPrefix(server.Tag, compile.TagDNSResolver) {
+			return true
+		}
+	}
+	return false
 }
 
 // Failed removals remain queued for a later Stop/reload rather than orphaned.
@@ -246,6 +424,16 @@ func (f *filtered) releaseInputs() error {
 	}
 	f.inputs = pending
 	return result
+}
+
+func (f *filtered) prepareRequest(ctx context.Context, config []byte) (preparedConfig, error) {
+	if err := ctx.Err(); err != nil {
+		return preparedConfig{}, err
+	}
+	if f.prepare != nil {
+		return f.prepare(ctx, config)
+	}
+	return prepareConfig(config, f.home, f.dir, f.ownerUID)
 }
 
 // tunDNS is where the system's DNS should point while config runs: the
@@ -321,19 +509,31 @@ func (f *filtered) Download(ctx context.Context, outbound, url string, max int64
 	return 0, 0, errors.New("core cannot measure downloads")
 }
 
+func (f *filtered) QueryDNS(ctx context.Context, name, qtype string) (*core.DNSResponse, error) {
+	if d, ok := f.Core.(core.DNSResolver); ok {
+		return d.QueryDNS(ctx, name, qtype)
+	}
+	return nil, errors.New("core cannot answer DNS queries")
+}
+
+var _ core.DNSResolver = (*filtered)(nil)
+
 // Sanitize filters config fields and validates referenced inputs. The running
 // helper additionally snapshots those inputs with prepareConfig so the core
 // never reopens a caller-controlled source path after validation.
 func Sanitize(config []byte, home, dir string) ([]byte, error) {
-	return sanitizeConfig(config, dir, func(p string) (string, error) {
+	return sanitizeConfig(config, dir, -1, func(p string) (string, error) {
 		return validateInputPath(p, home)
 	})
 }
 
-func sanitizeConfig(config []byte, dir string, input func(string) (string, error)) ([]byte, error) {
+func sanitizeConfig(config []byte, dir string, owner int, input func(string) (string, error)) ([]byte, error) {
 	var cfg map[string]any
 	if err := json.Unmarshal(config, &cfg); err != nil {
 		return nil, fmt.Errorf("config: %w", err)
+	}
+	if err := validateHelperConfig(cfg); err != nil {
+		return nil, err
 	}
 	paths := func(value any) (any, error) {
 		switch v := value.(type) {
@@ -388,6 +588,11 @@ func sanitizeConfig(config []byte, dir string, input func(string) (string, error
 			delete(exp, k) // e.g. v2ray_api: nothing Linker uses
 		}
 	}
+	// The embedded tailnet keeps its identity and received files in the
+	// helper's own folder, per owner: never in a folder the client names.
+	if err := forceTailnetDirs(cfg, dir, owner); err != nil {
+		return nil, err
+	}
 	// Enhanced mode on Linux: this helper's own routing table and rule
 	// priorities, so after a crash it can remove exactly what it added
 	// (see cleanupRoutes) without touching other programs' rules.
@@ -422,6 +627,9 @@ func sanitizeConfig(config []byte, dir string, input func(string) (string, error
 		switch x := v.(type) {
 		case map[string]any:
 			for k, val := range x {
+				if k == "headers" {
+					continue
+				} // HTTP data, not core options.
 				// process_path and process_path_regex match an app's path in
 				// route rules; nothing is read from them.
 				if strings.HasSuffix(k, "_path") && k != "process_path" {
@@ -447,6 +655,9 @@ func sanitizeConfig(config []byte, dir string, input func(string) (string, error
 	if err := walk(cfg); err != nil {
 		return nil, err
 	}
+	// This process's own name lookups (the tailnet endpoint's relay dials)
+	// take the direct resolver, like the endpoint's control-plane lookups.
+	injectOwnDNSRule(cfg, ownPaths())
 	return json.Marshal(cfg)
 }
 

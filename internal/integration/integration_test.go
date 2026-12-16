@@ -25,6 +25,7 @@ import (
 	"github.com/chenhg5/linker/internal/core/singbox"
 	"github.com/chenhg5/linker/internal/daemon"
 	"github.com/chenhg5/linker/internal/migration"
+	"github.com/chenhg5/linker/internal/secretstore"
 	"github.com/chenhg5/linker/internal/sysproxy"
 )
 
@@ -93,7 +94,8 @@ rules:
 		t.Fatal(err)
 	}
 	sys := &fakeProxy{}
-	cfg := daemon.Config{Home: home, Core: singbox.New(), SystemProxy: sys}
+	// Tests never write a real keychain.
+	cfg := daemon.Config{Home: home, Core: singbox.New(), SystemProxy: sys, Secrets: secretstore.NewFileStore(filepath.Join(home, "secrets"))}
 	if len(sources) > 0 {
 		cfg.MigrationSources = sources[0]
 	}
@@ -375,7 +377,8 @@ func TestCLIAgainstDaemon(t *testing.T) {
 	if code, _, _ := h.run("rule", "add", "--rule", "IP-ASN,invalid,DIRECT"); code != cli.ExitUsage {
 		t.Fatalf("bad rule exit %d", code)
 	}
-	if code, _, _ := h.run("mode", "set", "--mode", "tunnel"); code != cli.ExitInvalid {
+	// A value outside the flag's enum is a usage error, refused by the CLI.
+	if code, _, _ := h.run("mode", "set", "--mode", "tunnel"); code != cli.ExitUsage {
 		t.Fatalf("bad mode exit %d", code)
 	}
 	if code, _, _ := h.run("profile", "set", "--file", "-", "--revision", "stale"); code != cli.ExitInvalid {

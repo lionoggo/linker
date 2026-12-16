@@ -1,0 +1,44 @@
+# Headscale for scripts/tailscale-e2e: a private coordination server on the
+# test's Docker network. Headscale needs a DERP map entry, so its embedded
+# relay is on; the containers reach each other directly on that network.
+server_url: http://hs:8080
+listen_addr: 0.0.0.0:8080
+metrics_listen_addr: 127.0.0.1:9090
+grpc_listen_addr: 127.0.0.1:50443
+noise:
+  private_key_path: /etc/headscale/noise_private.key
+prefixes:
+  v4: 100.64.0.0/10
+  v6: fd7a:115c:a1e0::/48
+  allocation: sequential
+derp:
+  server:
+    enabled: true
+    region_id: 999
+    region_code: e2e
+    region_name: e2e
+    stun_listen_addr: 0.0.0.0:3478
+    private_key_path: /etc/headscale/derp_server_private.key
+    automatically_add_embedded_derp_region: true
+  urls: []
+  paths: []
+  auto_update_enabled: false
+  update_frequency: 24h
+disable_check_updates: true
+ephemeral_node_inactivity_timeout: 30m
+database:
+  type: sqlite
+  sqlite:
+    path: /etc/headscale/db.sqlite
+log:
+  level: info
+dns:
+  magic_dns: true
+  base_domain: tn.test
+  override_local_dns: false
+  nameservers:
+    global: []
+taildrop:
+  enabled: true
+unix_socket: /tmp/headscale.sock
+unix_socket_permission: "0770"

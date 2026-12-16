@@ -36,6 +36,9 @@ func (s *Service) NodeShare(name string, secrets bool) (*api.NodeShare, error) {
 			continue
 		}
 		uri, warns, err := export.Share(ni.Node, secrets)
+		if errors.Is(err, export.ErrMissingCredentials) {
+			return nil, errorf(api.CodeInvalid, "import the node's link again, with its credentials", "%v", err)
+		}
 		if err != nil {
 			var noLink node.ErrNoShareLink
 			if errors.As(err, &noLink) {

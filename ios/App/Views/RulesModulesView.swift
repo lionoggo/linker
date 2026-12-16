@@ -6,11 +6,33 @@ struct RulesView: View {
     @EnvironmentObject private var model: AppModel
     @State private var query = ""
 
-    private var shown: [RuleInfo] {
-        let needle = query.trimmingCharacters(in: .whitespaces).lowercased()
+    /// A row of the list: a rule (numbered by its place in the rules) or
+    /// a rule an override adds, in the place it goes (no number).
+    private enum Row {
+        case rule(Int, RuleInfo)
+        case added(OverrideRuleInfo)
+    }
+
+    /// The rules in order, each override rule before the rule it goes
+    /// before (several keep their order), the ones going at the end last;
+    /// filtered by the search.
+    private var shown: [Row] {
         guard let rules = model.rules else { return [] }
-        guard !needle.isEmpty else { return rules }
-        return rules.filter { "\($0.line) \($0.policy)".lowercased().contains(needle) }
+        let added = Dictionary(grouping: model.ruleOverrides) { min(max($0.before, 0), rules.count) }
+        var rows: [Row] = []
+        for (i, rule) in rules.enumerated() {
+            rows += (added[i] ?? []).map(Row.added)
+            rows.append(.rule(i + 1, rule))
+        }
+        rows += (added[rules.count] ?? []).map(Row.added)
+        let needle = query.trimmingCharacters(in: .whitespaces).lowercased()
+        guard !needle.isEmpty else { return rows }
+        return rows.filter { row in
+            switch row {
+            case let .rule(_, r): return "\(r.line) \(r.policy)".lowercased().contains(needle)
+            case let .added(o): return "\(o.line) \(o.policy) \(o.override)".lowercased().contains(needle)
+            }
+        }
     }
 
     var body: some View {
@@ -19,15 +41,18 @@ struct RulesView: View {
                 ProgressView().frame(maxWidth: .infinity)
             } else {
                 Section {
-                    ForEach(Array(shown.enumerated()), id: \.offset) { i, rule in
-                        RuleRow(index: i + 1, rule: rule)
+                    ForEach(Array(shown.enumerated()), id: \.offset) { _, row in
+                        switch row {
+                        case let .rule(n, rule): RuleRow(index: n, rule: rule)
+                        case let .added(o): OverrideRuleRow(rule: o)
+                        }
                     }
                 } footer: {
                     Text("Read only here. Edit rules in Linker on your computer.")
                 }
             }
         }
-        .searchable(text: $query)
+        .quietSearch(text: $query, prompt: String(localized: "Search rules"))
         .contentMargins(.bottom, tabBarClearance, for: .scrollContent)
         .navigationTitle(Words.ui("rules.title"))
         .refreshable { await model.loadRules() }
@@ -59,10 +84,16 @@ private struct RuleRow: View {
                 if let error = rule.error, !error.isEmpty {
                     Text(Words.ui("rules.unreadable") + ": " + error).font(.caption2).foregroundStyle(.red)
                 }
+                if let by = rule.removedBy, !by.isEmpty {
+                    Text(Words.ui("ovr.mark.removed", ["name": by])).font(.caption2).foregroundStyle(.secondary)
+                }
             }
             Spacer()
             Text(rule.policy).font(.caption.weight(.medium)).foregroundStyle(.secondary).lineLimit(1)
         }
+        // An override takes it out: dimmed and struck through, in place.
+        .strikethrough(rule.removedBy?.isEmpty == false, color: .secondary)
+        .opacity(rule.removedBy?.isEmpty == false ? 0.55 : 1)
     }
 
     /// "DOMAIN-SUFFIX google.com", or "Everything else" for the final rule.
@@ -78,6 +109,38 @@ private struct RuleRow: View {
     private var sourceTag: String? {
         guard let s = rule.source, !s.isEmpty, s != "manual", s != "final" else { return nil }
         return Words.text("rules.src.\(s)") ?? s
+    }
+}
+
+/// A rule an override adds, in its place: like a rule, without a number,
+/// with the override's name. Read only; it is edited in its override.
+private struct OverrideRuleRow: View {
+    let rule: OverrideRuleInfo
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Image(systemName: "plus")
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(Color.accentColor)
+                .frame(minWidth: 20, alignment: .trailing)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(what).font(.callout).lineLimit(2)
+                Text(Words.ui("ovr.mark.from", ["name": rule.override])).font(.caption2).foregroundStyle(Color.accentColor)
+                if let error = rule.error, !error.isEmpty {
+                    Text(Words.ui("rules.unreadable") + ": " + error).font(.caption2).foregroundStyle(.red)
+                }
+            }
+            Spacer()
+            Text(rule.policy).font(.caption.weight(.medium)).foregroundStyle(.secondary).lineLimit(1)
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    private var what: String {
+        let type = rule.type.uppercased()
+        if let value = rule.value, !value.isEmpty, rule.conditions == nil { return "\(type) \(value)" }
+        return rule.line
     }
 }
 

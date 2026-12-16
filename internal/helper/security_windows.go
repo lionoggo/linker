@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"runtime"
 	"strings"
 	"unsafe"
@@ -19,35 +18,13 @@ func validateOwnerHomeDirectory(home string) error {
 	if err := validateWindowsHome(home); err != nil {
 		return err
 	}
-	var handles []windows.Handle
-	defer func() { closeLocks(handles) }()
-	path := filepath.VolumeName(home) + `\`
-	parts := append([]string{""}, strings.Split(home[len(path):], `\`)...)
-	for _, part := range parts {
-		if part != "" {
-			path = filepath.Join(path, part)
-		}
-		p, err := windows.UTF16PtrFromString(path)
-		if err != nil {
-			return err
-		}
-		h, err := windows.CreateFile(p, windows.FILE_READ_ATTRIBUTES, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, nil,
-			windows.OPEN_EXISTING, windows.FILE_FLAG_OPEN_REPARSE_POINT|windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
-		if err != nil {
-			return err
-		}
-		handles = append(handles, h)
-		var info windows.ByHandleFileInformation
-		if err := windows.GetFileInformationByHandle(h, &info); err != nil {
-			return err
-		}
-		if info.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 || info.FileAttributes&windows.FILE_ATTRIBUTE_DIRECTORY == 0 {
-			return errors.New("Windows helper owner home must be a directory without reparse ancestors")
-		}
-		if err := checkFinalPath(h, p); err != nil {
-			return err
-		}
+	// Startup must not resolve a replaced ancestor through an absolute path
+	// either. Reuse the same no-follow native-volume/directory-handle walk.
+	pin, err := pinWindowsHome(home, nativeWindowsInputs{})
+	if err != nil {
+		return fmt.Errorf("Windows helper owner home must be a local directory without reparse ancestors: %w", err)
 	}
+	pin.close()
 	return nil
 }
 

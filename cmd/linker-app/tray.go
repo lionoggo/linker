@@ -141,6 +141,8 @@ func (t *tray) run(a traymenu.Action) {
 		_, err = t.svc.SetMode(api.ModeRequest{Mode: a.Mode})
 	case traymenu.ActSelect:
 		_, err = t.svc.Select(api.SelectRequest{Group: a.Group, Member: a.Member})
+	case traymenu.ActLinesFrom:
+		_, err = t.svc.SetLinesFrom(api.LinesFromRequest{Source: a.Source})
 	case traymenu.ActTest:
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		_, err = t.svc.Test(ctx, api.TestRequest{Group: a.Group})

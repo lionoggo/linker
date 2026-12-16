@@ -93,7 +93,7 @@ struct OnboardingView: View {
 
     private var pickAndTurnOn: some View {
         Group {
-            Section(Words.ui("onb.step2")) {
+            Section {
                 if let group = model.mainGroup {
                     NavigationLink {
                         GroupView(name: group.name)
@@ -103,6 +103,11 @@ struct OnboardingView: View {
                 } else {
                     Text(Words.ui("home.noLine")).foregroundStyle(.secondary)
                 }
+            } header: {
+                Text(Words.ui("onb.step2"))
+            } footer: {
+                // A phone tests speed only while Linker is on (the VPN).
+                Text("Once Linker is on, you can test each line's speed on the Lines page.")
             }
             Section {
                 Button {

@@ -1,0 +1,115 @@
+# The services Linker checks through a line, and how to read their
+# answers. Format and limits: docs/design-service-unlock.md, sections 3
+# and 4. Linker downloads this file from main with `linker unlock update`,
+# so a service that changes its pages can be followed without a release.
+#
+# Rules are conservative: an answer no rule recognises is "unknown",
+# never a guess. Every request goes through the line being checked, with a
+# plain browser's headers and no cookies.
+version: 1
+targets:
+  - id: netflix
+    name: Netflix
+    category: streaming
+    steps:
+      # Titles Netflix licenses from others: one of them plays, so the full
+      # library is there. A title not offered in a country answers 404;
+      # Netflix refuses some addresses with 403. Outside the US the title
+      # moves under the country: /jp/title/..., /jp-en/title/...
+      - request: {url: "https://www.netflix.com/title/81280792", follow_redirects: true, max_body: 4096}   # LEGO Ninjago
+        rules:
+          - {status: [200], final_url: "^https://www\\.netflix\\.com/(?:[a-z]{2}(?:-[a-z]{2})?/)?title/81280792", result: available, region: {from: final_url, pattern: "^https://www\\.netflix\\.com/([a-z]{2})(?:-[a-z]{2})?/title/"}}
+          - {status: [404], next: true}
+          - {status: [403], result: blocked}
+      - request: {url: "https://www.netflix.com/title/70143836", follow_redirects: true, max_body: 4096}   # Breaking Bad
+        rules:
+          - {status: [200], final_url: "^https://www\\.netflix\\.com/(?:[a-z]{2}(?:-[a-z]{2})?/)?title/70143836", result: available, region: {from: final_url, pattern: "^https://www\\.netflix\\.com/([a-z]{2})(?:-[a-z]{2})?/title/"}}
+          - {status: [404], next: true}
+          - {status: [403], result: blocked}
+      # A Netflix original plays everywhere Netflix is: only its own titles.
+      - request: {url: "https://www.netflix.com/title/80018499", follow_redirects: true, max_body: 4096}
+        rules:
+          - {status: [200], final_url: "^https://www\\.netflix\\.com/(?:[a-z]{2}(?:-[a-z]{2})?/)?title/80018499", result: partial, region: {from: final_url, pattern: "^https://www\\.netflix\\.com/([a-z]{2})(?:-[a-z]{2})?/title/"}}
+          - {status: [403, 404], result: blocked}
+    region:
+      # Netflix's small "page not found" answer names the country it serves
+      # (requestCountry), about 30 KB in.
+      - {request: {url: "https://www.netflix.com/title/99999999", max_body: 131072}, from: body, pattern: "\"requestCountry\":\\{[^}]*?\"id\":\"([A-Z]{2})\""}
+
+  - id: disney-plus
+    name: Disney+
+    category: streaming
+    steps:
+      # Where Disney+ is not offered, the site sends visitors to its
+      # "unavailable" page. Where it is, it answers with the region it
+      # serves in a response header.
+      - request: {url: "https://www.disneyplus.com/", follow_redirects: true, max_body: 4096}
+        rules:
+          - {final_url: "^https://[a-z.]*disneyplus\\.com/(?:[a-z]{2}(?:-[a-z]{2})?/)?(?:welcome/)?unavailable", result: blocked}
+          - {status: [200], final_url: "^https://www\\.disneyplus\\.com/", header: {name: Region, pattern: "^[a-zA-Z]{2}$"}, result: available, region: {from: header, name: Region, pattern: "^([a-zA-Z]{2})$"}}
+
+  - id: youtube-premium
+    name: YouTube Premium
+    category: streaming
+    steps:
+      # The mobile page is the smaller one (about 350 KB). It says when
+      # Premium is not offered; the region YouTube serves is in its config
+      # (INNERTUBE_CONTEXT_GL). Only a page read to the end can say that
+      # the "not available" text is absent. In Europe YouTube first asks
+      # for cookie consent, with the region in the address (gl=); Premium
+      # is offered in all those countries.
+      - request:
+          url: "https://m.youtube.com/premium"
+          header: {User-Agent: "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"}
+          max_body: 1048576
+        rules:
+          - {status: [200], body: "Premium is not available in your country", result: blocked}
+          - {status: [301, 302, 303, 307], location: "^https://consent\\.youtube\\.com/.*[?&]gl=[A-Z]{2}(?:&|$)", result: available, region: {from: location, pattern: "[?&]gl=([A-Z]{2})(?:&|$)"}}
+          - {status: [200], body: "\"INNERTUBE_CONTEXT_GL\":\"[A-Z]{2}\"", complete: true, result: available, region: {from: body, pattern: "\"INNERTUBE_CONTEXT_GL\":\"([A-Z]{2})\""}}
+
+  - id: chatgpt
+    name: ChatGPT
+    category: ai
+    steps:
+      # OpenAI's API answers unsupported_country from a region it does not
+      # serve, and a small JSON answer elsewhere.
+      - request: {url: "https://api.openai.com/compliance/cookie_requirements", max_body: 16384}
+        rules:
+          - {body: "unsupported_country", result: blocked}
+          - {status: [200], body: "\"cookie_consent_required\"", result: available}
+    region:
+      - {request: {url: "https://chatgpt.com/cdn-cgi/trace", max_body: 4096}, from: body, pattern: "(?m)^loc=([A-Z]{2})$"}
+
+  - id: claude
+    name: Claude
+    category: ai
+    steps:
+      # From a region Anthropic does not serve, claude.ai sends visitors to
+      # anthropic.com/app-unavailable-in-region. Elsewhere it answers, or
+      # Cloudflare asks a browser to wait ("Just a moment..."), which a
+      # person's browser passes; an outright refusal is not recognised.
+      - request: {url: "https://claude.ai/", follow_redirects: true, max_body: 16384}
+        rules:
+          - {final_url: "^https://(?:www\\.)?anthropic\\.com/app-unavailable-in-region", result: blocked}
+          - {status: [200], final_url: "^https://claude\\.ai/", result: available}
+          - {status: [403], final_url: "^https://claude\\.ai/", body: "Just a moment", result: available}
+    region:
+      - {request: {url: "https://claude.ai/cdn-cgi/trace", max_body: 4096}, from: body, pattern: "(?m)^loc=([A-Z]{2})$"}
+    # Regions where Claude is certainly not offered; the redirect above
+    # covers the rest.
+    blocked_regions: [CN, HK, MO, RU, BY, IR, KP, SY, CU]
+
+  - id: gemini
+    name: Gemini
+    category: ai
+    steps:
+      # Gemini's page carries the region it serves as three letters about
+      # 830 KB in (",2,1,200,\"USA\""). In Europe Google first asks for
+      # cookie consent, with the region in the address (gl=); Gemini is
+      # offered in all those countries.
+      - request: {url: "https://gemini.google.com/", follow_redirects: true, max_body: 1048576}
+        rules:
+          - {final_url: "^https://consent\\.google\\.com/.*[?&]gl=[A-Z]{2}(?:&|$)", result: available, region: {from: final_url, pattern: "[?&]gl=([A-Z]{2})(?:&|$)"}}
+          - {status: [200], final_url: "^https://gemini\\.google\\.com/", body: ",2,1,200,\"[A-Z]{3}\"", result: available, region: {from: body, pattern: ",2,1,200,\"([A-Z]{3})\""}}
+    # Regions where Gemini is certainly not offered.
+    blocked_regions: [CN, HK, MO, RU, BY, IR, KP, SY, CU]

@@ -2,5 +2,5 @@
 
 package autostart
 
-func enabled() (bool, error) { return false, nil }
-func set(bool, string) error { return ErrUnsupported }
+func enabled() (bool, error)       { return false, nil }
+func set(bool, string, bool) error { return ErrUnsupported }

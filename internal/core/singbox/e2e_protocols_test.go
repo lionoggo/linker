@@ -144,12 +144,23 @@ func TestEndToEndProtocols(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			port := freePort(t)
-			in := tc.server(port)
-			in["listen"], in["listen_port"] = "127.0.0.1", port
-			scfg, _ := json.Marshal(map[string]any{"log": map[string]any{"level": "error"}, "inbounds": []any{in}, "outbounds": []any{map[string]any{"type": "direct"}}})
-			s := New()
-			if err := s.Start(scfg); err != nil {
+			// Another test package running at the same time can take the
+			// free port before the server binds it; then try another one.
+			var port int
+			var s *Core
+			for try := 0; ; try++ {
+				port = freePort(t)
+				in := tc.server(port)
+				in["listen"], in["listen_port"] = "127.0.0.1", port
+				scfg, _ := json.Marshal(map[string]any{"log": map[string]any{"level": "error"}, "inbounds": []any{in}, "outbounds": []any{map[string]any{"type": "direct"}}})
+				s = New()
+				err := s.Start(scfg)
+				if err == nil {
+					break
+				}
+				if try < 3 && portBusy(err) {
+					continue
+				}
 				t.Fatalf("server: %v\n%s", err, scfg)
 			}
 			defer s.Stop()

@@ -3,6 +3,7 @@ package compile
 import (
 	"fmt"
 	"net/netip"
+	"strconv"
 	"strings"
 
 	"github.com/chenhg5/linker/internal/profile"
@@ -14,6 +15,95 @@ const hostsTTL = 60
 
 // TagDNSPolicy prefixes the servers dns.policy entries name.
 const TagDNSPolicy = "dns-policy-"
+
+// TagDNSResolver prefixes named DNS server tags. The embedded core uses
+// the prefix to identify the native transports affected by group changes.
+const TagDNSResolver = "dns-resolver-"
+
+func (c *compiler) namedDNSServers() ([]any, error) {
+	var servers []any
+	for _, entry := range c.r.DNS.Servers {
+		u, err := profile.ParseDNSResolverURL(entry.URL, entry.Via)
+		if err != nil {
+			return nil, fmt.Errorf("dns resolver %s: %w", entry.Name, err)
+		}
+		ip := netip.MustParseAddr(u.Hostname()).Unmap()
+		s := obj{"type": u.Scheme, "tag": TagDNSResolver + entry.Name, "server": ip.String()}
+		if p := u.Port(); p != "" {
+			port, _ := strconv.Atoi(p) // checked by ParseDNSResolverURL
+			s["server_port"] = port
+		}
+		// Both DoH transports expect an escaped URL path.
+		if p := u.EscapedPath(); p != "" {
+			s["path"] = p
+		}
+		if entry.Via != profile.PolicyDirect {
+			s["detour"] = entry.Via
+		}
+		servers = append(servers, c.bindQuad100(s))
+	}
+	return servers, nil
+}
+
+// Keep existing rule priority: only a rule already choosing DIRECT gets this
+// narrower route. In particular, preceding REJECT/proxy rules still win.
+func (c *compiler) tailnetDirectRule(cond obj) obj {
+	if c.tailnetDirectTag == "" {
+		return nil
+	}
+	m := obj{"ip_cidr": []string{"100.64.0.0/10", "fd7a:115c:a1e0::/48"}, "network": []string{"tcp", "udp"}}
+	var entries []profile.HostEntry
+	for _, group := range aliasGroups(c.r.Hosts) {
+		entries = append(entries, group.entries...)
+	}
+	if len(entries) > 0 {
+		exclude := hostMatcher(entries...)
+		exclude["invert"] = true
+		m = obj{"type": "logical", "mode": "and", "rules": []any{exclude, m}}
+	}
+	if cond != nil {
+		m = obj{"type": "logical", "mode": "and", "rules": []any{clone(cond), m}}
+	}
+	m["action"], m["outbound"] = "route", c.tailnetDirectTag
+	return m
+}
+
+// tailnetDirectResolves applies DNS policy first, then the ordinary DIRECT
+// resolver for remaining unresolved names. The second rule must not overwrite
+// policy/hosts answers or resolve an address that an earlier rule supplied.
+func (c *compiler) tailnetDirectResolves(names, cond obj) []obj {
+	unresolved := obj{"ip_cidr": []string{"0.0.0.0/0", "::/0"}, "invert": true}
+	match := unresolved
+	if cond != nil {
+		match = obj{"type": "logical", "mode": "and", "rules": []any{clone(cond), unresolved}}
+	}
+	var rules []obj
+	if policy := policyResolve(names, clone(match).(obj)); policy != nil {
+		rules = append(rules, policy)
+	}
+	fallback := obj{"type": "logical", "mode": "and", "rules": []any{
+		clone(match), obj{"network": []string{"tcp", "udp"}},
+	}}
+	fallback["action"], fallback["server"] = "resolve", TagDNSDirect
+	return append(rules, fallback)
+}
+
+func (c *compiler) deferredDirectRules(names, cond obj) []any {
+	conditions := []any{
+		clone(cond),
+		obj{"ip_cidr": []string{"0.0.0.0/0", "::/0"}, "invert": true},
+		obj{"domain_regex": ".+"},
+		obj{"network": []string{"tcp", "udp"}},
+	}
+	match := func(parts []any, tag string) obj {
+		return obj{"type": "logical", "mode": "and", "rules": parts, "action": "route", "outbound": tag}
+	}
+	var rules []any
+	if names != nil {
+		rules = append(rules, match(append([]any{clone(names)}, conditions...), c.deferredPolicyTag))
+	}
+	return append(rules, match(conditions, c.deferredDirectTag))
+}
 
 // hostMatcher is a DNS or route rule condition for hosts entries.
 func hostMatcher(entries ...profile.HostEntry) obj {
@@ -177,7 +267,7 @@ func (c *compiler) policyServer(addr string, servers *[]any, have map[string]str
 		return tag, nil
 	}
 	tag := fmt.Sprintf("%s%d", TagDNSPolicy, len(have)+1)
-	s, err := dnsServer(tag, addr)
+	s, err := c.dnsServer(tag, addr)
 	if err != nil {
 		return "", err
 	}
@@ -193,24 +283,228 @@ func (c *compiler) policyServer(addr string, servers *[]any, have map[string]str
 func (c *compiler) policyDNSRules(servers *[]any, final string) ([]any, error) {
 	have := map[string]string{}
 	var rules []any
+	lastNamed := -1
 	for i, pol := range c.r.DNS.Policy {
+		if pol.Resolver != "" {
+			lastNamed = i
+			if err := c.checkNamedDNSAliases(i, pol); err != nil {
+				return nil, err
+			}
+		}
+	}
+	for i, pol := range c.r.DNS.Policy {
+		if i <= lastNamed {
+			if err := c.checkNamedDNSMatch(i, pol); err != nil {
+				return nil, err
+			}
+		}
+		match := c.dnsPolicyMatch(pol)
+		if pol.Resolver != "" {
+			resolver, ok := c.r.DNS.Resolver(pol.Resolver)
+			if !ok {
+				return nil, fmt.Errorf("dns.policy[%d]: unknown resolver", i)
+			}
+			match["action"] = "route"
+			namedDNSOptions(match, resolver)
+			rules = append(rules, match)
+			continue
+		}
 		tag, err := c.policyServer(pol.Server, servers, have, final)
 		if err != nil {
 			return nil, fmt.Errorf("dns.policy[%d]: %w", i, err)
 		}
-		kind, v := pol.SplitMatch()
-		r := obj{"server": tag}
-		switch kind {
-		case profile.DNSMatchRuleSet:
-			r["rule_set"] = c.userRuleSet(v)
-		case profile.DNSMatchGeoSite:
-			r["rule_set"] = c.geoSite(strings.ToLower(v))
-		default:
-			r["domain_suffix"] = v
-		}
-		rules = append(rules, r)
+		match["server"] = tag
+		rules = append(rules, match)
 	}
 	return rules, nil
+}
+
+func (c *compiler) dnsPolicyMatch(pol profile.DNSPolicy) obj {
+	kind, v := pol.SplitMatch()
+	switch kind {
+	case profile.DNSMatchRuleSet:
+		return obj{"rule_set": c.userRuleSet(v)}
+	case profile.DNSMatchGeoSite:
+		return obj{"rule_set": c.geoSite(strings.ToLower(v))}
+	default:
+		return obj{"domain_suffix": v}
+	}
+}
+
+func (c *compiler) checkNamedDNSMatch(i int, pol profile.DNSPolicy) error {
+	kind, name := pol.SplitMatch()
+	switch kind {
+	case profile.DNSMatchGeoSite:
+		name = profile.GeoRuleSetName("geosite-" + strings.ToLower(name))
+	case profile.DNSMatchRuleSet:
+	default:
+		return nil
+	}
+	if c.opt.RuleSetFiles[name].Path != "" {
+		return nil
+	}
+	// Both paths need to use the same domain-only snapshot, not a legacy
+	// empty stand-in or a remotely refreshed set with unvalidated fields.
+	return fmt.Errorf("dns.policy[%d]: download DNS rule set %q before using named resolvers at this priority", i, name)
+}
+
+// GeoSiteDataURL is the standard domain-list source for a GeoSite category.
+func GeoSiteDataURL(category string) string { return fmt.Sprintf(geoSiteURL, category) }
+
+func (c *compiler) checkNamedDNSAliases(i int, pol profile.DNSPolicy) error {
+	kind, domain := pol.SplitMatch()
+	within := func(name, suffix string) bool { return name == suffix || strings.HasSuffix(name, "."+suffix) }
+	for _, entry := range c.r.Hosts {
+		if entry.Alias == "" {
+			continue
+		}
+		if kind != profile.DNSMatchSuffix || within(entry.Alias, domain) || within(entry.Domain, domain) ||
+			entry.Match != profile.HostExact && within(domain, entry.Domain) {
+			// The legacy alias route overrides the destination at the
+			// terminal action, after the named resolve step. Refuse an
+			// overlapping or ambiguous rewrite instead of forwarding it
+			// for a second, unbound lookup. Fixed-IP hosts still work.
+			return fmt.Errorf("dns.policy[%d]: a hosts alias could overlap this named resolver; use a fixed hosts IP or remove the alias", i)
+		}
+	}
+	return nil
+}
+
+func namedDNSOptions(rule obj, server profile.DNSServer) {
+	rule["server"] = TagDNSResolver + server.Name
+	rule["disable_cache"], rule["disable_optimistic_cache"] = true, true
+	if server.Via != profile.PolicyDirect {
+		rule["rewrite_ttl"] = 0 // do not carry an answer across a selection change
+	}
+}
+
+func noDestinationIP() obj {
+	return obj{"ip_cidr": []string{"0.0.0.0/0", "::/0"}, "invert": true}
+}
+
+// The address family is set from the original destination, not from
+// addresses collected by a resolve action.
+func numericDestination() obj {
+	return obj{"type": "logical", "mode": "or", "rules": []any{obj{"ip_version": 4}, obj{"ip_version": 6}}}
+}
+
+func routingIPVisible(hosts []profile.HostEntry) obj {
+	ip := numericDestination()
+	if len(hosts) > 0 {
+		return orDNSMatches([]any{ip, hostMatcher(hosts...)})
+	}
+	return ip
+}
+
+// namedPolicyResolves resolves explicit-proxy hostnames without handing the
+// name to the node. It runs before sniffing, so the proxy authority (or the
+// recovered FakeIP name) chooses the DNS policy, not a different TLS SNI.
+// Only the first DNS policy may supply an answer. Once a resolver is selected,
+// name it explicitly: re-running the DNS rules could choose another server if a
+// rule set changed between match and lookup.
+func (c *compiler) namedPolicyResolves() []any {
+	var earlier, rules, next []any
+	var resolver profile.DNSServer
+	flush := func() {
+		m := orDNSMatches(next)
+		if m == nil {
+			return
+		}
+		parts := []any{m, noDestinationIP(), obj{"network": []string{"tcp", "udp"}}}
+		if len(c.r.Hosts) > 0 {
+			skipHosts := hostMatcher(c.r.Hosts...)
+			skipHosts["invert"] = true
+			parts = append(parts, skipHosts)
+		}
+		if skip := orDNSMatches(earlier); skip != nil {
+			skip["invert"] = true
+			parts = append(parts, skip)
+		}
+		r := obj{"type": "logical", "mode": "and", "rules": parts, "action": "resolve"}
+		namedDNSOptions(r, resolver)
+		rules = append(rules, r)
+		earlier = append(earlier, next...)
+		next = nil
+	}
+	last := len(c.r.DNS.Policy) - 1
+	for last >= 0 && c.r.DNS.Policy[last].Resolver == "" {
+		last--
+	}
+	for _, p := range c.r.DNS.Policy[:last+1] {
+		if p.Resolver != resolver.Name {
+			flush()
+			resolver, _ = c.r.DNS.Resolver(p.Resolver)
+		}
+		if p.Resolver == "" {
+			earlier = append(earlier, c.dnsPolicyMatch(p))
+		} else {
+			next = append(next, c.dnsPolicyMatch(p))
+		}
+	}
+	flush()
+	return rules
+}
+
+func orDNSMatches(ms []any) obj {
+	switch len(ms) {
+	case 0:
+		return nil
+	case 1:
+		return clone(ms[0]).(obj)
+	default:
+		return obj{"type": "logical", "mode": "or", "rules": append([]any(nil), ms...)}
+	}
+}
+
+// Quad100 needs a live interface check, even if its answer is in the DNS
+// cache. Scope that bypass to the rule or explicit resolver that uses it.
+func configureQuad100Caching(dns, route obj) {
+	protected := map[any]bool{}
+	for _, raw := range dns["servers"].([]any) {
+		server := raw.(obj)
+		if server["type"] == TypeTailscaleDNS {
+			protected[server["tag"]] = true
+		}
+	}
+	if len(protected) == 0 {
+		return
+	}
+	disable := func(m obj) {
+		m["disable_cache"], m["disable_optimistic_cache"] = true, true
+	}
+	dnsRules, _ := dns["rules"].([]any)
+	for _, raw := range dnsRules {
+		if rule := raw.(obj); protected[rule["server"]] {
+			disable(rule) // includes evaluate and policy aliases
+		}
+	}
+	if final := dns["final"]; protected[final] {
+		// sing-box's implicit final cannot carry query options. This
+		// catch-all is after hosts, policy, evaluate and FakeIP rules.
+		fallback := obj{"domain_regex": "^", "server": final}
+		disable(fallback)
+		dnsRules = append(dnsRules, fallback)
+	}
+	if len(dnsRules) > 0 {
+		dns["rules"] = dnsRules
+	}
+	for _, raw := range route["rules"].([]any) {
+		rule := raw.(obj)
+		if rule["action"] == "resolve" && protected[rule["server"]] {
+			disable(rule)
+		}
+	}
+	if resolver := route["default_domain_resolver"].(obj); protected[resolver["server"]] {
+		disable(resolver)
+	}
+	for _, raw := range dns["servers"].([]any) {
+		server := raw.(obj)
+		if tag, ok := server["domain_resolver"].(string); ok && protected[tag] {
+			resolver := obj{"server": tag}
+			disable(resolver)
+			server["domain_resolver"] = resolver
+		}
+	}
 }
 
 // policyNames matches the dns.policy names whose server is not the direct
@@ -218,28 +512,11 @@ func (c *compiler) policyDNSRules(servers *[]any, final string) ([]any, error) {
 func (c *compiler) policyNames() obj {
 	var ms []any
 	for _, pol := range c.r.DNS.Policy {
-		if pol.Server == profile.DNSServerDirect {
-			continue // the default resolver asks that server already
+		if pol.Server != profile.DNSServerDirect && pol.Resolver == "" {
+			ms = append(ms, c.dnsPolicyMatch(pol))
 		}
-		kind, v := pol.SplitMatch()
-		m := obj{}
-		switch kind {
-		case profile.DNSMatchRuleSet:
-			m["rule_set"] = c.userRuleSet(v)
-		case profile.DNSMatchGeoSite:
-			m["rule_set"] = c.geoSite(strings.ToLower(v))
-		default:
-			m["domain_suffix"] = v
-		}
-		ms = append(ms, m)
 	}
-	switch len(ms) {
-	case 0:
-		return nil
-	case 1:
-		return ms[0].(obj)
-	}
-	return obj{"type": "logical", "mode": "or", "rules": ms}
+	return orDNSMatches(ms)
 }
 
 // policyResolve is a route rule that looks up the dns.policy names among

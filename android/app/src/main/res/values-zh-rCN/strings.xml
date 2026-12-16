@@ -32,4 +32,17 @@
     <string name="vpn_notice_failed">Linker 未能自动连接。点「连接」重试，或打开 Linker 查看原因。</string>
     <string name="vpn_notice_setup">请先在 Linker 里连接一次，之后始终开启的 VPN 才能启动它。</string>
     <string name="vpn_notice_lockdown">已开启「屏蔽未使用 VPN 的连接」，Linker 重新连接前 App 无法上网。</string>
+    <string name="onb_clip_title">添加复制的内容</string>
+    <string name="onb_clip_body">复制的订阅链接、分享链接或配置。</string>
+    <string name="onb_clip_empty">剪贴板是空的：请先复制订阅链接或分享链接。</string>
+    <string name="onb_vpn_once">Android 会询问一次是否允许 Linker 的 VPN。</string>
+    <string name="onb_pick_other">换一条线路</string>
+    <string name="widget_description">是否已连接、当前线路，以及一个开关。</string>
+    <string name="rules_search">搜索规则</string>
+    <string name="read_only_here">这里只能查看，请在电脑上的 Linker 里修改。</string>
+    <string name="module_on">开</string>
+    <string name="module_off">关</string>
+    <string name="shortcut_mode_rule">规则模式</string>
+    <string name="shortcut_mode_global">全局模式</string>
+    <string name="shortcut_mode_direct">直连模式</string>
 </resources>

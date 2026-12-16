@@ -47,7 +47,7 @@ sessions how to use Linker safely. The current session can read it with `linker 
 For clients that prefer tools over a shell. The MCP tools cover everything the app does
 (status and traffic, request history and data usage, routes for sites, apps and LAN devices,
 rules, policy groups and chains, latency and speed tests, network policies, subscriptions,
-settings, recovery points and restores); the skill (`linker skill install`) maps typical tasks to
+settings, logs, recovery points and restores); the skill (`linker skill install`) maps typical tasks to
 both the CLI commands and the tools:
 
 ```bash
@@ -75,4 +75,24 @@ fastest node", "send this app through that node", "show live connections".
 - Preview changes with `--dry-run`; state-changing commands support it (exit code 10 = ok).
 - Do not stop Linker, turn off the system proxy, close connections or delete nodes and
   subscriptions unless the person asked: it cuts their network.
-- `linker schema` describes every command as JSON; errors carry a `suggestion` to follow.
+- Addresses that carry a token (subscriptions, modules, rule lists) can stay out of the command
+  line, where `ps` and shell history see them: `--url -` reads the address from stdin and
+  `--url-file` from a file's first line.
+- `linker schema` describes every command as JSON (`--brief`: names and summaries only;
+  `--command "<noun> <verb>"` or `--noun <noun>`: part of it; `schema_version` changes only when a
+  field is removed or changes meaning; flags with fixed values list them in `enum`;
+  the CLI refuses other values with exit 2 before asking the daemon); errors carry a
+  `suggestion` to follow. Usage errors, including a mistyped global flag, are JSON on stderr too.
+- On/off settings (`settings set`, `notification set`) take `--name` to turn on and `--no-name`
+  to turn off; `--name true|false` still works. Flags left out keep their value.
+- Verbs mean the same everywhere: `list` many things, `show` one thing or a summary, `get` the raw
+  profile (`profile show` is the same command), `set` add-or-replace, `add` / `remove`,
+  `on` / `off`, `check` without changing anything. Other names are aliases, listed under
+  `aliases` in `linker schema` (`subscription use` for `sub use`, `profile backups` for
+  `profile list-backups`).
+- When something fails, read the log before guessing: `linker log list --level warn` (MCP
+  `get_logs`); `linker log tail` follows it. Lines are masked as they come in, so they can be
+  quoted back to the person. `linker diag export` makes a report safe to send to support.
+- Help at every level: `linker --help`, `linker <noun> --help` (or `linker help <noun>`) lists a
+  noun's verbs, `linker <noun> <verb> --help` (or `linker help <noun> <verb>`) gives flags and an
+  example; `linker --version` prints the version.

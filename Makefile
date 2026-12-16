@@ -1,6 +1,7 @@
 # sing-box features compiled into Linker. QUIC protocols (Hysteria2, TUIC)
-# need with_quic, uTLS/REALITY need with_utls, TUN needs with_gvisor.
-TAGS ?= with_gvisor,with_quic,with_utls,with_wireguard,with_clash_api,with_dhcp
+# need with_quic, uTLS/REALITY need with_utls, TUN needs with_gvisor, the
+# embedded Tailscale endpoint needs with_tailscale (and with_gvisor).
+TAGS ?= with_gvisor,with_quic,with_utls,with_wireguard,with_clash_api,with_dhcp,with_tailscale
 # The iOS Packet Tunnel: no Clash API (stats are counted in process) and no
 # DHCP DNS (iOS keeps the system resolver), plus sing-box's low-memory
 # buffers for the extension's ~50 MiB limit (docs/ios-plan.md).
@@ -19,7 +20,7 @@ LDFLAGS := -s -w \
 # Everything except the desktop app, which needs cgo + WebKit (macOS) to build.
 PKGS = $(shell go list ./... | grep -v /cmd/linker-app)
 
-.PHONY: build vet test check cross clean web app preview-app windows-app windows-resource-check linux-app linux-package tun-e2e ui-smoke ios-framework ios-project ios-build android-aar
+.PHONY: build vet test check cross clean web app preview-app windows-app windows-resource-check linux-app linux-package openwrt tun-e2e gateway-e2e server-e2e ui-smoke ios-framework ios-project ios-build ios-archive android-aar
 
 build:
 	go build -tags "$(TAGS)" -trimpath -ldflags "$(LDFLAGS)" -o bin/linker ./cmd/linker
@@ -60,6 +61,12 @@ ios-build: ios-project
 		-sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
 		-derivedDataPath build CODE_SIGNING_ALLOWED=NO build
 
+# Mac only: a signed Release archive of the iOS app, as TestFlight gets it,
+# without uploading: a check before a release. TEAM=<developer team ID>.
+# ios/scripts/testflight.sh uploads; see ios/README.md.
+ios-archive:
+	TEAM="$(TEAM)" UPLOAD=0 sh ios/scripts/testflight.sh
+
 # Linux only: enhanced mode (TUN, Linker Helper, Fake IP) end to end in a
 # private network namespace. Needs root; uses sudo when not root.
 # TUN_E2E_DIR keeps the logs in a known folder. See scripts/tun-e2e/README.md.
@@ -69,12 +76,25 @@ SUDO = $(shell [ "$$(id -u)" = 0 ] || echo sudo)
 tun-e2e: build
 	$(SUDO) env TUN_E2E_DIR="$(TUN_E2E_DIR)" unshare -n sh scripts/tun-e2e/run.sh
 
+# Router mode (profile gateway) end to end: a LAN device namespace behind a
+# "router" namespace running Linker (scripts/gateway-e2e). Linux, root.
+GATEWAY_E2E_DIR ?=
+gateway-e2e: build
+	$(SUDO) env GATEWAY_E2E_DIR="$(GATEWAY_E2E_DIR)" unshare -n sh scripts/gateway-e2e/run.sh
+
 # The built UI (internal/webui/dist) against a real daemon in Chromium:
 # every page in light and dark at 1100 and 860 px, plus key interactions.
 # Needs Node and Playwright: cd scripts/ui-smoke && npm ci &&
 # npx playwright install chromium. See scripts/ui-smoke/README.md.
 ui-smoke: build
 	node scripts/ui-smoke/smoke.cjs
+
+# `linker server install` for real: systemd service, web UI password, upgrade,
+# uninstall --purge (scripts/server-e2e). Linux with systemd, root; it
+# installs into /usr/local/bin and /var/lib/linker, so throwaway machines only.
+SERVER_E2E_DIR ?=
+server-e2e: build
+	$(SUDO) env SERVER_E2E_DIR="$(SERVER_E2E_DIR)" sh scripts/server-e2e/run.sh
 
 CROSS_TARGETS ?= darwin/arm64 darwin/amd64 windows/amd64 windows/arm64 linux/amd64 linux/arm64
 
@@ -112,22 +132,25 @@ FLAVOR ?=
 # Run the resource tool on the build host, even for a cross-compiled app.
 # Pin it independently of the runtime module's dependencies.
 GO_WINRES = GOOS= GOARCH= CGO_ENABLED=0 go run github.com/tc-hib/go-winres@v0.3.3
-APP = "bin/$(APP_NAME).app"
+# Set APP_BUILD_DIR for an isolated build without replacing an existing app.
+APP_BUILD_DIR ?= bin
+APP = "$(APP_BUILD_DIR)/$(APP_NAME).app"
 app:
 	@test "$$(uname)" = Darwin || { echo "make app needs macOS"; exit 1; }
+	mkdir -p "$(APP_BUILD_DIR)"
 	CGO_ENABLED=1 CGO_CFLAGS=-mmacosx-version-min=12.0 CGO_LDFLAGS=-mmacosx-version-min=12.0 \
-		go build -tags "production,$(TAGS)" -trimpath -ldflags "$(LDFLAGS) -X main.flavor=$(FLAVOR)" -o bin/linker-app ./cmd/linker-app
-	rm -rf $(APP) bin/Linker.iconset
-	mkdir -p $(APP)/Contents/MacOS $(APP)/Contents/Resources bin/Linker.iconset
-	cp bin/linker-app $(APP)/Contents/MacOS/linker-app
+		go build -tags "production,$(TAGS)" -trimpath -ldflags "$(LDFLAGS) -X main.flavor=$(FLAVOR)" -o "$(APP_BUILD_DIR)/linker-app" ./cmd/linker-app
+	rm -rf $(APP) "$(APP_BUILD_DIR)/Linker.iconset"
+	mkdir -p $(APP)/Contents/MacOS $(APP)/Contents/Resources "$(APP_BUILD_DIR)/Linker.iconset"
+	cp "$(APP_BUILD_DIR)/linker-app" $(APP)/Contents/MacOS/linker-app
 	CGO_ENABLED=0 go build -tags "$(TAGS)" -trimpath -ldflags "$(LDFLAGS)" -o $(APP)/Contents/Resources/linker ./cmd/linker
 	sed -e 's/@VERSION@/$(APP_VERSION)/g' -e 's/@NAME@/$(APP_NAME)/g' -e 's/@ID@/$(APP_ID)/g' -e 's/@SCHEME@/$(APP_SCHEME)/g' cmd/linker-app/build/Info.plist > $(APP)/Contents/Info.plist
 	for s in 16 32 128 256 512; do \
-		sips -z $$s $$s cmd/linker-app/build/icon-1024.png --out bin/Linker.iconset/icon_$${s}x$${s}.png >/dev/null; \
-		d=$$((s*2)); sips -z $$d $$d cmd/linker-app/build/icon-1024.png --out bin/Linker.iconset/icon_$${s}x$${s}@2x.png >/dev/null; \
+		sips -z $$s $$s cmd/linker-app/build/icon-1024.png --out "$(APP_BUILD_DIR)/Linker.iconset/icon_$${s}x$${s}.png" >/dev/null; \
+		d=$$((s*2)); sips -z $$d $$d cmd/linker-app/build/icon-1024.png --out "$(APP_BUILD_DIR)/Linker.iconset/icon_$${s}x$${s}@2x.png" >/dev/null; \
 	done
-	iconutil -c icns bin/Linker.iconset -o $(APP)/Contents/Resources/Linker.icns
-	rm -rf bin/Linker.iconset
+	iconutil -c icns "$(APP_BUILD_DIR)/Linker.iconset" -o $(APP)/Contents/Resources/Linker.icns
+	rm -rf "$(APP_BUILD_DIR)/Linker.iconset"
 	if [ -n "$$LINKER_SIGN_IDENTITY" ]; then \
 		codesign --force --options runtime --timestamp --sign "$$LINKER_SIGN_IDENTITY" $(APP)/Contents/Resources/linker && \
 		codesign --force --options runtime --timestamp --sign "$$LINKER_SIGN_IDENTITY" $(APP); \
@@ -137,10 +160,26 @@ app:
 	fi
 	codesign --verify --strict $(APP) && echo "built $(APP)"
 
+# OpenWrt routers: bin/openwrt/linker-<arch> (static, no gVisor: routers
+# use the system stack) and dist/linker_<version>_openwrt_<arch>.ipk for
+# each of OPENWRT_TARGETS. See packaging/openwrt and docs/profile.md
+# ("Router mode").
+OPENWRT_TAGS ?= with_quic,with_utls,with_clash_api,with_dhcp
+OPENWRT_TARGETS ?= arm64 armv7 amd64
+openwrt:
+	@mkdir -p bin/openwrt
+	@set -e; for a in $(OPENWRT_TARGETS); do \
+		case $$a in armv7) env="GOARCH=arm GOARM=7";; mipsle|mips) env="GOARCH=$$a GOMIPS=softfloat";; *) env="GOARCH=$$a";; esac; \
+		echo "build openwrt $$a"; \
+		env $$env GOOS=linux CGO_ENABLED=0 go build -tags "$(OPENWRT_TAGS)" -trimpath -ldflags "$(LDFLAGS)" -o bin/openwrt/linker-$$a ./cmd/linker; \
+		sh scripts/openwrt-package.sh "$(VERSION)" $$a bin/openwrt/linker-$$a; \
+	done
+
 # Linux only: bin/linux/linker-app (Wails v3, cgo + GTK 4 + WebKitGTK 6.0;
 # apt install libgtk-4-dev libwebkitgtk-6.0-dev) and the CLI beside it, as
-# the packages ship them. `make linux-package` then makes the .deb (and the
-# AppImage with APPIMAGETOOL set) in dist/; see scripts/linux-package.sh.
+# the packages ship them. `make linux-package` then makes the .deb (the .rpm
+# with rpmbuild installed, the AppImage with APPIMAGETOOL set) in dist/; see
+# scripts/linux-package.sh.
 linux-app:
 	@test "$$(uname)" = Linux || { echo "make linux-app needs Linux"; exit 1; }
 	mkdir -p bin/linux

@@ -170,7 +170,7 @@ func prepareWindowsService(ctx context.Context, label string, c core.Core) (_ Op
 		return Options{}, nil, err
 	}
 	return Options{Socket: endpoint, Dir: dir, OwnerSID: owner.SID, OwnerHome: owner.Home, Core: c,
-		beforeConfig: windowsConfigPolicy}, cleanup, nil
+		beforeConfig: windowsConfigPolicy, requireConfigAuth: true}, cleanup, nil
 }
 
 const primaryTokenSDDL = "O:SYG:SYD:P(A;;GA;;;SY)(A;;GA;;;BA)"

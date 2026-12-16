@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -103,7 +104,7 @@ func (s *Service) Connections() (api.ConnectionList, error) {
 		return api.ConnectionList{}, errorf(api.CodeUnsupported, "", "this core does not report connections")
 	}
 	if !s.core.Running() {
-		return api.ConnectionList{}, errorf(api.CodeUnavailable, "run `linker core start` first", "core is not running")
+		return api.ConnectionList{}, actFirst(errorf(api.CodeUnavailable, "run `linker core start` first", "core is not running"))
 	}
 	conns, err := st.Connections()
 	if err != nil {
@@ -117,10 +118,23 @@ func (s *Service) Connections() (api.ConnectionList, error) {
 func (s *Service) CloseConnections(req api.CloseRequest) (api.Change, error) {
 	st, ok := s.core.(core.Stats)
 	if !ok || !s.core.Running() {
-		return api.Change{}, reason(errorf(api.CodeUnavailable, "run `linker core start` first", "core is not running"), api.ReasonCoreNotRunning)
+		return api.Change{}, reason(actFirst(errorf(api.CodeUnavailable, "run `linker core start` first", "core is not running")), api.ReasonCoreNotRunning)
 	}
 	if req.ID == "" && !req.All {
 		return api.Change{}, errorf(api.CodeBadRequest, "pass id or all", "nothing to close")
+	}
+	if req.DryRun {
+		conns, err := st.Connections()
+		if err != nil {
+			return api.Change{}, errorf(api.CodeInternal, "", "%v", err)
+		}
+		if req.All {
+			return sum(api.SumConnClosedAll, "closed all connections").change(api.Change{DryRun: true}), nil
+		}
+		if !slices.ContainsFunc(conns, func(c core.Connection) bool { return c.ID == req.ID }) {
+			return api.Change{}, errorf(api.CodeNotFound, "`linker conn list` shows open connections", "no connection %q", req.ID)
+		}
+		return sum(api.SumConnClosed, "closed connection %s", "id", req.ID).change(api.Change{DryRun: true}), nil
 	}
 	if err := st.CloseConnection(req.ID); err != nil {
 		return api.Change{}, errorf(api.CodeNotFound, "", "%v", err)

@@ -33,3 +33,13 @@ func (p *Profile) DownloadRuleSets() []RuleSet {
 
 // IsASNRuleSet identifies generated subscriptions, whose content must be IP-only.
 func IsASNRuleSet(name string) bool { return strings.HasPrefix(name, ASNRuleSetPrefix) }
+
+// GeoRuleSetPrefix reserves cache names for the GeoIP and GeoSite rule sets
+// (geoip-cn, geosite-apple) Linker downloads for the core.
+const GeoRuleSetPrefix = "__linker_geo_"
+
+// GeoRuleSetName is the cache key of a geo rule set's local copy.
+func GeoRuleSetName(tag string) string { return GeoRuleSetPrefix + tag }
+
+// IsGeoRuleSet identifies those copies.
+func IsGeoRuleSet(name string) bool { return strings.HasPrefix(name, GeoRuleSetPrefix) }

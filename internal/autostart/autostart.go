@@ -14,7 +14,12 @@ var Label = "dev.linker.app"
 // Enabled reports whether Linker opens at login.
 func Enabled() (bool, error) { return enabled() }
 
+// HiddenArg is the argument the login entry passes when Linker starts
+// silently at login: the app starts in the tray (menu bar) without its
+// window.
+const HiddenArg = "--hidden"
+
 // Set turns launch at login on or off for the app at exe (the app's
 // executable; on macOS the bundle is opened, so the window and tray behave
-// as when the user opens it).
-func Set(on bool, exe string) error { return set(on, exe) }
+// as when the user opens it). With hidden the entry passes HiddenArg.
+func Set(on bool, exe string, hidden bool) error { return set(on, exe, hidden) }

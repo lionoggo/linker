@@ -158,3 +158,38 @@ rules:
 		t.Fatalf("node %s via %v", ex.Node, ex.Via)
 	}
 }
+
+func TestExplainTailnet(t *testing.T) {
+	p, err := profile.Parse([]byte("mode: direct\ntailscale: {}\nrules: [\"MATCH,DIRECT\"]\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := p.Resolve(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		req       Request
+		policy    string
+		uncertain bool
+	}{
+		{Request{Host: "100.101.102.103"}, "TAILNET", false},
+		{Request{Host: "fd7a:115c:a1e0::5"}, "TAILNET", false},
+		{Request{Host: "nas", IPs: []string{"100.64.0.9"}}, "TAILNET", false},
+		{Request{Host: "nas.tail1234.ts.net", TailnetSuffix: "tail1234.ts.net"}, "TAILNET", false},
+		{Request{Host: "other.tail9.ts.net", TailnetSuffix: "tail1234.ts.net"}, "DIRECT", true},
+		{Request{Host: "example.com"}, "DIRECT", false},
+		{Request{Host: "192.168.1.2"}, "DIRECT", false},
+	} {
+		ex, err := Explain(r, tc.req, nil, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ex.Policy != tc.policy || (len(ex.Uncertain) > 0) != tc.uncertain {
+			t.Errorf("%s: policy %s, uncertain %v", tc.req.Host, ex.Policy, ex.Uncertain)
+		}
+		if tc.policy == "TAILNET" && ex.Rule != TailnetRule {
+			t.Errorf("%s: rule %q", tc.req.Host, ex.Rule)
+		}
+	}
+}

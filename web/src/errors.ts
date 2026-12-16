@@ -20,6 +20,11 @@ function known(t: T, key: string, args?: Args): string | undefined {
   return s === key ? undefined : s;
 }
 
+// updateFailure is why an update download failed, in the app's language.
+export function updateFailure(u: { download_error_code?: string }, t: T): string {
+  return (u.download_error_code && known(t, `reason.${u.download_error_code}`)) || t("upd.failed");
+}
+
 // changeText is what a change did, in the app's language.
 export function changeText(ch: Pick<Change, "summary" | "summary_code" | "summary_args" | "selected">, t: T): string {
   const args = ch.summary_args ?? {};

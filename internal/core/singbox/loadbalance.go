@@ -12,8 +12,10 @@ import (
 	"github.com/sagernet/sing-box/adapter/outbound"
 	"github.com/sagernet/sing-box/common/urltest"
 	C "github.com/sagernet/sing-box/constant"
+	sbdns "github.com/sagernet/sing-box/dns"
 	"github.com/sagernet/sing-box/include"
 	"github.com/sagernet/sing-box/log"
+	"github.com/sagernet/sing-box/option"
 	"github.com/sagernet/sing-box/protocol/group"
 	"github.com/sagernet/sing/common"
 	E "github.com/sagernet/sing/common/exceptions"
@@ -28,14 +30,24 @@ import (
 	"github.com/chenhg5/linker/internal/compile"
 )
 
-// boxContext is include.Context plus Linker's own outbound types.
-func boxContext(ctx context.Context) context.Context {
+// boxContext is include.Context plus Linker's own outbound types, and the
+// platform's "local" DNS server when it answers one (localDNS may be nil).
+func boxContext(ctx context.Context, localDNS LocalDNS) context.Context {
 	outbounds := include.OutboundRegistry()
 	outbound.Register[loadBalanceOptions](outbounds, compile.TypeLoadBalance, newLoadBalance)
 	outbound.Register[fallbackOptions](outbounds, compile.TypeFallback, newFallback)
 	outbound.Register[smartOptions](outbounds, compile.TypeSmart, newSmart)
+	outbound.Register[tailscaleDirectOptions](outbounds, compile.TypeTailscaleDirect, newTailscaleDirect)
+	dnsTransports := include.DNSTransportRegistry()
+	sbdns.RegisterTransport[tailscaleDNSOptions](dnsTransports, compile.TypeTailscaleDNS, newTailscaleDNS)
+	if localDNS != nil && localDNS.AnswersLocalDNS() {
+		sbdns.RegisterTransport[option.LocalDNSServerOptions](dnsTransports, C.DNSTypeLocal,
+			func(ctx context.Context, logger log.ContextLogger, tag string, options option.LocalDNSServerOptions) (adapter.DNSTransport, error) {
+				return newLocalDNS(ctx, logger, tag, options, localDNS)
+			})
+	}
 	return box.Context(ctx, include.InboundRegistry(), outbounds, include.EndpointRegistry(),
-		include.DNSTransportRegistry(), include.ServiceRegistry(), include.CertificateProviderRegistry())
+		namedDNSRegistry{dnsTransports}, include.ServiceRegistry(), include.CertificateProviderRegistry())
 }
 
 // loadBalanceOptions configure a linker-load-balance outbound, Linker's

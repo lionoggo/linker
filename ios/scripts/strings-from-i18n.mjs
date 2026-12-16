@@ -13,8 +13,11 @@ import { fileURLToPath } from "node:url";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 
-const PREFIXES = ["reason.", "chg.", "sub.", "plan.", "req.", "pol.", "group.", "rules.", "mod.", "onb.", "imp."];
-const KEYS = ["q.timeout", "q.down", "subEdit.manual", "home.auto", "home.addSub", "home.noLine", "sites.r.reject", "loc.clear", "loc.current"];
+const PREFIXES = ["reason.", "chg.", "sub.", "plan.", "req.", "pol.", "group.", "rules.", "mod.", "onb.", "imp.", "loc."];
+const KEYS = ["q.timeout", "q.down", "subEdit.manual", "home.auto", "home.addSub", "home.noLine", "sites.r.reject",
+  // Subscription overrides, shown read-only (LNK-86); the editor's texts stay desktop-only.
+  "ovr.link", "ovr.allTitle", "ovr.subTitle", "ovr.scopeAll", "ovr.count", "ovr.countOff", "ovr.hasWarnings", "ovr.on", "ovr.off", "ovr.offHint", "ovr.inactive", "ovr.orphan", "ovr.empty", "ovr.phoneReadOnly", "ovr.ops.rules", "ovr.ops.nodes", "ovr.ops.groups", "ovr.ops.none", "ovr.warn.no_match", "ovr.warn.scope_missing", "ovr.warn.field_unsupported", "ovr.warn.insecure", "ovr.warn.name_taken", "ovr.warn.header_skipped", "ovr.warn.via_plaintext", "ovr.warn.no_diff", "ovr.mark.from", "ovr.mark.removed",
+];
 
 // The three dictionaries and their .lproj folders.
 const DICTS = [

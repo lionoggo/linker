@@ -1,12 +1,14 @@
-import { useState } from "react";
-import { ArrowUpCircle, Check, ChevronRight, Loader2, X } from "lucide-react";
-import { api, LinkerError, type UpdateInfo } from "../api";
+import { Fragment, useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
+import { ArrowUpCircle, Check, Loader2, X } from "lucide-react";
+import { api, type UpdateInfo } from "../api";
 import { goTo } from "../state";
+import { updateFailure } from "../errors";
 import { useT } from "../i18n";
-import { usePoll } from "./ui";
+import { Modal, useToast } from "./ui";
 
 const DISMISSED_KEY = "linker-update-dismissed";
 const CHECK_EVERY = 30 * 60 * 1000;
+const WHILE_DOWNLOADING = 500;
 
 function dismissed(): string {
   try {
@@ -16,136 +18,275 @@ function dismissed(): string {
   }
 }
 
-type Step = "idle" | "installing" | "relaunching";
-
-// useInstall downloads, verifies and installs the update; the app then
-// quits and opens again.
-function useInstall() {
-  const [step, setStep] = useState<Step>("idle");
-  const [error, setError] = useState<unknown>();
-  const install = async () => {
-    setStep("installing");
-    setError(undefined);
-    try {
-      await api.installUpdate();
-      setStep("relaunching");
-    } catch (e) {
-      setError(e);
-      setStep("idle");
-    }
-  };
-  return { step, error, install };
+// One update state for the whole app: the Settings row, the sidebar card
+// and the release notes dialog show the same thing. It polls slowly, and
+// twice a second while a download runs.
+type Step = "idle" | "checking" | "starting" | "installing" | "relaunching";
+interface UpdateState {
+  info?: UpdateInfo;
+  step: Step;
+  notesOpen: boolean;
 }
 
-function ErrorLine({ error }: { error: unknown }) {
-  const msg = error instanceof LinkerError ? error.body.message : String(error instanceof Error ? error.message : error);
-  const hint = error instanceof LinkerError ? error.body.suggestion : undefined;
+let state: UpdateState = { step: "idle", notesOpen: false };
+const listeners = new Set<() => void>();
+const set = (patch: Partial<UpdateState>) => {
+  state = { ...state, ...patch };
+  listeners.forEach((l) => l());
+};
+let timer: ReturnType<typeof setTimeout> | undefined;
+let users = 0;
+
+async function refresh(force = false) {
+  try {
+    set({ info: await api.update(force) });
+  } catch {
+    /* the daemon is away; the offline screen says so */
+  }
+  schedule();
+}
+
+function schedule() {
+  clearTimeout(timer);
+  if (users === 0) return;
+  timer = setTimeout(refresh, state.info?.downloading ? WHILE_DOWNLOADING : CHECK_EVERY);
+}
+
+function subscribe(l: () => void) {
+  listeners.add(l);
+  if (users++ === 0) refresh();
+  return () => {
+    listeners.delete(l);
+    if (--users === 0) clearTimeout(timer);
+  };
+}
+
+// openReleaseNotes shows "What's new in vX" (from the sidebar card, the
+// Settings row or a notification).
+export function openReleaseNotes() {
+  set({ notesOpen: true });
+}
+
+function useUpdate() {
+  const s = useSyncExternalStore(subscribe, () => state);
+  const toast = useToast();
+  const check = async () => {
+    set({ step: "checking" });
+    try {
+      set({ info: await api.update(true) });
+    } catch (e) {
+      toast.fail(e);
+    } finally {
+      set({ step: "idle" });
+      schedule();
+    }
+  };
+  // download fetches the update (with progress) and stops at "restart to
+  // update": restarting drops connections for a moment, so the person
+  // picks when.
+  const download = async () => {
+    set({ step: "starting" });
+    const req = api.downloadUpdate();
+    // The download runs on; poll for its progress meanwhile.
+    setTimeout(() => refresh(), 150);
+    try {
+      set({ info: await req });
+    } catch {
+      // Cancelled, or failed: the state says which (download_error).
+    } finally {
+      set({ step: "idle" });
+      refresh();
+    }
+  };
+  const cancel = async () => {
+    try {
+      set({ info: await api.cancelUpdate() });
+    } catch (e) {
+      toast.fail(e);
+    }
+  };
+  // restart installs the downloaded update; Linker quits and opens again.
+  const restart = async () => {
+    set({ step: "installing" });
+    try {
+      await api.installUpdate();
+      set({ step: "relaunching" });
+    } catch (e) {
+      set({ step: "idle" });
+      toast.fail(e);
+    }
+  };
+  return { ...s, check, download, cancel, restart };
+}
+
+type Phase = "disabled" | "checking" | "unreachable" | "latest" | "newer" | "downloading" | "failed" | "downloaded" | "installing" | "relaunching" | "loading";
+
+function phaseOf(u: UpdateInfo | undefined, step: Step): Phase {
+  if (step === "relaunching") return "relaunching";
+  if (step === "installing") return "installing";
+  if (!u) return "loading";
+  if (u.disabled) return "disabled";
+  if (step === "checking") return "checking";
+  if (u.downloading || step === "starting") return "downloading";
+  if (u.newer && u.downloaded) return "downloaded";
+  if (u.newer && u.download_error) return "failed";
+  if (u.newer) return "newer";
+  if (u.error) return "unreachable";
+  return u.latest ? "latest" : "loading";
+}
+
+function percent(u?: UpdateInfo) {
+  const p = u?.progress;
+  return p && p.total > 0 ? Math.min(100, Math.floor((p.done * 100) / p.total)) : undefined;
+}
+
+function Progress({ u }: { u?: UpdateInfo }) {
+  const { t } = useT();
+  const pct = percent(u);
+  const mb = ((u?.progress?.done ?? 0) / 1e6).toFixed(1);
   return (
-    <div className="mt-1 text-[11.5px] leading-snug text-bad">
-      {msg}
-      {hint && <div className="text-muted">{hint}</div>}
-    </div>
+    <span
+      className="flex items-center gap-2"
+      role="progressbar"
+      aria-valuemin={0}
+      aria-valuemax={100}
+      aria-valuenow={pct}
+      aria-label={t("upd.downloading", { v: u?.latest ?? "" })}
+    >
+      <span className="h-1.5 w-28 overflow-hidden rounded-full bg-fg/10">
+        <span
+          className={`block h-full rounded-full bg-accent transition-[width] ${pct === undefined ? "w-1/3 animate-pulse" : ""}`}
+          style={pct === undefined ? undefined : { width: `${pct}%` }}
+        />
+      </span>
+      <span className="w-10 text-right text-[12px] tabular-nums text-muted" data-progress>
+        {pct === undefined ? `${mb} MB` : `${pct}%`}
+      </span>
+    </span>
   );
 }
 
-// releaseNotes keeps the reader's language and drops the file list and
-// markdown. Notes hold English, then Chinese after a **中文** line, and
-// may add Traditional Chinese after a **繁體中文** line; without one,
-// Traditional readers get the Chinese part.
-function releaseNotes(notes: string | undefined, lang: string): string[] {
-  const parts: Record<string, string> = {};
-  let key = "en";
-  for (const chunk of (notes ?? "").split(/\n?\*\*(中文|繁體中文)\*\*\n?/)) {
-    if (chunk === "中文" || chunk === "繁體中文") key = chunk;
-    else parts[key] = (parts[key] ?? "") + chunk;
-  }
-  const text = (lang === "zh-TW" && (parts["繁體中文"] || parts["中文"])) || (lang === "zh" && parts["中文"]) || parts.en || "";
-  return text
-    .split(/\n\s*\n/)
-    .filter((p) => !/^\*\*(Downloads|下载|下載)/.test(p.trim()))
-    .join("\n")
-    .split("\n")
-    .map((l) => l.replace(/\*\*|`/g, "").replace(/^\s*[-*]\s+/, "").trim())
-    .filter((l) => l && !/^#/.test(l));
-}
-
-// UpdateRow is the Settings row about Linker's version and updates.
+// UpdateRow is the Settings row about Linker's version and updates: one
+// line, the version on the left, the state and its action on the right.
 export function UpdateRow() {
-  const { t, lang } = useT();
-  const { data, reload } = usePoll(() => api.update(), CHECK_EVERY);
-  const [info, setInfo] = useState<UpdateInfo>();
-  const [checking, setChecking] = useState(false);
-  const [checkErr, setCheckErr] = useState<unknown>();
-  const [open, setOpen] = useState(false);
-  const { step, error, install } = useInstall();
-  const u = info ?? data;
-  const check = async () => {
-    setChecking(true);
-    setCheckErr(undefined);
-    try {
-      setInfo(await api.update(true));
-    } catch (e) {
-      setCheckErr(e);
-    } finally {
-      setChecking(false);
-      reload();
-    }
-  };
-  const notes = u?.newer ? releaseNotes(u.notes, lang) : [];
-
-  let status: React.ReactNode = null;
-  if (checking) status = <span className="flex items-center gap-1.5 text-muted"><Loader2 size={12} className="animate-spin" />{t("upd.checking")}</span>;
-  else if (step === "installing") status = <span className="flex items-center gap-1.5 text-muted"><Loader2 size={12} className="animate-spin" />{t("upd.downloading", { v: u?.latest ?? "" })}</span>;
-  else if (step === "relaunching") status = <span className="text-good">{t("upd.relaunching", { v: u?.latest ?? "" })}</span>;
-  else if (u?.disabled) status = <span className="text-muted">{t("upd.disabled")}</span>;
-  else if (u?.error) status = <span className="text-bad">{t("upd.unreachable")}</span>;
-  else if (u?.newer) status = <span className="font-medium text-accent2">{t("upd.newVersion", { v: u.latest ?? "" })}</span>;
-  else if (u?.latest) status = <span className="flex items-center gap-1 text-good"><Check size={12} />{t("upd.upToDate")}</span>;
-
-  return (
-    <div className="border-b border-line/60 px-5 py-3.5 last:border-0">
-      <div className="flex items-center justify-between gap-6">
-        <div className="min-w-0">
-          <div className="flex items-baseline gap-2">
-            <span className="font-medium">{t("upd.title")}</span>
-            {u && <span className="font-mono text-[12px] text-muted">{u.current}</span>}
-          </div>
-          <div className="mt-0.5 text-[12px]">{status}</div>
-        </div>
-        {step === "idle" && !u?.disabled && (
-          <div className="flex shrink-0 items-center gap-2">
-            {u?.newer && u.can_install && (
-              <button className="btn-primary" onClick={install} disabled={checking}>
-                {t("upd.install")}
-              </button>
-            )}
-            {u?.newer && !u.can_install && u.url && (
+  const { t } = useT();
+  const { info: u, step, check, download, cancel, restart } = useUpdate();
+  const phase = phaseOf(u, step);
+  const notesLink = u?.newer && u.notes && (
+    <button className="text-[12px] text-accent2 hover:underline" onClick={openReleaseNotes} data-release-notes>
+      {t("upd.whatsNew")}
+    </button>
+  );
+  const quiet = (children: ReactNode, tone = "text-muted") => <span className={`text-[12px] ${tone}`}>{children}</span>;
+  let right: ReactNode = null;
+  switch (phase) {
+    case "disabled":
+      right = quiet(u?.disabled ? t("upd.disabled") : "");
+      break;
+    case "checking":
+      right = (
+        <button className="btn-ghost" disabled>
+          <Loader2 size={13} className="animate-spin" />
+          {t("upd.checking")}
+        </button>
+      );
+      break;
+    case "latest":
+      right = (
+        <>
+          {quiet(
+            <span className="flex items-center gap-1">
+              <Check size={12} />
+              {t("upd.upToDate")}
+            </span>,
+            "text-good",
+          )}
+          <button className="btn-ghost" onClick={check}>
+            {t("upd.check")}
+          </button>
+        </>
+      );
+      break;
+    case "unreachable":
+      right = (
+        <>
+          {quiet(t("upd.unreachable"), "text-bad")}
+          <button className="btn-ghost" onClick={check}>
+            {t("upd.retry")}
+          </button>
+        </>
+      );
+      break;
+    case "newer":
+      right = (
+        <>
+          {quiet(t("upd.newVersion", { v: u?.latest ?? "" }), "font-medium text-accent2")}
+          {notesLink}
+          {u?.can_install ? (
+            <button className="btn-primary" onClick={download}>
+              {t("upd.update")}
+            </button>
+          ) : (
+            u?.url && (
               <a className="btn-primary" href={u.url} target="_blank" rel="noreferrer">
                 {t("upd.download")}
               </a>
-            )}
-            <button className="btn-ghost" onClick={check} disabled={checking}>
-              {t("upd.check")}
-            </button>
-          </div>
-        )}
-      </div>
-      {(error !== undefined || checkErr !== undefined) && <ErrorLine error={error ?? checkErr} />}
-      {notes.length > 0 && (
-        <div className="mt-2">
-          <button className="flex items-center gap-1 text-[12px] text-accent2 hover:underline" onClick={() => setOpen(!open)}>
-            <ChevronRight size={12} className={`transition-transform ${open ? "rotate-90" : ""}`} />
-            {t("upd.whatsNew")}
-          </button>
-          {open && (
-            <ul className="mt-2 max-h-56 list-disc space-y-1 overflow-y-auto pl-8 pr-2 text-[12px] leading-relaxed text-fg/80">
-              {notes.map((l, i) => (
-                <li key={i}>{l}</li>
-              ))}
-            </ul>
+            )
           )}
-        </div>
-      )}
+        </>
+      );
+      break;
+    case "downloading":
+      right = (
+        <>
+          <Progress u={u} />
+          <button className="btn-ghost" onClick={cancel} disabled={!u?.downloading}>
+            {t("upd.cancel")}
+          </button>
+        </>
+      );
+      break;
+    case "failed":
+      right = (
+        <>
+          <span className="max-w-[16rem] truncate text-[12px] text-bad" title={u?.download_error}>
+            {updateFailure(u ?? {}, t)}
+          </span>
+          {notesLink}
+          <button className="btn-primary" onClick={download}>
+            {t("upd.retry")}
+          </button>
+        </>
+      );
+      break;
+    case "downloaded":
+      right = (
+        <>
+          {quiet(t("upd.ready", { v: u?.latest ?? "" }), "text-good")}
+          {notesLink}
+          <button className="btn-primary" onClick={restart}>
+            {t("upd.restart")}
+          </button>
+        </>
+      );
+      break;
+    case "installing":
+    case "relaunching":
+      right = quiet(
+        <span className="flex items-center gap-1.5">
+          <Loader2 size={12} className="animate-spin" />
+          {t("upd.reopening")}
+        </span>,
+      );
+      break;
+  }
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-2 border-b border-line/60 px-5 py-3.5 last:border-0" data-update={phase}>
+      <div className="flex min-w-0 items-baseline gap-2">
+        <span className="font-medium">{t("upd.title")}</span>
+        {u && <span className="font-mono text-[12px] text-muted">{u.current}</span>}
+      </div>
+      <div className="flex min-w-0 flex-wrap items-center justify-end gap-x-3 gap-y-2">{right}</div>
     </div>
   );
 }
@@ -154,10 +295,10 @@ export function UpdateRow() {
 // Linker is out. Closing it hides that version (a later one shows again).
 export function UpdateNotice() {
   const { t } = useT();
-  const { data: u } = usePoll(() => api.update(), CHECK_EVERY);
+  const { info: u, step, download, restart } = useUpdate();
   const [hidden, setHidden] = useState(dismissed);
-  const { step, error, install } = useInstall();
-  if (!u?.newer || !u.latest || u.disabled || (hidden === u.latest && step === "idle")) return null;
+  const phase = phaseOf(u, step);
+  if (!u?.newer || !u.latest || u.disabled || (hidden === u.latest && phase === "newer")) return null;
   const dismiss = () => {
     try {
       localStorage.setItem(DISMISSED_KEY, u.latest!);
@@ -166,37 +307,44 @@ export function UpdateNotice() {
     }
     setHidden(u.latest!);
   };
+  const pct = percent(u);
   return (
-    <div className="relative flex flex-col gap-0.5 rounded-xl bg-accent/10 px-3 py-2.5 text-[12px] text-muted ring-1 ring-inset ring-accent/30" role="status">
+    <div
+      className="relative flex flex-col gap-0.5 rounded-xl bg-accent/10 px-3 py-2.5 text-[12px] text-muted ring-1 ring-inset ring-accent/30"
+      role="status"
+      data-update-notice
+    >
       <b className="flex items-center gap-1.5 pr-4 text-[12.5px] font-semibold text-fg">
         <ArrowUpCircle size={14} className="shrink-0 text-accent" />
-        {step === "relaunching" ? t("upd.installed", { v: u.latest }) : t("upd.out", { v: u.latest })}
+        {phase === "downloaded" ? t("upd.ready", { v: u.latest }) : t("upd.out", { v: u.latest })}
       </b>
       <span className="flex items-center gap-1.5">
-        {step === "installing" && <Loader2 size={11} className="animate-spin" />}
-        {step === "installing" ? t("upd.installingShort") : step === "relaunching" ? t("upd.reopening") : t("upd.youHave", { v: u.current })}
+        {(phase === "downloading" || phase === "installing" || phase === "relaunching") && <Loader2 size={11} className="animate-spin" />}
+        {phase === "downloading"
+          ? `${t("upd.downloading", { v: u.latest })}${pct === undefined ? "" : ` ${pct}%`}`
+          : phase === "installing" || phase === "relaunching"
+            ? t("upd.reopening")
+            : t("upd.youHave", { v: u.current })}
       </span>
-      {error !== undefined && <ErrorLine error={error} />}
-      {step === "idle" && (
-        <span className="mt-1.5 flex items-center gap-2.5 whitespace-nowrap">
+      {(phase === "newer" || phase === "failed" || phase === "downloaded") && (
+        <span className="mt-1.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 whitespace-nowrap">
           {u.can_install ? (
-            <>
-              <button className="btn-primary h-[26px] px-3 text-[12px]" onClick={install}>
-                {t("upd.update")}
-              </button>
-              <button className="text-accent2 hover:underline" onClick={() => goTo("settings")}>
-                {t("upd.whatsNew")}
-              </button>
-            </>
+            <button className="btn-primary h-[26px] px-3 text-[12px]" onClick={phase === "downloaded" ? restart : download}>
+              {phase === "downloaded" ? t("upd.restart") : phase === "failed" ? t("upd.retry") : t("upd.update")}
+            </button>
           ) : (
-            // Both would open Settings (what changed, and the download).
             <button className="btn-ghost h-[26px] px-3 text-[12px]" onClick={() => goTo("settings")}>
               {t("upd.how")}
             </button>
           )}
+          {u.notes && (
+            <button className="text-accent2 hover:underline" onClick={openReleaseNotes}>
+              {t("upd.whatsNew")}
+            </button>
+          )}
         </span>
       )}
-      {step === "idle" && (
+      {phase === "newer" && (
         <button
           className="absolute right-1.5 top-1.5 rounded p-0.5 text-muted hover:bg-fg/5 hover:text-fg"
           aria-label={t("upd.dismiss")}
@@ -208,4 +356,154 @@ export function UpdateNotice() {
       )}
     </div>
   );
+}
+
+// ReleaseNotesDialog is "What's new in vX", opened by openReleaseNotes;
+// it lives at the app's root so every entry point shows the same one.
+export function ReleaseNotesDialog() {
+  const { t, lang } = useT();
+  const { info: u, step, notesOpen, download, restart } = useUpdate();
+  // A notification asks for it with the "whats-new" page.
+  useEffect(() => {
+    const open = () => openReleaseNotes();
+    window.addEventListener("linker-whats-new", open);
+    return () => window.removeEventListener("linker-whats-new", open);
+  }, []);
+  if (!notesOpen || !u?.newer || !u.latest) return null;
+  const close = () => set({ notesOpen: false });
+  const phase = phaseOf(u, step);
+  const pct = percent(u);
+  const main =
+    phase === "downloaded" ? (
+      <button className="btn-primary" onClick={() => (close(), restart())}>
+        {t("upd.restart")}
+      </button>
+    ) : phase === "downloading" ? (
+      <button className="btn-primary" disabled>
+        <Loader2 size={13} className="animate-spin" />
+        {pct === undefined ? t("upd.downloading", { v: u.latest }) : `${t("upd.downloading", { v: u.latest })} ${pct}%`}
+      </button>
+    ) : u.can_install ? (
+      <button className="btn-primary" onClick={() => (close(), download())}>
+        {t("upd.update")}
+      </button>
+    ) : (
+      u.url && (
+        <a className="btn-primary" href={u.url} target="_blank" rel="noreferrer" onClick={close}>
+          {t("upd.download")}
+        </a>
+      )
+    );
+  return (
+    <Modal
+      title={t("upd.notesTitle", { v: u.latest })}
+      onClose={close}
+      wide
+      footer={
+        <>
+          <button className="btn-ghost" onClick={close}>
+            {t("upd.later")}
+          </button>
+          {main}
+        </>
+      }
+    >
+      <div className="space-y-2.5 text-[13px] leading-relaxed" data-release-notes-body>
+        <Markdown text={notesFor(u.notes, lang)} />
+      </div>
+    </Modal>
+  );
+}
+
+// notesFor keeps the reader's language: release notes hold English, then
+// Chinese after a **中文** line, and may add Traditional Chinese after a
+// **繁體中文** line (without one, Traditional readers get the Chinese
+// part). The download list is left out.
+export function notesFor(notes: string | undefined, lang: string): string {
+  const parts: Record<string, string> = {};
+  let key = "en";
+  for (const chunk of (notes ?? "").split(/\n?\*\*(中文|繁體中文)\*\*\n?/)) {
+    if (chunk === "中文" || chunk === "繁體中文") key = chunk;
+    else parts[key] = (parts[key] ?? "") + chunk;
+  }
+  const text = (lang === "zh-TW" && (parts["繁體中文"] || parts["中文"])) || (lang === "zh" && parts["中文"]) || parts.en || "";
+  return text
+    .split(/\n\s*\n/)
+    .filter((p) => !/^\s*\*\*(Downloads|下载|下載)/.test(p))
+    .join("\n\n")
+    .trim();
+}
+
+// Markdown draws the little Markdown release notes use (paragraphs,
+// headings, lists, bold, inline code; links as their text) as React
+// elements: never as HTML, so nothing in the notes can run.
+function Markdown({ text }: { text: string }) {
+  const blocks: ReactNode[] = [];
+  let list: { ordered: boolean; items: string[] } | undefined;
+  let para: string[] = [];
+  const flush = () => {
+    if (para.length) blocks.push(<p key={blocks.length}>{inline(para.join(" "))}</p>);
+    para = [];
+    if (list) {
+      const items = list.items.map((it, i) => <li key={i}>{inline(it)}</li>);
+      blocks.push(
+        list.ordered ? (
+          <ol key={blocks.length} className="list-decimal space-y-1 pl-5">
+            {items}
+          </ol>
+        ) : (
+          <ul key={blocks.length} className="list-disc space-y-1 pl-5">
+            {items}
+          </ul>
+        ),
+      );
+    }
+    list = undefined;
+  };
+  for (const raw of text.split("\n")) {
+    const line = raw.trimEnd();
+    const item = /^\s*(?:([-*+])|(\d+)[.)])\s+(.*)$/.exec(line);
+    const heading = /^#{1,6}\s+(.*)$/.exec(line);
+    if (!line.trim()) flush();
+    else if (heading) {
+      flush();
+      blocks.push(
+        <p key={blocks.length} className="pt-1 font-semibold">
+          {inline(heading[1])}
+        </p>,
+      );
+    } else if (item) {
+      const ordered = item[2] !== undefined;
+      if (para.length || (list && list.ordered !== ordered)) flush();
+      list ??= { ordered, items: [] };
+      list.items.push(item[3]);
+    } else if (list && /^\s+/.test(raw)) list.items[list.items.length - 1] += " " + line.trim();
+    else {
+      if (list) flush();
+      para.push(line.trim());
+    }
+  }
+  flush();
+  return <>{blocks}</>;
+}
+
+// inline: **bold**, `code` and [text](link) as text.
+function inline(s: string): ReactNode {
+  const out: ReactNode[] = [];
+  const re = /\*\*(.+?)\*\*|`([^`]+)`|\[([^\]]+)\]\([^)]*\)/g;
+  let last = 0;
+  for (const m of s.matchAll(re)) {
+    if (m.index! > last) out.push(s.slice(last, m.index));
+    if (m[1] !== undefined) out.push(<strong key={m.index}>{m[1]}</strong>);
+    else if (m[2] !== undefined)
+      out.push(
+        <code key={m.index} className="rounded bg-fg/[0.07] px-1 font-mono text-[12px]">
+          {m[2]}
+        </code>,
+      );
+    else out.push(<Fragment key={m.index}>{m[3]}</Fragment>);
+    last = m.index! + m[0].length;
+  }
+  if (last < s.length) out.push(s.slice(last));
+  return out;
 }

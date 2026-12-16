@@ -13,6 +13,7 @@ import (
 
 	"github.com/chenhg5/linker/internal/compile"
 	"github.com/chenhg5/linker/internal/core"
+	M "github.com/sagernet/sing/common/metadata"
 )
 
 // TestEndToEndSmart: a smart group in the real core moves off a member
@@ -29,9 +30,8 @@ func TestEndToEndSmart(t *testing.T) {
 		_, _ = io.WriteString(w, "ok")
 	}))
 	defer backend.Close()
-	portA, portB := freePort(t), freePort(t)
-	serverA := startServer(t, portA, "sm-secret")
-	startServer(t, portB, "sm-secret")
+	portA, serverA := serverOnFreePort(t, "sm-secret")
+	portB, serverB := serverOnFreePort(t, "sm-secret")
 	mixed := freePort(t)
 	// A long interval: after the first check, only real connections tell
 	// the group that A stopped working.
@@ -87,29 +87,74 @@ rules:
 		t.Fatalf("%s: %+v", what, state())
 		return core.GroupState{}
 	}
-	// Both tested and A, the first, in use; both scored.
+	// Both tested and scored; the group is on the first member that tested
+	// good (either may answer first), and says so.
 	g := waitFor("both tested", func(g core.GroupState) bool {
-		return g.Now == "A" && g.Scores["A"].Samples > 1 && g.Scores["B"].Samples > 0
+		return (g.Now == "A" || g.Now == "B") && g.Scores["A"].Samples > 0 && g.Scores["B"].Samples > 0
 	})
-	if g.Type != "smart" || g.LastSwitch != nil || g.Scores["A"].Score <= 0 || g.Scores["A"].SuccessRate != 1 || g.Scores["A"].Down {
-		t.Fatalf("start: %+v", g)
+	cur, other := g.Now, map[string]string{"A": "B", "B": "A"}[g.Now]
+	if g.Type != "smart" || g.LastSwitch == nil || g.LastSwitch.From != "" || g.LastSwitch.To != cur || g.Scores[cur].Score <= 0 || g.Scores[cur].SuccessRate != 1 || g.Scores[cur].Down {
+		t.Fatalf("start: %+v (switch %+v)", g, g.LastSwitch)
+	}
+	b, err := c.running()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ob, _ := b.Outbound().Outbound("Smart")
+	sm := ob.(*smart)
+	// The backend's destination keeps its own member: requests sent before
+	// the first check decided raced, and the winner may be the other one.
+	// Stop the member it is on; that is the one whose failures it sees.
+	bu, _ := url.Parse(backend.URL)
+	key := smartDestKey(nil, M.ParseSocksaddr(bu.Host))
+	sm.mu.Lock()
+	dcur := ""
+	if d := sm.dests.peek(key); d != nil && d.cur >= 0 {
+		dcur = sm.members[d.cur].Tag()
+	}
+	sm.mu.Unlock()
+	if dcur == "" {
+		t.Fatalf("destination %s has no member", key)
 	}
 
-	// A starts refusing connections: B takes over, and the switch says
-	// why, naming members only. With few results, the first failure can
-	// already drop A's score far enough (no switch yet, so no cooldown);
-	// otherwise the third takes A down.
-	serverA.Stop()
-	g = waitFor("A refusing", func(g core.GroupState) bool { return g.Now == "B" })
+	// A starts refusing connections. Each request still gets through: the
+	// destination leaves A at its first failure (and that connection
+	// falls back to B at once). One destination failing does not take A
+	// down for the whole group; a failed health check does, and the
+	// switch says why, naming members only.
+	_ = map[string]*Core{"A": serverA, "B": serverB}[dcur].Stop()
+	for range 5 {
+		resp, err := client.Get(backend.URL)
+		if err != nil {
+			t.Fatalf("a request failed while the other member works: %v", err)
+		}
+		resp.Body.Close()
+	}
+	if a := state().Scores[dcur]; a.Failures < 1 {
+		t.Fatalf("%s's failure not counted: %+v", dcur, a)
+	}
+	if _, err := sm.URLTest(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if dcur != cur {
+		// The group was not on the stopped member: it stays, and the
+		// stopped one is down.
+		g = waitFor("the check failed", func(g core.GroupState) bool { return g.Scores[dcur].Down })
+		if g.Now != cur {
+			t.Fatalf("group left %s for %s", cur, g.Now)
+		}
+		return
+	}
+	g = waitFor("the check failed", func(g core.GroupState) bool { return g.Now == other })
 	sw := g.LastSwitch
-	if sw == nil || sw.From != "A" || sw.To != "B" {
+	if sw == nil || sw.From != cur || sw.To != other {
 		t.Fatalf("switch: %+v", sw)
 	}
-	if !strings.Contains(sw.Reason, "A ") || strings.Contains(sw.Reason, "127.0.0.1") {
+	if !strings.Contains(sw.Reason, cur+" ") || strings.Contains(sw.Reason, "127.0.0.1") {
 		t.Fatalf("reason: %q", sw.Reason)
 	}
-	if a := g.Scores["A"]; a.SuccessRate >= 1 || a.Score >= g.Scores["B"].Score {
-		t.Fatalf("A's score: %+v, B's %+v", a, g.Scores["B"])
+	if a := g.Scores[cur]; !a.Down {
+		t.Fatalf("%s not down: %+v", cur, a)
 	}
 	// Traffic keeps flowing through B.
 	resp, err := client.Get(backend.URL)

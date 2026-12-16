@@ -102,3 +102,34 @@ func TestNewestWrittenRecoveryPointSurvivesClockAdjustment(t *testing.T) {
 		t.Fatal("rotation failed")
 	}
 }
+
+// A damaged file is skipped and reported, never counted or removed, and
+// does not stop retention of the others.
+func TestStoreSkipsUnreadableFiles(t *testing.T) {
+	s := Store{Dir: filepath.Join(t.TempDir(), "backups"), Keep: 2}
+	for i := range 3 {
+		d, _ := Export(testProfile(), nil, nil, true)
+		d.CreatedAt = time.Now().Add(time.Duration(i) * time.Second)
+		if _, err := s.Save(d, "test"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	bad := "0123456789abcdef0123456789abcdef"
+	if err := os.WriteFile(filepath.Join(s.Dir, bad+".json"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	d, _ := Export(testProfile(), nil, nil, true)
+	if _, err := s.Save(d, "test"); err != nil {
+		t.Fatal(err)
+	}
+	list, unreadable, err := s.Scan()
+	if err != nil || len(list) != 2 || len(unreadable) != 1 || unreadable[0] != bad {
+		t.Fatalf("scan: %d listed, unreadable %v, %v", len(list), unreadable, err)
+	}
+	if s.Count() != 2 { // the unreadable file is not counted
+		t.Fatalf("count %d", s.Count())
+	}
+	if _, err := os.Stat(filepath.Join(s.Dir, bad+".json")); err != nil {
+		t.Fatal("the damaged file was removed")
+	}
+}

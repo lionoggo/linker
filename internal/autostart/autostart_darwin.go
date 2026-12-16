@@ -37,7 +37,7 @@ func bundleOf(exe string) string {
 	return ""
 }
 
-func set(on bool, exe string) error {
+func set(on bool, exe string, hidden bool) error {
 	p, err := plistPath()
 	if err != nil {
 		return err
@@ -52,7 +52,12 @@ func set(on bool, exe string) error {
 	if bundle == "" {
 		return fmt.Errorf("launch at login needs the Linker app (not found from %s)", exe)
 	}
-	// "open -a" starts the bundle the normal way (Dock, menu bar, single instance).
+	// "open -a" starts the bundle the normal way (Dock, menu bar, single
+	// instance); "--args" passes the rest to the app.
+	args := ""
+	if hidden {
+		args = "\n\t\t<string>--args</string>\n\t\t<string>" + HiddenArg + "</string>"
+	}
 	plist := fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -63,13 +68,16 @@ func set(on bool, exe string) error {
 	<array>
 		<string>/usr/bin/open</string>
 		<string>-a</string>
-		<string>%s</string>
+		<string>%s</string>%s
 	</array>
 	<key>RunAtLoad</key>
 	<true/>
 </dict>
 </plist>
-`, Label, html.EscapeString(bundle))
+`, Label, html.EscapeString(bundle), args)
+	if b, err := os.ReadFile(p); err == nil && string(b) == plist {
+		return nil // already so
+	}
 	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 		return err
 	}

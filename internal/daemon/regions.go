@@ -136,7 +136,7 @@ func (s *Service) LocateNodes(ctx context.Context, names []string, force bool) (
 		return nil, errorf(api.CodeUnsupported, "", "this core cannot fetch through a node")
 	}
 	if !s.core.Running() {
-		return nil, errorf(api.CodeUnavailable, "turn Linker on first", "Linker is off")
+		return nil, actFirst(errorf(api.CodeUnavailable, "turn Linker on first", "Linker is off"))
 	}
 	if len(names) == 0 {
 		s.mu.Lock()

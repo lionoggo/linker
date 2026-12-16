@@ -45,7 +45,8 @@ func (s *Service) noteFallback(groups []core.GroupState) {
 	for _, g := range groups {
 		if g.Type == "smart" && g.LastSwitch != nil {
 			seen[g.Name] = g.LastSwitch.At
-			if prev, ok := s.smartSeen[g.Name]; ok && !prev.Equal(g.LastSwitch.At) {
+			// A first pick (no member before) is not a switch to announce.
+			if prev, ok := s.smartSeen[g.Name]; ok && !prev.Equal(g.LastSwitch.At) && g.LastSwitch.From != "" {
 				s.noteSmart(g.Name, *g.LastSwitch)
 			}
 		}

@@ -266,3 +266,17 @@ func TestWindowsInstallerRejectsCLIOrTestExecutable(t *testing.T) {
 		t.Fatal("test exe accepted as service App")
 	}
 }
+
+func TestWindowsAuthenticatedContextStillCannotActivateCore(t *testing.T) {
+	ctx, _, _ := authenticatedTestContext(t, "authenticated test peer")
+	calls := 0
+	f := &filtered{Core: &fakeCore{}, requireConfigAuth: true, beforeConfig: windowsConfigPolicy, prepare: func(context.Context, []byte) (preparedConfig, error) { calls++; return preparedConfig{}, nil }}
+	for _, run := range []func(context.Context, []byte) error{f.CheckContext, f.StartContext} {
+		if err := run(ctx, []byte(`{}`)); err == nil || !strings.Contains(err.Error(), "not available") {
+			t.Fatal("Windows activation gate bypassed", err)
+		}
+	}
+	if calls != 0 {
+		t.Fatal("closed Windows gate reached file preparation")
+	}
+}

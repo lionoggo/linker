@@ -20,6 +20,7 @@ const (
 	PlaceholderPassphrase   = "YOUR_PASSPHRASE"
 	PlaceholderPreSharedKey = "YOUR_PRE_SHARED_KEY"
 	PlaceholderObfsPassword = "YOUR_OBFS_PASSWORD"
+	PlaceholderHeader       = "YOUR_HEADER_VALUE"
 )
 
 // WithPlaceholders returns a copy with every secret replaced by a
@@ -51,6 +52,7 @@ func (n Node) WithPlaceholders() Node {
 		st.Password = ph(st.Password, PlaceholderPassword)
 		n.ShadowTLS = &st
 	}
+	n.Transport = n.Transport.maskHeaders(PlaceholderHeader)
 	return n
 }
 

@@ -10,7 +10,9 @@ import (
 	"github.com/gofrs/uuid/v5"
 	"github.com/sagernet/sing-box/common/trafficcontrol"
 
+	"github.com/chenhg5/linker/internal/compile"
 	"github.com/chenhg5/linker/internal/core"
+	"github.com/chenhg5/linker/internal/profile"
 )
 
 var _ core.History = (*Core)(nil)
@@ -135,6 +137,11 @@ func trackerConnection(m *trafficcontrol.TrackerMetadata, closed bool) core.Conn
 	chain := make([]string, len(m.Chain))
 	for i, v := range m.Chain {
 		chain[len(m.Chain)-1-i] = v
+	}
+	// Routing identity is an immutable tracker fact, independent of bounded
+	// diagnostic notes, which may expire while a connection is still open.
+	if m.OutboundType == compile.TypeTailscaleDirect && len(chain) > 0 {
+		chain[len(chain)-1] = profile.PolicyDirect
 	}
 	var up, down int64
 	if m.Upload != nil {

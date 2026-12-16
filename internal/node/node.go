@@ -8,6 +8,8 @@ package node
 import (
 	"errors"
 	"fmt"
+	"slices"
+	"sort"
 	"strconv"
 	"strings"
 )
@@ -96,6 +98,80 @@ type Node struct {
 
 	// UDPOverTCP enables UoT for shadowsocks.
 	UDPOverTCP bool `yaml:"udp_over_tcp,omitempty" json:"udp_over_tcp,omitempty"`
+
+	// MissingCredentials marks a node restored from a backup without its
+	// password, UUID or key, with none on this computer to put back. It
+	// is kept (groups and rules stay as they were) but connects nowhere:
+	// it compiles to an outbound that refuses every connection, and no
+	// placeholder is ever sent to its server. MissingFields names what
+	// was left out (CredentialFields names); the mark is cleared once
+	// every one of them is given again (Supplies), never merely because
+	// the node would validate: socks, http and hysteria log in without
+	// credentials too.
+	MissingCredentials bool     `yaml:"missing_credentials,omitempty" json:"missing_credentials,omitempty"`
+	MissingFields      []string `yaml:"missing_fields,omitempty" json:"missing_fields,omitempty"`
+}
+
+// CredentialFields names the credential fields n has set: the fields a
+// backup without credentials leaves out.
+func (n Node) CredentialFields() []string {
+	out := []string{}
+	for k, v := range map[string]string{"password": n.Password, "uuid": n.UUID, "username": n.Username, "obfs_password": n.ObfsPassword, "plugin_opts": n.PluginOp,
+		"private_key": n.PrivateKey, "private_key_passphrase": n.PrivateKeyPassphrase} {
+		if v != "" {
+			out = append(out, k)
+		}
+	}
+	if t := n.Transport; t != nil {
+		if len(t.Headers) > 0 {
+			out = append(out, "transport.headers")
+		}
+		if t.Path != "" {
+			out = append(out, "transport.path")
+		}
+		if t.ServiceName != "" {
+			out = append(out, "transport.service_name")
+		}
+	}
+	if n.TLS != nil && n.TLS.Reality != nil {
+		if n.TLS.Reality.PublicKey != "" {
+			out = append(out, "tls.reality.public_key")
+		}
+		if n.TLS.Reality.ShortID != "" {
+			out = append(out, "tls.reality.short_id")
+		}
+	}
+	if w := n.WireGuard; w != nil {
+		if w.PrivateKey != "" {
+			out = append(out, "wireguard.private_key")
+		}
+		for i, p := range w.Peers {
+			if p.PreSharedKey != "" {
+				out = append(out, fmt.Sprintf("wireguard.peers.%d.pre_shared_key", i))
+			}
+		}
+	}
+	if n.ShadowTLS != nil && n.ShadowTLS.Password != "" {
+		out = append(out, "shadow_tls.password")
+	}
+	sort.Strings(out)
+	return out
+}
+
+// Supplies reports whether n has every one of the credential fields
+// missing (a marked node's MissingFields). Nothing named: false, so a
+// mark without a list is cleared only by giving the node again.
+func (n Node) Supplies(missing []string) bool {
+	if len(missing) == 0 {
+		return false
+	}
+	have := n.CredentialFields()
+	for _, f := range missing {
+		if !slices.Contains(have, f) {
+			return false
+		}
+	}
+	return true
 }
 
 // Transport is the V2Ray-style transport carried under the protocol.
@@ -177,17 +253,21 @@ func (n *Node) Validate() error {
 	if n.Port <= 0 || n.Port > 65535 {
 		return fmt.Errorf("node %q: port %d out of range", n.Name, n.Port)
 	}
+	// need: the credential checks apply. A node restored without its
+	// credentials skips only those (it connects nowhere until they are
+	// given); everything else is checked as usual.
+	need := !n.MissingCredentials
 	switch n.Type {
 	case TypeShadowsocks:
-		if n.Method == "" || n.Password == "" {
+		if n.Method == "" || (need && n.Password == "") {
 			return fmt.Errorf("node %q: shadowsocks needs method and password", n.Name)
 		}
 	case TypeVMess, TypeVLESS:
-		if n.UUID == "" {
+		if need && n.UUID == "" {
 			return fmt.Errorf("node %q: %s needs a uuid", n.Name, n.Type)
 		}
 	case TypeTrojan, TypeHysteria2, TypeAnyTLS:
-		if n.Password == "" {
+		if need && n.Password == "" {
 			return fmt.Errorf("node %q: %s needs a password", n.Name, n.Type)
 		}
 	case TypeHysteria:
@@ -195,11 +275,11 @@ func (n *Node) Validate() error {
 			return fmt.Errorf("node %q: hysteria needs up and down bandwidth (Mbps)", n.Name)
 		}
 	case TypeTUIC:
-		if n.UUID == "" {
+		if need && n.UUID == "" {
 			return fmt.Errorf("node %q: tuic needs a uuid", n.Name)
 		}
 	case TypeSnell:
-		if n.Password == "" {
+		if need && n.Password == "" {
 			return fmt.Errorf("node %q: snell needs a psk", n.Name)
 		}
 		switch n.Version {
@@ -216,18 +296,18 @@ func (n *Node) Validate() error {
 			return fmt.Errorf("node %q: snell v6 has no obfs", n.Name)
 		}
 	case TypeSSH:
-		if n.Username == "" {
+		if need && n.Username == "" {
 			return fmt.Errorf("node %q: ssh needs a username", n.Name)
 		}
 	case TypeWireGuard:
-		if err := n.WireGuard.validate(); err != nil {
+		if err := n.WireGuard.validate(need); err != nil {
 			return fmt.Errorf("node %q: %w", n.Name, err)
 		}
 	case TypeSOCKS, TypeHTTP:
 	default:
 		return fmt.Errorf("node %q: unsupported type %q", n.Name, n.Type)
 	}
-	if n.TLS != nil && n.TLS.Reality != nil && n.TLS.Reality.PublicKey == "" {
+	if need && n.TLS != nil && n.TLS.Reality != nil && n.TLS.Reality.PublicKey == "" {
 		return fmt.Errorf("node %q: reality needs a public key", n.Name)
 	}
 	for _, p := range n.Ports {
@@ -242,15 +322,17 @@ func (n *Node) Validate() error {
 		if st.Version != 2 && st.Version != 3 {
 			return fmt.Errorf("node %q: shadow_tls version %d, want 2 or 3", n.Name, st.Version)
 		}
-		if st.Password == "" || st.SNI == "" {
+		if (need && st.Password == "") || st.SNI == "" {
 			return fmt.Errorf("node %q: shadow_tls needs a password and an sni", n.Name)
 		}
 	}
 	return nil
 }
 
-func (w *WireGuard) validate() error {
-	if w == nil || w.PrivateKey == "" {
+// validate checks the WireGuard settings; the private key only with
+// needKey.
+func (w *WireGuard) validate(needKey bool) error {
+	if w == nil || (needKey && w.PrivateKey == "") {
 		return errors.New("wireguard needs a private key")
 	}
 	if len(w.LocalAddress) == 0 {
@@ -293,6 +375,35 @@ func PortRange(s string) (int, int, error) {
 	return a, b, nil
 }
 
+// Secrets lists the node's secret values, the ones Redacted masks, so a
+// log line that happens to contain one can have it masked too.
+func (n Node) Secrets() []string {
+	out := []string{n.UUID, n.Password, n.ObfsPassword, n.PrivateKey, n.PrivateKeyPassphrase}
+	if w := n.WireGuard; w != nil {
+		out = append(out, w.PrivateKey)
+		for _, p := range w.Peers {
+			out = append(out, p.PreSharedKey)
+		}
+	}
+	if n.ShadowTLS != nil {
+		out = append(out, n.ShadowTLS.Password)
+	}
+	if n.Transport != nil {
+		for k, v := range n.Transport.Headers {
+			if !strings.EqualFold(k, "Host") {
+				out = append(out, v)
+			}
+		}
+	}
+	kept := out[:0]
+	for _, v := range out {
+		if v != "" {
+			kept = append(kept, v)
+		}
+	}
+	return kept
+}
+
 // Redacted returns a copy with secrets masked, for logs and API output
 // where the caller did not ask for secrets.
 func (n Node) Redacted() Node {
@@ -321,5 +432,43 @@ func (n Node) Redacted() Node {
 		st.Password = mask(st.Password)
 		n.ShadowTLS = &st
 	}
+	n.Transport = n.Transport.maskHeaders("***")
 	return n
+}
+
+// SameDestination says whether a and b connect to the same place: the
+// same protocol, server, port, TLS server name and transport host. A
+// saved secret goes only to the same destination (a changed one needs
+// the secret given again).
+func SameDestination(a, b Node) bool {
+	sni := func(n Node) string {
+		if n.TLS == nil {
+			return ""
+		}
+		return n.TLS.SNI
+	}
+	host := func(n Node) string {
+		if n.Transport == nil {
+			return ""
+		}
+		return n.Transport.Host
+	}
+	return a.Type == b.Type && strings.EqualFold(a.Server, b.Server) && a.Port == b.Port && sni(a) == sni(b) && host(a) == host(b)
+}
+
+// maskHeaders is a copy of t with every header value but Host replaced
+// by placeholder: a header can carry a token (Authorization, a key).
+func (t *Transport) maskHeaders(placeholder string) *Transport {
+	if t == nil || len(t.Headers) == 0 {
+		return t
+	}
+	c := *t
+	c.Headers = make(map[string]string, len(t.Headers))
+	for k, v := range t.Headers {
+		if !strings.EqualFold(k, "Host") && v != "" {
+			v = placeholder
+		}
+		c.Headers[k] = v
+	}
+	return &c
 }

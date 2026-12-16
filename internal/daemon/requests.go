@@ -26,28 +26,39 @@ type requestLog struct {
 	cursor uint64            // the core's, for the next ClosedConnections
 	items  []core.Connection // oldest first, at most requestLimit
 	seen   map[string]bool   // IDs in items
+	// layers is, by ID, the layer of the rule each kept connection matched,
+	// taken from the config running when it was recorded (so a later
+	// config does not relabel it).
+	layers map[string]string
 }
 
 // add records closed connections, skipping ones already kept (a cursor
 // from another core run returns everything that core remembers), and
 // returns the ones that were new.
-func (l *requestLog) add(conns []core.Connection) (added []core.Connection) {
+func (l *requestLog) add(conns []core.Connection, layerOf func(rule string) string) (added []core.Connection) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.seen == nil {
 		l.seen = map[string]bool{}
+		l.layers = map[string]string{}
 	}
 	for _, c := range conns {
 		if c.ID == "" || l.seen[c.ID] {
 			continue
 		}
 		l.seen[c.ID] = true
+		if layerOf != nil {
+			if lay := layerOf(c.Rule); lay != "" {
+				l.layers[c.ID] = lay
+			}
+		}
 		l.items = append(l.items, c)
 		added = append(added, c)
 	}
 	if n := len(l.items) - requestLimit; n > 0 {
 		for _, c := range l.items[:n] {
 			delete(l.seen, c.ID)
+			delete(l.layers, c.ID)
 		}
 		l.items = append([]core.Connection(nil), l.items[n:]...)
 	}
@@ -58,6 +69,13 @@ func (l *requestLog) closed() []core.Connection {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return slices.Clone(l.items)
+}
+
+// layer is the layer recorded for a kept connection.
+func (l *requestLog) layer(id string) string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.layers[id]
 }
 
 // pollClosed fetches connections the core closed since the last call and
@@ -77,7 +95,7 @@ func (s *Service) pollClosed() []core.Connection {
 	s.reqs.mu.Lock()
 	s.reqs.cursor = next
 	s.reqs.mu.Unlock()
-	return s.reqs.add(conns)
+	return s.reqs.add(conns, s.layerOfRule)
 }
 
 // TrackRequests collects closed connections and counts usage every two
@@ -198,13 +216,17 @@ func (s *Service) Requests(v url.Values) (api.RequestList, error) {
 	if st, ok := s.core.(core.Stats); ok && s.core.Running() {
 		if conns, err := st.Connections(); err == nil {
 			for _, c := range conns {
-				all = append(all, toRequest(c, true))
+				r := toRequest(c, true)
+				r.Layer = s.layerOfRule(c.Rule)
+				all = append(all, r)
 			}
 		}
 		s.sampleUsage(time.Now()) // so a connection that just ended shows at once
 	}
 	for _, c := range s.reqs.closed() {
-		all = append(all, toRequest(c, false))
+		r := toRequest(c, false)
+		r.Layer = s.reqs.layer(c.ID) // as when it closed
+		all = append(all, r)
 	}
 	// A connection can be both open in one listing and closed in the
 	// next: keep the closed (final) record.

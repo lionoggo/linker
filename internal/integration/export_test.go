@@ -1,7 +1,9 @@
 package integration
 
 import (
+	"bytes"
 	"encoding/base64"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -76,6 +78,49 @@ func TestNodeShareAndExport(t *testing.T) {
 	}
 	if imported, err := node.ParseSubscription(b); err != nil || len(imported.Nodes) != 3 {
 		t.Fatalf("export does not import back: %v", err)
+	}
+
+	// The diagnostics report: a 0600 zip by default, JSON for a .json
+	// name or on stdout, never a node password.
+	var diag struct {
+		Output string `json:"output"`
+		Format string `json:"format"`
+		DryRun bool   `json:"dry_run"`
+	}
+	report := filepath.Join(dir, "report.zip")
+	if code, out, _ := h.run("diag", "export", "--output", report, "--dry-run"); code != cli.ExitDryRun || !strings.Contains(out, `"dry_run": true`) {
+		t.Fatalf("dry run: exit %d %s", code, out)
+	}
+	if _, err := os.Stat(report); err == nil {
+		t.Fatalf("dry run wrote %s", report)
+	}
+	h.ok(&diag, "diag", "export", "--output", report)
+	b, _ = os.ReadFile(report)
+	if diag.Format != "zip" || !bytes.HasPrefix(b, []byte("PK")) {
+		t.Fatalf("zip report: %+v", diag)
+	}
+	if fi, err := os.Stat(report); err != nil || (runtime.GOOS != "windows" && fi.Mode().Perm() != 0o600) {
+		t.Fatalf("report mode: %v %v", fi.Mode(), err)
+	}
+	h.ok(&diag, "diag", "export", "--output", filepath.Join(dir, "report.json"))
+	b, _ = os.ReadFile(filepath.Join(dir, "report.json"))
+	var full api.Diagnostics
+	if err := json.Unmarshal(b, &full); err != nil || diag.Format != "json" || len(full.Profile.Nodes) != 3 {
+		t.Fatalf("json report: %+v %v", diag, err)
+	}
+	if strings.Contains(string(b), ssSecret) || strings.Contains(string(b), subSecret) {
+		t.Fatalf("a node password is in the report:\n%s", b)
+	}
+	if code, _, errs := h.run("diag", "export", "--output", filepath.Join(dir, "report.txt")); code != cli.ExitUsage || !strings.Contains(errs, ".zip or a .json") {
+		t.Fatalf(".txt: exit %d %s", code, errs)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "report.txt")); err == nil {
+		t.Fatal("a .txt report was written")
+	}
+	var stdout api.Diagnostics
+	h.ok(&stdout, "diag", "export", "--output", "-")
+	if stdout.Version == "" || len(stdout.Profile.Nodes) != 3 {
+		t.Fatalf("report on stdout: %+v", stdout)
 	}
 
 	// Links, for chosen nodes; snell has no link and is skipped with a reason.

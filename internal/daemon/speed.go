@@ -154,12 +154,22 @@ func (s *Service) moveGroup(group, member, why string) {
 // PickBySpeed measures and moves every speed-picked group to its fastest
 // member.
 func (s *Service) PickBySpeed(ctx context.Context) (api.SpeedPick, error) {
+	return s.pickBySpeed(ctx, false)
+}
+
+// PreviewSpeedPicks measures like PickBySpeed and says which line each
+// speed-picked group would take, moving none (POST /v1/speed dry_run).
+func (s *Service) PreviewSpeedPicks(ctx context.Context) (api.SpeedPick, error) {
+	return s.pickBySpeed(ctx, true)
+}
+
+func (s *Service) pickBySpeed(ctx context.Context, dry bool) (api.SpeedPick, error) {
 	dl, ok := s.core.(core.Downloader)
 	if !ok {
 		return api.SpeedPick{}, errorf(api.CodeUnsupported, "", "this core cannot measure download speed")
 	}
 	if !s.core.Running() {
-		return api.SpeedPick{}, errorf(api.CodeUnavailable, "turn Linker on first", "Linker is off")
+		return api.SpeedPick{}, actFirst(errorf(api.CodeUnavailable, "turn Linker on first", "Linker is off"))
 	}
 	s.mu.Lock()
 	r, err := s.resolve(s.prof)
@@ -204,7 +214,7 @@ func (s *Service) PickBySpeed(ctx context.Context) (api.SpeedPick, error) {
 		s.mu.Lock()
 		cur := s.st.Selected[g.Name]
 		s.mu.Unlock()
-		if !slices.ContainsFunc(up, func(d core.Delay) bool { return d.Name == cur }) {
+		if !dry && !slices.ContainsFunc(up, func(d core.Delay) bool { return d.Name == cur }) {
 			s.moveGroup(g.Name, up[0].Name, fmt.Sprintf("current line did not answer; quickest answer %d ms", up[0].MS))
 		}
 		if len(up) > SpeedTop {
@@ -237,7 +247,9 @@ func (s *Service) PickBySpeed(ctx context.Context) (api.SpeedPick, error) {
 		}
 		s.event("speed", "%s: %d of %d lines answered; downloads: %s", g.Name, len(delays)-countErr(delays), len(cands), strings.Join(report, ", "))
 		picks[g.Name] = best
-		s.moveGroup(g.Name, best, fmt.Sprintf("fastest download, %d KB/s", bestBPS/1024))
+		if !dry {
+			s.moveGroup(g.Name, best, fmt.Sprintf("fastest download, %d KB/s", bestBPS/1024))
+		}
 	}
 	s.speed.mu.Lock()
 	for k, v := range measured {
@@ -247,6 +259,10 @@ func (s *Service) PickBySpeed(ctx context.Context) (api.SpeedPick, error) {
 		s.speed.speeds[k] = v
 	}
 	s.speed.saveLocked()
+	if dry {
+		s.speed.mu.Unlock()
+		return api.SpeedPick{Groups: picks, Speeds: measured, DryRun: true}, nil
+	}
 	s.speed.groups = picks
 	s.speed.last = time.Now()
 	s.speed.mu.Unlock()

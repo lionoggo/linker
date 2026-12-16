@@ -2,6 +2,7 @@ package node
 
 import (
 	"encoding/base64"
+	"encoding/json"
 	"strings"
 	"testing"
 )
@@ -229,5 +230,55 @@ func eq[T comparable](t *testing.T, got, want T) {
 	t.Helper()
 	if got != want {
 		t.Fatalf("got %v, want %v", got, want)
+	}
+}
+
+// Secrets lists exactly what Redacted masks.
+func TestSecretsMatchRedacted(t *testing.T) {
+	n := Node{Name: "a", Type: "vless", Server: "s", Port: 1, UUID: "u-1", Password: "p-1", ObfsPassword: "o-1", PrivateKey: "k-1",
+		WireGuard: &WireGuard{PrivateKey: "wk-1", Peers: []WireGuardPeer{{PreSharedKey: "psk-1"}}}, ShadowTLS: &ShadowTLS{Password: "st-1"}}
+	got := strings.Join(n.Secrets(), ",")
+	if got != "u-1,p-1,o-1,k-1,wk-1,psk-1,st-1" {
+		t.Fatal(got)
+	}
+	b, _ := json.Marshal(n.Redacted())
+	for _, s := range n.Secrets() {
+		if strings.Contains(string(b), s) {
+			t.Fatalf("Redacted keeps %q", s)
+		}
+	}
+	if len((Node{Name: "x"}).Secrets()) != 0 {
+		t.Fatal("empty node has secrets")
+	}
+}
+
+// A node restored without credentials skips only the credential checks.
+func TestValidateMissingCredentials(t *testing.T) {
+	ok := []Node{
+		{Name: "a", Type: TypeTrojan, Server: "192.0.2.1", Port: 443, MissingCredentials: true},
+		{Name: "b", Type: TypeWireGuard, Server: "192.0.2.1", Port: 51820, MissingCredentials: true, WireGuard: &WireGuard{LocalAddress: []string{"10.0.0.2/32"}, Peers: []WireGuardPeer{{PublicKey: "k"}}}},
+	}
+	for _, n := range ok {
+		if err := n.Validate(); err != nil {
+			t.Errorf("%s: %v", n.Name, err)
+		}
+	}
+	bad := []Node{
+		{Name: "c", Type: "nonsense", Server: "192.0.2.1", Port: 443, MissingCredentials: true},
+		{Name: "d", Type: TypeShadowsocks, Server: "192.0.2.1", Port: 443, MissingCredentials: true},                                                           // no method
+		{Name: "e", Type: TypeShadowsocks, Server: "192.0.2.1", Port: 443, Method: "aes-128-gcm", MissingCredentials: true, ShadowTLS: &ShadowTLS{Version: 3}}, // no sni
+	}
+	for _, n := range bad {
+		if err := n.Validate(); err == nil {
+			t.Errorf("%s accepted", n.Name)
+		}
+	}
+	n := Node{Name: "s", Type: TypeSOCKS, Server: "192.0.2.1", Port: 1080, MissingCredentials: true, MissingFields: []string{"password", "username"}}
+	if n.Supplies(n.MissingFields) || n.Supplies(nil) {
+		t.Fatal("supplies without the fields")
+	}
+	n.Username, n.Password = "u", "p"
+	if !n.Supplies(n.MissingFields) {
+		t.Fatal("does not supply with the fields")
 	}
 }

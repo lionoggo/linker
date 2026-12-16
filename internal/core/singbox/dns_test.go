@@ -23,6 +23,12 @@ import (
 // so tests never need the internet.
 func dnsStub(t *testing.T, addr string) string {
 	t.Helper()
+	listen, _ := startDNSStub(t, addr)
+	return listen
+}
+
+func startDNSStub(t *testing.T, addr string) (string, func() error) {
+	t.Helper()
 	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -38,7 +44,7 @@ func dnsStub(t *testing.T, addr string) string {
 	})}
 	go func() { _ = srv.ActivateAndServe() }()
 	t.Cleanup(func() { _ = srv.Shutdown() })
-	return pc.LocalAddr().String()
+	return pc.LocalAddr().String(), srv.Shutdown
 }
 
 // withoutTUN drops the TUN inbound from a compiled enhanced-mode config,

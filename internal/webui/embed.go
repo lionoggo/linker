@@ -19,3 +19,10 @@ func Handler() http.Handler {
 	}
 	return http.FileServer(http.FS(sub))
 }
+
+//go:embed login.html
+var login []byte
+
+// Login is the sign-in page of the LAN web UI (served by the daemon at
+// /login; standalone, so it loads before any session exists).
+func Login() []byte { return login }

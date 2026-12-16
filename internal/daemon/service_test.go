@@ -11,6 +11,7 @@ import (
 
 	"github.com/chenhg5/linker/internal/api"
 	"github.com/chenhg5/linker/internal/core"
+	"github.com/chenhg5/linker/internal/profile"
 	"github.com/chenhg5/linker/internal/sysproxy"
 )
 
@@ -324,6 +325,12 @@ func TestRouteApp(t *testing.T) {
 	if groups != 2 {
 		t.Fatalf("%d Auto groups, want 2 (all nodes, US)", groups)
 	}
+	// Both are smart groups: they choose per destination by themselves.
+	for _, g := range s.prof.Groups {
+		if strings.HasPrefix(g.Name, "Auto") && (g.Type != profile.GroupSmart || g.Pick != "" || (g.Name == "Auto US") != (g.Country == "US") || (g.Name == "Auto") != g.IncludeAll) {
+			t.Fatalf("automatic group %+v", g)
+		}
+	}
 	if _, err := s.RouteApp(api.AppRoute{Name: "ChatGPT", Via: "moon"}); err == nil {
 		t.Fatal("bad route accepted")
 	}
@@ -535,6 +542,7 @@ proxies:
 groups:
   - {name: Proxy, type: select, proxies: [tw-test, la-fast, jp, dead]}
   - {name: Auto, type: url-test, include_all: true}
+  - {name: Fastest, type: select, pick: speed, proxies: [tw-test, la-fast, jp, dead]}
 rules:
   - MATCH,Proxy
 `), 0o600); err != nil {
@@ -551,17 +559,25 @@ rules:
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The old Auto group becomes a smart one (it chooses per destination
+	// by itself); a speed-picked group of the user's stays one.
 	for _, g := range s.prof.Groups {
-		if g.Name == "Auto" && (g.Type != "select" || g.Pick != "speed") {
+		if g.Name == "Auto" && (g.Type != "smart" || g.Pick != "") {
 			t.Fatalf("old Auto group not migrated: %+v", g)
+		}
+		if g.Name == "Fastest" && (g.Type != "select" || g.Pick != "speed") {
+			t.Fatalf("user's speed group changed: %+v", g)
 		}
 	}
 	res, err := s.PickBySpeed(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.Groups["Auto"] != "la-fast" || c.selected["Auto"] != "la-fast" {
-		t.Fatalf("picked %q (selected %q), want la-fast: fastest download, not lowest latency", res.Groups["Auto"], c.selected["Auto"])
+	if _, ok := res.Groups["Auto"]; ok {
+		t.Fatalf("speed picking moved the smart Auto group: %+v", res.Groups)
+	}
+	if res.Groups["Fastest"] != "la-fast" || c.selected["Fastest"] != "la-fast" {
+		t.Fatalf("picked %q (selected %q), want la-fast: fastest download, not lowest latency", res.Groups["Fastest"], c.selected["Fastest"])
 	}
 	if _, ok := res.Speeds["dead"]; ok {
 		t.Fatal("a node that does not answer was downloaded from")
@@ -634,7 +650,7 @@ proxies:
   - {name: sub/la-fast, type: socks, server: 10.0.0.2, port: 1080}
 groups:
   - {name: Proxy, type: select, proxies: [tw-test, sub/la-fast]}
-  - {name: Auto, type: select, include_all: true, pick: speed}
+  - {name: Auto, type: select, pick: speed, proxies: [tw-test, sub/la-fast]}
 rules:
   - MATCH,Proxy
 `)

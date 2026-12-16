@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { api, type Delay, type Region, type Status, type Traffic } from "./api";
 import { usePoll } from "./components/ui";
+import { syncAccent } from "./theme";
 
 // App-wide state: daemon status and traffic (polled) and the latest latency results.
 interface AppState {
@@ -27,6 +28,11 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
     if (error) setDown((d) => (d ? { ...d, tries: d.tries + 1 } : { since: Date.now(), tries: 1 }));
     else setDown(undefined);
   }, [error]);
+  // The accent colour is Linker's: follow it (and hand over this
+  // browser's earlier choice once; see theme.ts).
+  useEffect(() => {
+    syncAccent(status, (accent) => api.patchSettings({ accent }));
+  }, [status?.accent, status?.accent_chosen]); // eslint-disable-line react-hooks/exhaustive-deps
   const offline = !!error && (!status || (!!down && (down.tries >= 3 || Date.now() - down.since > 4000)));
   const { data: traffic } = usePoll(api.traffic, 1000);
   // Measured exit countries fill in after Linker turns on; poll gently.

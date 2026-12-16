@@ -89,7 +89,11 @@ type ClashConfig struct {
 	// Hosts and DNS are kept as YAML nodes: their key order matters.
 	Hosts yaml.Node `yaml:"hosts"`
 	DNS   struct {
-		NameserverPolicy yaml.Node `yaml:"nameserver-policy"`
+		NameserverPolicy yaml.Node            `yaml:"nameserver-policy"`
+		FakeIPFilter     []string             `yaml:"fake-ip-filter"`
+		RespectRules     bool                 `yaml:"respect-rules"`
+		PreferH3         bool                 `yaml:"prefer-h3"`
+		Other            map[string]yaml.Node `yaml:",inline"`
 	} `yaml:"dns"`
 }
 

@@ -227,3 +227,160 @@ func TestProfileMigrationTools(t *testing.T) {
 		t.Fatal("wrong migration routes")
 	}
 }
+
+func TestBoundedReadTools(t *testing.T) {
+	var paths []string
+	call := func(_ context.Context, method, path string, in, out any) error {
+		paths = append(paths, method+" "+path)
+		*(out.(*json.RawMessage)) = json.RawMessage(`{}`)
+		return nil
+	}
+	run(t, call,
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_nodes","arguments":{"source":"subscription:air","q":"JP","limit":20}}}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"list_nodes","arguments":{}}}`,
+		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"status","arguments":{"brief":true}}}`,
+		`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"status","arguments":{"brief":false}}}`,
+	)
+	want := []string{"GET /v1/nodes?limit=20&q=JP&source=subscription%3Aair", "GET /v1/nodes", "GET /v1/status?brief=true", "GET /v1/status"}
+	if strings.Join(paths, "|") != strings.Join(want, "|") {
+		t.Fatalf("%q", paths)
+	}
+}
+
+// A query tool's arguments must not stick to its path for later calls.
+func TestQueryToolsDoNotKeepArguments(t *testing.T) {
+	var paths []string
+	call := func(_ context.Context, method, path string, in, out any) error {
+		paths = append(paths, path)
+		*(out.(*json.RawMessage)) = json.RawMessage(`{}`)
+		return nil
+	}
+	run(t, call,
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_requests","arguments":{"host":"a.example"}}}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"list_requests","arguments":{"host":"b.example"}}}`,
+		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"list_requests","arguments":{}}}`,
+	)
+	if strings.Join(paths, "|") != "/v1/requests?host=a.example|/v1/requests?host=b.example|/v1/requests" {
+		t.Fatalf("%q", paths)
+	}
+}
+
+func TestProfileRouterAndUpdateTools(t *testing.T) {
+	type sent struct {
+		call string
+		body map[string]any
+	}
+	var got []sent
+	call := func(_ context.Context, method, path string, in, out any) error {
+		body, _ := in.(map[string]any)
+		got = append(got, sent{method + " " + path, body})
+		*(out.(*json.RawMessage)) = json.RawMessage(`{"ok":true}`)
+		return nil
+	}
+	res := run(t, call,
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_profile","arguments":{}}}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"check_profile","arguments":{"yaml":"mode: rule\n"}}}`,
+		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"import_clash_profile","arguments":{"yaml":"proxies: []\n","dry_run":true,"override":["mode"]}}}`,
+		`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"cancel_update","arguments":{}}}`,
+		`{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"set_router_mode","arguments":{"enabled":true,"interfaces":["br-lan"],"dry_run":true}}}`,
+	)
+	want := []string{"GET /v1/profile", "POST /v1/profile/check", "POST /v1/profile/import-clash", "POST /v1/update/cancel", "POST /v1/gateway"}
+	if len(got) != len(want) {
+		t.Fatal(got)
+	}
+	for i, w := range want {
+		if got[i].call != w {
+			t.Fatalf("call %d: %s, want %s", i, got[i].call, w)
+		}
+	}
+	// get_profile never asks for secrets.
+	if got[0].call != "GET /v1/profile" {
+		t.Fatal(got[0])
+	}
+	if got[1].body["yaml"] != "mode: rule\n" {
+		t.Fatal(got[1].body)
+	}
+	if b := got[2].body; b["yaml"] != "proxies: []\n" || b["dry_run"] != true || len(b["override"].([]any)) != 1 {
+		t.Fatal(b)
+	}
+	if b := got[4].body; b["enabled"] != true || b["dry_run"] != true || b["interfaces"].([]any)[0] != "br-lan" {
+		t.Fatal(b)
+	}
+	for _, r := range res {
+		if r["result"].(map[string]any)["isError"] != false {
+			t.Fatal(r)
+		}
+	}
+}
+
+func TestNewToolAnnotations(t *testing.T) {
+	want := map[string]bool{"get_profile": true, "check_profile": true, "import_clash_profile": false, "cancel_update": false, "set_router_mode": false}
+	for _, tl := range tools {
+		ro, ok := want[tl.Name]
+		if !ok {
+			continue
+		}
+		delete(want, tl.Name)
+		if got, _ := tl.Annotations["readOnlyHint"].(bool); got != ro {
+			t.Errorf("%s readOnlyHint = %v, want %v", tl.Name, got, ro)
+		}
+	}
+	if len(want) != 0 {
+		t.Fatalf("missing tools: %v", want)
+	}
+	for _, tl := range tools {
+		if tl.Name == "set_router_mode" && tl.Annotations["destructiveHint"] != true {
+			t.Error("set_router_mode changes every LAN device's route: mark it destructive")
+		}
+	}
+}
+
+func TestRemoveToolsIfExists(t *testing.T) {
+	var bodies []map[string]any
+	call := func(_ context.Context, method, path string, in, out any) error {
+		bodies = append(bodies, in.(map[string]any))
+		return &api.Error{Code: api.CodeNotFound, Message: "no group \"G\""}
+	}
+	res := run(t, call,
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"remove_group","arguments":{"name":"G","if_exists":true}}}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"remove_group","arguments":{"name":"G"}}}`,
+	)
+	if _, sent := bodies[0]["if_exists"]; sent {
+		t.Fatal("if_exists went to the daemon")
+	}
+	first := res[0]["result"].(map[string]any)
+	if first["isError"] != false || !strings.Contains(first["content"].([]any)[0].(map[string]any)["text"].(string), `"changed":false`) {
+		t.Fatal(first)
+	}
+	if res[1]["result"].(map[string]any)["isError"] != true {
+		t.Fatal(res[1])
+	}
+}
+
+// get_logs forwards only its own arguments: a stray follow would turn the
+// call into an endless stream.
+func TestGetLogsForwardsOnlyItsArguments(t *testing.T) {
+	var got string
+	run(t, func(ctx context.Context, method, path string, in, out any) error {
+		got = path
+		*(out.(*json.RawMessage)) = []byte(`{"logs":[],"next":0,"level":"info"}`)
+		return nil
+	}, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_logs","arguments":{"level":"warn","q":"tokyo","limit":5,"follow":true}}}`)
+	if !strings.HasPrefix(got, "/v1/logs?") || strings.Contains(got, "follow") || !strings.Contains(got, "level=warn") || !strings.Contains(got, "limit=5") || !strings.Contains(got, "q=tokyo") {
+		t.Fatalf("path %q", got)
+	}
+}
+
+// set_webdav never passes a password or passphrase on, whatever it is sent.
+func TestSetWebDAVDropsSecrets(t *testing.T) {
+	var got map[string]any
+	run(t, func(ctx context.Context, method, path string, in, out any) error {
+		b, _ := json.Marshal(in)
+		_ = json.Unmarshal(b, &got)
+		*(out.(*json.RawMessage)) = []byte(`{}`)
+		return nil
+	}, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"set_webdav","arguments":{"url":"https://dav.example.com/x","password":"pw","passphrase":"pp","clear_password":true}}}`)
+	if got["url"] != "https://dav.example.com/x" || got["password"] != nil || got["passphrase"] != nil || got["clear_password"] != nil {
+		t.Fatalf("sent %v", got)
+	}
+}

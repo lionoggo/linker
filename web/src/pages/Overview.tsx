@@ -1,5 +1,5 @@
 import { changeText } from "../errors";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { ArrowDown, ArrowRight, ArrowUp, ClipboardPaste, Globe2, Loader2, Power, Rss, Search, Zap } from "lucide-react";
 import { api, type Change, type Explanation, type Traffic } from "../api";
 import { goTo, useApp } from "../state";
@@ -15,6 +15,11 @@ export default function Overview() {
   const { t } = useT();
   const [busy, setBusy] = useState(false);
   const [dialog, setDialog] = useState<"import" | "sub">();
+  // On a server's service there is no system proxy: other devices use Linker.
+  const [server, setServer] = useState(false);
+  useEffect(() => {
+    api.appInfo().then((v) => setServer(!!v?.server));
+  }, []);
   const [subURL, setSubURL] = useState("");
   if (!status) return null;
   const sp = status.system_proxy;
@@ -92,11 +97,17 @@ export default function Overview() {
                 <Segmented value={status.mode} options={modes} onChange={(m) => act(() => api.setMode(m))} />
                 <span className="hidden text-[12px] text-muted xl:inline">{t(`ov.mode.${status.mode}.hint`)}</span>
               </div>
-              <label className="flex items-center gap-2.5" title={spUnsupported ? undefined : t("ov.sysproxy.hint")}>
-                <span className="text-[13px]">{t("ov.sysproxy")}</span>
-                {spUnsupported && <span className="max-w-[260px] text-[11.5px] leading-snug text-muted">{t("ov.sysproxyNA", { addr: status.listen })}</span>}
-                <Switch label={t("ov.sysproxy")} on={!!sp?.enabled && status.running} disabled={spUnsupported} onChange={(v) => act(() => api.systemProxy(v))} />
-              </label>
+              {server ? (
+                <button className="max-w-[300px] text-right text-[12px] leading-snug text-muted hover:text-fg" onClick={() => goTo("devices")} data-server-proxy>
+                  {t("ov.server")}
+                </button>
+              ) : (
+                <label className="flex items-center gap-2.5" title={spUnsupported ? undefined : t("ov.sysproxy.hint")}>
+                  <span className="text-[13px]">{t("ov.sysproxy")}</span>
+                  {spUnsupported && <span className="max-w-[260px] text-[11.5px] leading-snug text-muted">{t("ov.sysproxyNA", { addr: status.listen })}</span>}
+                  <Switch label={t("ov.sysproxy")} on={!!sp?.enabled && status.running} disabled={spUnsupported} onChange={(v) => act(() => api.systemProxy(v))} />
+                </label>
+              )}
             </div>
           </section>
 
@@ -121,10 +132,10 @@ export default function Overview() {
                 return (
                   <button
                     key={g.name}
-                    onClick={() => goTo("policies")}
+                    onClick={() => goTo("locations:groups")}
                     className="card flex items-center gap-3 p-3.5 text-left transition-shadow hover:shadow-[0_0_0_1px_rgb(var(--accent)/0.5)]"
                   >
-                    <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-accent/10 text-accent">
+                    <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-accent/10 text-accent-ink">
                       <Globe2 size={17} />
                     </div>
                     <div className="min-w-0 flex-1">
@@ -204,7 +215,7 @@ function GetStarted({ onImport, onSub }: { onImport: () => void; onSub: () => vo
       <ol className="mt-4 grid gap-3 md:grid-cols-3">
         {steps.map((s) => (
           <li key={s.n} className="flex flex-col rounded-lg border border-line p-4">
-            <div className="flex h-6 w-6 items-center justify-center rounded-full bg-accent/10 text-[12px] font-semibold text-accent">{s.n}</div>
+            <div className="flex h-6 w-6 items-center justify-center rounded-full bg-accent/10 text-[12px] font-semibold text-accent-ink">{s.n}</div>
             <div className="mt-2 font-medium">{s.title}</div>
             <div className="mt-1 flex-1 text-[12px] text-muted">{s.body}</div>
             {s.action && <div className="mt-3">{s.action}</div>}

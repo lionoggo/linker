@@ -12,6 +12,24 @@ import (
 // ErrNotRunning is returned by operations that need a running core.
 var ErrNotRunning = errors.New("core is not running")
 
+// NamedDNSCapability is advertised by cores that preserve the semantics of
+// Linker's compiled named DNS resolvers, including on a group switch.
+type NamedDNSCapability interface {
+	SupportsNamedDNS() bool
+}
+
+// DNSReloadSuspender closes listeners without undoing an enhanced-mode
+// DNS takeover after a failed named DNS configuration replacement.
+type DNSReloadSuspender interface {
+	SuspendDNSReload() error
+}
+
+// RunningQuerier distinguishes a stopped core from one whose status could
+// not be read, for changes that must not leave stale listeners serving.
+type RunningQuerier interface {
+	RunningContext(context.Context) (bool, error)
+}
+
 // Core is a running proxy engine.
 type Core interface {
 	// Name identifies the core implementation, e.g. "sing-box".
@@ -34,6 +52,13 @@ type Core interface {
 	Test(ctx context.Context, names []string, url string, timeout time.Duration) ([]Delay, error)
 }
 
+// RuleChecker is a Core that, while it checks a config, says how it
+// names the config's route rules: for each, in order, the text it gives
+// in Connection.Rule when a connection matched that rule.
+type RuleChecker interface {
+	CheckRules(config []byte) ([]string, error)
+}
+
 // GroupState is the live state of one policy group.
 type GroupState struct {
 	Name string `json:"name"`
@@ -41,7 +66,10 @@ type GroupState struct {
 	// Strategy of a load-balance group: round-robin or consistent-hashing.
 	Strategy string   `json:"strategy,omitempty"`
 	Members  []string `json:"members"`
-	Selected string   `json:"selected"`
+	// MemberCount is len(Members) where Members was left out
+	// (GET /v1/status?brief=true).
+	MemberCount int    `json:"member_count,omitempty"`
+	Selected    string `json:"selected"`
 	// Now is the member traffic actually uses after following nested groups.
 	Now string `json:"now,omitempty"`
 	// Unhealthy maps the members of a fallback group that are down to the
@@ -51,6 +79,20 @@ type GroupState struct {
 	Scores map[string]MemberScore `json:"scores,omitempty"`
 	// LastSwitch is a smart group's latest move to another member.
 	LastSwitch *GroupSwitch `json:"last_switch,omitempty"`
+	// SiteMoves is how many destinations a smart group moved to another
+	// member in the last hour (each site keeps its own best member): a
+	// count, never which sites.
+	SiteMoves int `json:"site_moves,omitempty"`
+	// Country is the profile's country for a group of every line that
+	// exits there (an ISO code); Picked says its members are listed by
+	// hand (no subscriptions, filter, country or every line). Both come
+	// from the profile, not the core. Picked is false when the group
+	// sets anything besides its type and members.
+	Country string `json:"country,omitempty"`
+	Picked  bool   `json:"picked,omitempty"`
+	// Proxies are a picked group's members as the profile lists them
+	// (before overrides or lines_from/lines_off).
+	Proxies []string `json:"proxies,omitempty"`
 }
 
 // MemberScore is how a smart group rates a member, from recent real
@@ -93,6 +135,22 @@ type Delay struct {
 	// ErrorCode says what kind of failure Error is (api.Reasons, delay.*);
 	// the daemon sets it.
 	ErrorCode string `json:"error_code,omitempty"`
+}
+
+// LogLine is one line of a core's log: its level (trace, debug, info,
+// warn, error, fatal or panic) and text without colors or timestamp.
+type LogLine struct {
+	Time  time.Time `json:"time"`
+	Level string    `json:"level"`
+	Text  string    `json:"text"`
+	// Cut is set when Text was cut to MaxLogLine (CutLogLine).
+	Cut bool `json:"cut,omitempty"`
+}
+
+// LogSource is implemented by cores that hand their log lines, every
+// level, to a sink (nil stops it). Filtering by level is the caller's.
+type LogSource interface {
+	SetLogSink(func(LogLine))
 }
 
 // Stats is implemented by cores that can report traffic and connections.
@@ -210,4 +268,50 @@ type DNSRecord struct {
 	Type string `json:"type"`
 	TTL  uint32 `json:"ttl"`
 	Data string `json:"data"`
+}
+
+// GroupProber is a Core that can probe one destination through every
+// member of a smart group (linker group probe).
+type GroupProber interface {
+	// ProbeGroup times reaching dest (host:port) through each member of
+	// smart group group, and says which member the group uses for it
+	// now. With dryRun nothing is dialed.
+	ProbeGroup(ctx context.Context, group, dest string, dryRun bool) (GroupProbe, error)
+}
+
+// ErrNotSmart is returned by ProbeGroup for a group that is not smart.
+var ErrNotSmart = errors.New("not a smart group")
+
+// GroupProbe is the result of ProbeGroup.
+type GroupProbe struct {
+	Group string `json:"group"`
+	Dest  string `json:"dest"`
+	// Key is what the group scores the destination by: a registrable
+	// domain, a full name (wildcard DNS such as sslip.io) or an IP prefix.
+	Key string `json:"key"`
+	// Kind is what was timed: "tls" (a handshake, the certificate checked
+	// when dest has a name) or "http" (port 80: the first byte of a HEAD
+	// answer).
+	Kind string `json:"kind"`
+	// Pick is the member the group uses for the destination now, and
+	// PickReason why ("" when the group has no member yet).
+	Pick       string `json:"pick,omitempty"`
+	PickReason string `json:"pick_reason,omitempty"`
+	// Fastest is the member with the shortest time ("" in a dry run or
+	// when every member failed).
+	Fastest string             `json:"fastest,omitempty"`
+	Members []GroupProbeMember `json:"members"`
+	DryRun  bool               `json:"dry_run,omitempty"`
+}
+
+// GroupProbeMember is one member's result, fastest first; failed after.
+type GroupProbeMember struct {
+	Member string `json:"member"`
+	MS     int    `json:"ms,omitempty"`
+	Error  string `json:"error,omitempty"`
+	// Score is the member's score for the destination (its own results
+	// there when it has enough, else the group's), and Down whether it is
+	// down for it.
+	Score int  `json:"score"`
+	Down  bool `json:"down,omitempty"`
 }

@@ -141,7 +141,7 @@ func TestManagerDrivesTunnel(t *testing.T) {
 	t.Cleanup(func() { _ = m.Close(); _ = host.StopVPN() })
 
 	st := call(t, m, "GET", "/v1/status", nil)
-	if f, _ := st["features"].(map[string]any); f["platform"] != "ios" || f["network_audit"] == true {
+	if f, _ := st["features"].(map[string]any); f["platform"] != "ios" || f["network_audit"] == true || f["unlock"] != false {
 		t.Fatalf("features: %v", st["features"])
 	}
 	if st["running"] == true {
@@ -319,5 +319,153 @@ func TestProxyInsteadOfTUN(t *testing.T) {
 	}
 	if _, err := proxyInsteadOfTUN([]byte(`{"inbounds":[]}`), 7890); err == nil {
 		t.Fatal("no TUN accepted")
+	}
+}
+
+func TestParseDNSServers(t *testing.T) {
+	got, err := parseDNSServers(`["192.168.1.1", "fe80::1%wlan0", "not an address", "2001:db8::53"]`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var s []string
+	for _, a := range got {
+		s = append(s, a.String())
+	}
+	want := "192.168.1.1:53 [fe80::1%wlan0]:53 [2001:db8::53]:53"
+	if strings.Join(s, " ") != want {
+		t.Fatalf("got %v, want %s", s, want)
+	}
+	if none, err := parseDNSServers(""); err != nil || len(none) != 0 {
+		t.Fatalf("empty: %v %v", none, err)
+	}
+	if _, err := parseDNSServers("{"); err == nil {
+		t.Fatal("bad JSON accepted")
+	}
+}
+
+// Fixture secrets for the overrides test: never real.
+const (
+	ovPassword = "LkOvPw-3f7"
+	ovHeader   = "Bearer LkOvHdr-9q2"
+)
+
+const overridesProfile = `
+mode: rule
+groups:
+  - {name: Proxy, type: select, proxies: [DIRECT, REJECT]}
+rules:
+  - DOMAIN-SUFFIX,old.example,REJECT
+  - MATCH,Proxy
+overrides:
+  - name: Mine
+    scope: all
+    nodes:
+      add:
+        - {name: TLS node, type: trojan, server: t.example.com, port: 443, password: ` + ovPassword + `, tls: {enabled: true, sni: t.example.com}, transport: {type: ws, path: /ws}}
+      patch:
+        - {match: "^TLS node$", set: {transport.headers: {Authorization: "` + ovHeader + `"}}}
+    rules:
+      prepend: ["DOMAIN-SUFFIX,mine.example,DIRECT"]
+      delete: ["DOMAIN-SUFFIX,old.example,REJECT"]
+  - name: Waiting
+    scope: subscription:gone
+    enabled: false
+    rules:
+      append: ["DOMAIN-SUFFIX,later.example,DIRECT"]
+`
+
+// The phone apps show overrides read-only through Call: the list with its
+// state, the rules an override adds or takes out, and never a secret.
+func TestOverridesReadOnlyThroughCall(t *testing.T) {
+	dir, err := os.MkdirTemp("", "lk")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	m, err := NewManager(dir, &fakeHost{t: t, dir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = m.Close() })
+	prof := call(t, m, "GET", "/v1/profile", nil)
+	call(t, m, "PUT", "/v1/profile", map[string]any{"yaml": overridesProfile, "revision": prof["revision"]})
+
+	noSecrets := func(where string, res *Response) {
+		t.Helper()
+		for _, s := range []string{ovPassword, ovHeader, "LkOvHdr-9q2"} {
+			if strings.Contains(string(res.Body), s) {
+				t.Fatalf("%s shows a secret: %s", where, res.Body)
+			}
+		}
+	}
+	res, err := m.Call("GET", "/v1/overrides", nil)
+	if err != nil || res.Status != http.StatusOK {
+		t.Fatalf("GET /v1/overrides: %v %d %s", err, res.Status, res.Body)
+	}
+	noSecrets("GET /v1/overrides", res)
+	var list struct {
+		Overrides []struct {
+			Name    string `json:"name"`
+			Scope   string `json:"scope"`
+			Enabled *bool  `json:"enabled"`
+			Active  bool   `json:"active"`
+			Nodes   struct {
+				Add   []map[string]any `json:"add"`
+				Patch []struct {
+					Set map[string]any `json:"set"`
+				} `json:"patch"`
+			} `json:"nodes"`
+			Warnings []struct {
+				Code string `json:"code"`
+			} `json:"warnings"`
+		} `json:"overrides"`
+	}
+	if err := json.Unmarshal(res.Body, &list); err != nil {
+		t.Fatal(err)
+	}
+	if len(list.Overrides) != 2 {
+		t.Fatalf("overrides: %s", res.Body)
+	}
+	mine, waiting := list.Overrides[0], list.Overrides[1]
+	if mine.Name != "Mine" || mine.Scope != "all" || !mine.Active || mine.Enabled != nil {
+		t.Fatalf("Mine: %+v", mine)
+	}
+	if len(mine.Nodes.Add) != 1 || mine.Nodes.Add[0]["password"] != "***" {
+		t.Fatalf("added node: %v", mine.Nodes.Add)
+	}
+	if h, _ := mine.Nodes.Patch[0].Set["transport.headers"].(map[string]any); h["Authorization"] != "***" {
+		t.Fatalf("patch headers: %v", mine.Nodes.Patch[0].Set)
+	}
+	if waiting.Name != "Waiting" || waiting.Active || waiting.Enabled == nil || *waiting.Enabled {
+		t.Fatalf("Waiting: %+v", waiting)
+	}
+
+	// The rules screen: a rule the override takes out is marked, and its
+	// own rule sits before the next rule in force (MATCH, index 1, since
+	// rule 0 is taken out).
+	res, err = m.Call("GET", "/v1/rules", nil)
+	if err != nil || res.Status != http.StatusOK {
+		t.Fatalf("GET /v1/rules: %v %d %s", err, res.Status, res.Body)
+	}
+	noSecrets("GET /v1/rules", res)
+	var rules struct {
+		Rules []struct {
+			Line      string `json:"line"`
+			RemovedBy string `json:"removed_by"`
+		} `json:"rules"`
+		Overrides []struct {
+			Line     string `json:"line"`
+			Override string `json:"override"`
+			Before   int    `json:"before"`
+		} `json:"overrides"`
+	}
+	if err := json.Unmarshal(res.Body, &rules); err != nil {
+		t.Fatal(err)
+	}
+	if len(rules.Rules) != 2 || rules.Rules[0].RemovedBy != "Mine" || rules.Rules[1].RemovedBy != "" {
+		t.Fatalf("rules: %s", res.Body)
+	}
+	if len(rules.Overrides) != 1 || rules.Overrides[0].Override != "Mine" || rules.Overrides[0].Before != 1 || !strings.Contains(rules.Overrides[0].Line, "mine.example") {
+		t.Fatalf("override rules: %s", res.Body)
 	}
 }

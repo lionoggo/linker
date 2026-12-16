@@ -36,6 +36,12 @@ const (
 	// smartMaxFailures real connection failures in a row take a member
 	// down until something gets through again.
 	smartMaxFailures = 3
+	// smartRates download speeds are kept per member; smartRateRef
+	// (bytes/s) is the speed that leaves a score as it is. A faster member
+	// scores up to a third more, a slower one down to a third less. With
+	// no speed known the score is unchanged.
+	smartRates   = 8
+	smartRateRef = 2 << 20
 )
 
 // smartResult is one connection or health check through a member.
@@ -44,25 +50,53 @@ type smartResult struct {
 	ok   bool
 	ms   int  // how long it took, when ok
 	test bool // a health check, not a real connection
+	// dialed: a TCP connection that opened, before anything came back.
+	// Many protocols open before the far end is reached, so it does not
+	// end a run of failures; the first byte back does (smart.confirm).
+	dialed bool
 }
 
-// smartHistory is what a smart group knows about one member.
+// smartRate is a download speed seen on a long connection.
+type smartRate struct {
+	at  time.Time
+	bps float64
+}
+
+// smartHistory is what a smart group knows about one member (over the
+// group, or for one destination).
 type smartHistory struct {
-	results    []smartResult // oldest first, at most smartSamples
+	results    []smartResult // oldest first, at most limit (0: smartSamples)
+	rates      []smartRate   // oldest first, at most smartRates
 	failures   int           // real connection failures in a row
+	failDests  []string      // the destinations of those failures (smart.result counts each once)
 	testFailed bool          // the latest health check failed
+	limit      int
+}
+
+// addRate records a download speed.
+func (h *smartHistory) addRate(r smartRate) {
+	h.rates = append(h.rates, r)
+	if len(h.rates) > smartRates {
+		h.rates = append(h.rates[:0:0], h.rates[len(h.rates)-smartRates:]...)
+	}
 }
 
 // add records a result: a success clears the failure streak and a failed
 // health check; a failed check or connection is remembered as such.
 func (h *smartHistory) add(r smartResult) {
+	limit := h.limit
+	if limit <= 0 {
+		limit = smartSamples
+	}
 	h.results = append(h.results, r)
-	if len(h.results) > smartSamples {
-		h.results = append(h.results[:0:0], h.results[len(h.results)-smartSamples:]...)
+	if len(h.results) > limit {
+		h.results = append(h.results[:0:0], h.results[len(h.results)-limit:]...)
 	}
 	switch {
+	case r.ok && r.dialed:
+		h.testFailed = false
 	case r.ok:
-		h.failures, h.testFailed = 0, false
+		h.failures, h.testFailed, h.failDests = 0, false, nil
 	case r.test:
 		h.testFailed = true
 	default:
@@ -99,9 +133,10 @@ type smartScore struct {
 	Weight   float64 // the weight of the results, about how many recent ones
 	Samples  int     // results kept
 	Down     bool
-	DownCode string // why it is down: smartDownFailures or smartDownCheck
-	Failures int    // real connection failures in a row
-	Why      string // why it is down, in English
+	DownCode string  // why it is down: smartDownFailures or smartDownCheck
+	Failures int     // real connection failures in a row
+	Why      string  // why it is down, in English
+	Rate     float64 // weighted download speed of long connections, bytes/s; 0 when none
 }
 
 // Few says there are too few recent results for a success rate to mean
@@ -140,23 +175,52 @@ func (h *smartHistory) score(now time.Time) smartScore {
 		latency = s.Latency
 	}
 	s.Score = 100 * s.Smoothed * s.Smoothed * smartLatencyRef / (smartLatencyRef + latency)
+	var w float64
+	if s.Rate, w = h.rate(now); s.Rate > 0 {
+		// 0.5 + 0.5·R/(R+ref) is 0.75 at the reference speed: divided by
+		// that, between ⅔ and 4⁄3. Old speeds fade: with less than one
+		// fresh speed's weight, the factor moves toward 1 in proportion.
+		f := (0.5 + 0.5*s.Rate/(s.Rate+smartRateRef)) / 0.75
+		s.Score *= 1 + (f-1)*min(w, 1)
+	}
 	return s
+}
+
+// rate is the weighted mean download speed of long connections, weighed
+// like results, and the total weight (about how many recent speeds); 0
+// when none.
+func (h *smartHistory) rate(now time.Time) (bps, weight float64) {
+	var sum float64
+	for _, r := range h.rates {
+		x := math.Pow(0.5, float64(max(now.Sub(r.at), 0))/float64(smartHalfLife))
+		weight += x
+		sum += x * r.bps
+	}
+	if weight == 0 {
+		return 0, 0
+	}
+	return sum / weight, weight
 }
 
 // smartMove is why decide changed the member.
 type smartMove int
 
 const (
-	smartStay     smartMove = iota
-	smartFailover           // the current member is down
-	smartBetter             // another member scores clearly better
+	smartStay      smartMove = iota
+	smartFailover            // the current member is down
+	smartBetter              // another member scores clearly better
+	smartFirst               // the group had no member yet: the first that tested good
+	smartTested              // the current member is not tested yet; another tested good
+	smartConnected           // nothing tested yet: the first member a connection got through
 )
 
 // smartDecide picks the member to use: cur is the current one (-1: none
-// yet), last when the group last switched. A member that is down is left
-// at once for the best member that is not; otherwise the group moves only
-// after the cooldown, to a member scoring at least 15% and 5 points more.
-// Members not scored yet are only picked when nothing else is up.
+// yet), last when the group last switched. With no member yet, it takes
+// the best member that tested good, and otherwise stays undecided (-1): it
+// never picks a member nothing got through. A member that is down, or not
+// tested yet while another tested good, is left at once for the best that
+// tested good; otherwise the group moves only after the cooldown, to a
+// member scoring at least 15% and 5 points more.
 func smartDecide(cur int, scores []smartScore, now, last time.Time) (int, smartMove) {
 	if len(scores) == 0 {
 		return -1, smartStay
@@ -170,33 +234,26 @@ func smartDecide(cur int, scores []smartScore, now, last time.Time) (int, smartM
 			best = i
 		}
 	}
-	if best < 0 { // nothing scored and up: the first member not down
-		for i, s := range scores {
-			if !s.Down {
-				best = i
-				break
-			}
-		}
-	}
 	if cur < 0 || cur >= len(scores) {
 		if best < 0 {
-			return 0, smartStay
+			return -1, smartStay
 		}
-		return best, smartStay
+		return best, smartFirst
 	}
 	c := scores[cur]
 	if c.Down {
 		if best < 0 || best == cur {
-			return cur, smartStay // everything is down: keep trying this one
+			return cur, smartStay // nothing else tested good: keep trying this one
 		}
 		return best, smartFailover
 	}
-	if best < 0 || best == cur || !scores[best].Known || now.Sub(last) < smartCooldown {
-		return cur, smartStay
-	}
 	if !c.Known {
-		// The current member has no results yet (the group just started
-		// and the first checks are still out): wait for them.
+		if best < 0 {
+			return cur, smartStay
+		}
+		return best, smartTested
+	}
+	if best < 0 || best == cur || now.Sub(last) < smartCooldown {
 		return cur, smartStay
 	}
 	b := scores[best].Score
@@ -229,6 +286,12 @@ func smartReason(move smartMove, from, to string, fs, ts smartScore) string {
 		return fmt.Sprintf("%s is down (%s); %s", from, fs.Why, ts.describe(to))
 	case smartBetter:
 		return fmt.Sprintf("%s scores better than %s", ts.describe(to), fs.describe(from))
+	case smartFirst:
+		return fmt.Sprintf("%s answered the health check first", ts.describe(to))
+	case smartTested:
+		return fmt.Sprintf("%s tested good; %s is not tested yet", ts.describe(to), from)
+	case smartConnected:
+		return fmt.Sprintf("%s was first to connect at start; nothing was tested yet", to)
 	}
 	return ""
 }

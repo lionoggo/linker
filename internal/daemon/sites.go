@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -307,6 +308,7 @@ func (s *Service) RouteSite(req api.SiteRouteRequest) (api.Change, error) {
 		sm = sum(api.SumSiteFinal, "everything else goes through %s", "via", policy)
 	}
 	sm = sm.newGroup(added)
+	sm = sm.warn(s.tailnetRouteWarning(p, policy))
 	ch, err := s.apply(p, req.DryRun, sm)
 	if err == nil && ch.Applied {
 		s.event("route", "%s", sm.text)
@@ -450,14 +452,25 @@ func ruleListFile(base, format string) string {
 // ruleSetFiles are the downloaded copies of p's rule sets, for the compiler.
 func (s *Service) ruleSetFiles(p *profile.Profile) map[string]compile.LocalRuleSet {
 	out := map[string]compile.LocalRuleSet{}
+	names := []string{}
 	for _, rs := range p.DownloadRuleSets() {
-		m := s.ruleListMeta(rs.Name)
+		names = append(names, rs.Name)
+	}
+	// The geo sets' copies too: the compiler uses those it needs.
+	for tag := range s.geoIndex() {
+		names = append(names, profile.GeoRuleSetName(tag))
+	}
+	for key := range dnsPolicyRuleSets(p) {
+		names = append(names, key) // includes GeoSite before first start
+	}
+	for _, name := range names {
+		m := s.ruleListMeta(name)
 		if m.Format == "" {
 			continue
 		}
-		f := ruleListFile(s.ruleListBase(rs.Name), m.Format)
+		f := ruleListFile(s.ruleListBase(name), m.Format)
 		if _, err := os.Stat(f); err == nil {
-			out[rs.Name] = compile.LocalRuleSet{Path: f, Format: m.Format}
+			out[name] = compile.LocalRuleSet{Path: f, Format: m.Format}
 		}
 	}
 	return out
@@ -465,15 +478,44 @@ func (s *Service) ruleSetFiles(p *profile.Profile) map[string]compile.LocalRuleS
 
 // downloadAny fetches u directly, then through Linker's own proxy.
 func (s *Service) downloadAny(ctx context.Context, u string) ([]byte, error) {
-	body, err := s.download(ctx, u, s.http)
-	if err != nil && s.core.Running() {
-		if host, port, perr := s.listenHostPort(); perr == nil {
-			pu := &url.URL{Scheme: "http", Host: net.JoinHostPort(host, strconv.Itoa(port))}
-			via := &http.Client{Timeout: s.http.Timeout, Transport: &http.Transport{Proxy: http.ProxyURL(pu)}}
-			body, err = s.download(ctx, u, via)
-		}
+	body, err := s.download(ctx, u, noDowngrade(s.http))
+	if via := s.viaLinker(); err != nil && via != nil {
+		body, err = s.download(ctx, u, noDowngrade(via))
 	}
 	return body, err
+}
+
+// noDowngrade is c refusing a redirect from https to plain http.
+func noDowngrade(c *http.Client) *http.Client {
+	cc := *c
+	next := c.CheckRedirect
+	cc.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if req.URL.Scheme != "https" && len(via) > 0 && via[0].URL.Scheme == "https" {
+			return errors.New("redirected from https to an address that is not https")
+		}
+		if next != nil {
+			return next(req, via)
+		}
+		if len(via) >= 10 {
+			return errors.New("too many redirects")
+		}
+		return nil
+	}
+	return &cc
+}
+
+// viaLinker is a client through Linker's own proxy while the core runs
+// (nil otherwise): the second try of a download that failed directly.
+func (s *Service) viaLinker() *http.Client {
+	if !s.core.Running() {
+		return nil
+	}
+	host, port, err := s.listenHostPort()
+	if err != nil {
+		return nil
+	}
+	pu := &url.URL{Scheme: "http", Host: net.JoinHostPort(host, strconv.Itoa(port))}
+	return &http.Client{Timeout: s.http.Timeout, Transport: &http.Transport{Proxy: http.ProxyURL(pu)}}
 }
 
 // storeRuleList writes a converted list; it reports whether the file changed.
@@ -482,15 +524,16 @@ func (s *Service) storeRuleList(name string, l *ruleset.List) (bool, error) {
 	if err := os.MkdirAll(filepath.Dir(base), 0o700); err != nil {
 		return false, err
 	}
+	s.storeMu.Lock()
+	defer s.storeMu.Unlock()
 	f := ruleListFile(base, l.Format)
 	old, _ := os.ReadFile(f)
 	changed := !bytes.Equal(old, l.Data)
 	if changed {
-		tmp := f + ".tmp"
-		if err := os.WriteFile(tmp, l.Data, 0o600); err != nil {
-			return false, err
-		}
-		if err := os.Rename(tmp, f); err != nil {
+		// The core watches this folder and loads the file as soon as it
+		// changes: it only ever sees a complete copy, renamed into place
+		// once on disk (so a power cut cannot leave an empty one either).
+		if err := writeFileSynced(f, l.Data); err != nil {
 			return false, err
 		}
 	}
@@ -499,10 +542,39 @@ func (s *Service) storeRuleList(name string, l *ruleset.List) (bool, error) {
 	return changed, nil
 }
 
-// UpdateRuleLists downloads the named lists (all when empty). It reloads
-// the core only when a list gets its first copy or changes format; the
-// core picks up a changed file by itself.
+// writeFileSynced writes data to f through a temporary file of its own in
+// the same folder, synced to disk before it is renamed into place.
+func writeFileSynced(f string, data []byte) error {
+	tmp, err := os.CreateTemp(filepath.Dir(f), filepath.Base(f)+".*.tmp")
+	if err != nil {
+		return err
+	}
+	name := tmp.Name()
+	_, err = tmp.Write(data)
+	if err == nil {
+		err = tmp.Sync()
+	}
+	if cerr := tmp.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.Chmod(name, 0o600)
+	}
+	if err == nil {
+		err = replaceFile(name, f)
+	}
+	if err != nil {
+		_ = os.Remove(name)
+	}
+	return err
+}
+
+// UpdateRuleLists downloads the named lists (all when empty). Like
+// UpdateRuleSets it reloads when a list gets its first copy or changes
+// format, or a set frozen for DNS policy changes.
 func (s *Service) UpdateRuleLists(ctx context.Context, names []string) ([]api.RuleListUpdateResult, error) {
+	s.updMu.Lock()
+	defer s.updMu.Unlock()
 	s.mu.Lock()
 	var todo []profile.RuleSet
 	for _, rs := range s.prof.DownloadRuleSets() {
@@ -515,6 +587,7 @@ func (s *Service) UpdateRuleLists(ctx context.Context, names []string) ([]api.Ru
 		return nil, errorf(api.CodeNotFound, "`linker site list` shows rule lists", "no matching rule list")
 	}
 	results := make([]api.RuleListUpdateResult, 0, len(todo))
+	changed := map[string]bool{}
 	for _, rs := range todo {
 		res := api.RuleListUpdateResult{Name: rs.Name}
 		body, err := s.downloadAny(ctx, rs.URL)
@@ -526,40 +599,25 @@ func (s *Service) UpdateRuleLists(ctx context.Context, names []string) ([]api.Ru
 			l, err = ruleset.Convert(body)
 		}
 		if err == nil {
-			res.Changed, err = s.storeRuleList(rs.Name, l)
+			res.Changed, err = s.storeFetchedRuleList(rs.Name, l)
 			res.Kind, res.Rules, res.Skipped = l.Kind, l.Rules, l.Skipped
 		}
 		if err != nil {
-			res.Error = shortError(err)
+			res.Error = scrubURLs(ruleListError(err), rs.URL)
 			m := s.ruleListMeta(rs.Name)
 			m.Error, m.TriedAt = res.Error, time.Now().UTC()
 			s.saveRuleListMeta(rs.Name, m)
 			s.event("rules", "rule list %s: update failed: %s", rs.Name, res.Error)
 		} else {
+			changed[rs.Name] = res.Changed
 			s.event("rules", "rule list %s updated: %d rules (%s)", rs.Name, l.Rules, l.Kind)
 		}
 		results = append(results, res)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.compiledFiles != nil && !sameFiles(s.compiledFiles, s.ruleSetFiles(s.prof)) {
-		if _, err := s.apply(s.prof, false, sum(api.SumRuleListsUpdated, "rule lists downloaded")); err != nil {
-			return results, err
-		}
-	}
-	return results, nil
-}
-
-func sameFiles(a, b map[string]compile.LocalRuleSet) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for k, v := range a {
-		if b[k] != v {
-			return false
-		}
-	}
-	return true
+	_, _, err := s.reloadForRuleSetCopies(s.ruleSetTargets(s.prof), changed, false)
+	return results, err
 }
 
 // dueRuleLists are lists to download now: never downloaded, or older than
@@ -640,7 +698,7 @@ func (s *Service) AddRuleList(ctx context.Context, req api.RuleListAdd) (api.Cha
 	if name == "" {
 		name = listName(u, taken)
 	} else if taken(name) {
-		return api.Change{}, reason(errorf(api.CodeConflict, "choose another name, or remove the old list", "a rule list named %q exists", name), api.ReasonRuleListExists, "name", name)
+		return api.Change{}, reason(actFirst(errorf(api.CodeConflict, "choose another name, or remove the old list", "a rule list named %q exists", name)), api.ReasonRuleListExists, "name", name)
 	} else if strings.ContainsAny(name, ",/\\") {
 		return api.Change{}, errorf(api.CodeBadRequest, "leave out commas and slashes", "name %q", name)
 	}
@@ -655,6 +713,7 @@ func (s *Service) AddRuleList(ctx context.Context, req api.RuleListAdd) (api.Cha
 		sm = sum(api.SumRuleListAddedKind, "rule list %s (%s) goes through %s", "name", name, "kind", l.Kind, "via", policy)
 	}
 	sm = sm.newGroup(added)
+	sm = sm.warn(s.tailnetRouteWarning(p, policy))
 	if !req.DryRun {
 		if _, err := s.storeRuleList(name, l); err != nil {
 			return api.Change{}, errorf(api.CodeInternal, "", "%v", err)

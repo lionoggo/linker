@@ -1,12 +1,12 @@
 import { changeText, connFailure } from "../errors";
 import { memo, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowRight, Filter, Radio, Split, X } from "lucide-react";
+import { ArrowRight, Radio, Split, X } from "lucide-react";
 import { api, type Request } from "../api";
 import { useApp } from "../state";
-import { useT } from "../i18n";
+import { useT, type T } from "../i18n";
 import { age, bytes, siteOf } from "../format";
 import { Empty, PageHeader, PageLoad, usePoll, useToast } from "../components/ui";
-import { count, FilterChips, FilterSummary, SearchField, useDebounced, useStored } from "../components/filters";
+import { ActiveFilters, count, FilterChips, FilterPopover, FilterSection, FilterSummary, SearchToggle, useDebounced, useStored } from "../components/filters";
 import { RouteDialog } from "../components/RouteDialog";
 import { RouteControl, useRouteChoices, type RouteSeg } from "./Apps";
 
@@ -25,6 +25,25 @@ function AppBadge({ app, size = 20 }: { app?: string; size?: number }) {
       style={{ width: size, height: size, background: `hsl(${hue(app)} 22% 46%)` }}
     >
       {app[0].toUpperCase()}
+    </span>
+  );
+}
+
+// layerText names where the matched rule comes from (an override, a
+// module, a temporary rule); nothing for your own rules.
+function layerText(layer: string | undefined, t: T): string | undefined {
+  if (!layer) return undefined;
+  if (layer.startsWith("override:")) return t("layer.override", { name: layer.slice("override:".length) });
+  if (layer.startsWith("module:")) return t("layer.module", { name: layer.slice("module:".length) });
+  return t("layer.temporary");
+}
+
+function LayerTag({ layer, t }: { layer?: string; t: T }) {
+  const text = layerText(layer, t);
+  if (!text) return null;
+  return (
+    <span className="inline-flex min-w-0 max-w-[12rem] shrink-0 items-center rounded border border-line px-1 py-px text-[10px] font-medium leading-none text-muted" title={text} data-layer={layer}>
+      <span className="truncate">{text}</span>
     </span>
   );
 }
@@ -59,15 +78,14 @@ export default function Requests() {
   const running = !!status?.running;
   // The history outlives the core, so it is shown even when Linker is off.
   const { data, error, reload } = usePoll(() => api.requests({ limit: 1000 }), 1500);
-  // Search and filters, remembered on this device; the filter rows are
-  // folded unless opened (also remembered).
+  // Search and filters, remembered on this device. State is always shown;
+  // app, line and rule are in the Filters popover.
   const [q, setQ] = useStored("linker.req.q", "");
   const qd = useDebounced(q);
   const [state, setState] = useStored("linker.req.state", "all", (v) => STATES.includes(v));
   const [app, setApp] = useStored("linker.req.app", "all");
   const [line, setLine] = useStored("linker.req.line", "all");
   const [rule, setRule] = useStored("linker.req.rule", "all");
-  const [open, setOpen] = useStored("linker.req.filters", "0");
   const [sel, setSel] = useState<string>();
   const [routeFirst, setRouteFirst] = useState(false);
   const [routing, setRouting] = useState<Request>();
@@ -98,7 +116,6 @@ export default function Requests() {
   const rows = useMemo(() => bySearch.filter((r) => keep(r, "")), [bySearch, state, app, line, rule]); // eslint-disable-line react-hooks/exhaustive-deps
   const lineName = (n: string) => (n === "DIRECT" ? t("req.viaDirect") : n === "REJECT" ? t("sites.r.reject") : n || "—");
   const active = [
-    state !== "all" && { key: "state", label: t(STATE_LABEL[state as keyof typeof STATE_LABEL]), clear: () => setState("all") },
     app !== "all" && { key: "app", label: app || t("req.unknownApp"), clear: () => setApp("all") },
     line !== "all" && { key: "line", label: lineName(line), clear: () => setLine("all") },
     rule !== "all" && { key: "rule", label: rule, clear: () => setRule("all") },
@@ -139,62 +156,39 @@ export default function Requests() {
       </PageHeader>
       <div className="shrink-0 space-y-2 px-10 pb-4" data-filters>
         <div className="flex items-center gap-2">
-          <SearchField className="min-w-0 flex-1" value={q} onChange={setQ} placeholder={t("req.filter")} />
-          <button
-            className={`btn-ghost h-9 shrink-0 whitespace-nowrap ${active.length ? "border-accent text-fg" : ""}`}
-            aria-expanded={open === "1"}
-            onClick={() => setOpen(open === "1" ? "0" : "1")}
-          >
-            <Filter size={13} />
-            {active.length ? t("req.filtersN", { n: active.length }) : t("req.filters")}
-          </button>
+          <FilterChips
+            fit
+            max={3}
+            label={t("req.fState")}
+            value={state}
+            onChange={setState}
+            options={STATES.slice(1).map((k) => ({ key: k, label: t(STATE_LABEL[k as keyof typeof STATE_LABEL]), count: stateCounts.get(k) ?? 0 }))}
+          />
+          <SearchToggle hotkey value={q} onChange={setQ} placeholder={t("req.filter")} />
+          <FilterPopover count={active.length}>
+            <FilterSection label={t("req.fApp")}>
+              <FilterChips compact label={t("req.fApp")} value={app} onChange={setApp} options={apps.map(([k, n]) => ({ key: k, label: k || t("req.unknownApp"), count: n }))} />
+            </FilterSection>
+            <FilterSection label={t("req.fLine")}>
+              <FilterChips compact label={t("req.fLine")} value={line} onChange={setLine} options={lines.map(([k, n]) => ({ key: k, label: lineName(k), count: n }))} />
+            </FilterSection>
+            <FilterSection label={t("req.fRule")}>
+              <FilterChips
+                compact
+                label={t("req.fRule")}
+                value={rule}
+                onChange={setRule}
+                max={6}
+                options={rules.map(([k, n]) => ({ key: k, label: <span className="truncate font-mono text-[11.5px]">{k || "—"}</span>, title: k, count: n }))}
+              />
+            </FilterSection>
+          </FilterPopover>
         </div>
-        {active.length > 0 && (
-          <div className="flex flex-wrap items-center gap-1.5" aria-label={t("req.filters")}>
-            {active.map((f) => (
-              <button
-                key={f.key}
-                className="flex h-6 max-w-[18rem] items-center gap-1 rounded-full bg-accent/[0.12] pl-2.5 pr-1.5 text-[12px] hover:bg-accent/20"
-                onClick={f.clear}
-                title={f.label}
-                aria-label={t("req.removeFilter", { name: f.label })}
-              >
-                <span className="truncate">{f.label}</span>
-                <X size={12} className="shrink-0 text-muted" />
-              </button>
-            ))}
-          </div>
-        )}
-        {open === "1" && (
-          <div className="card space-y-2 p-3">
-            <FilterChips
-              label={t("req.fState")}
-              value={state}
-              onChange={setState}
-              options={STATES.slice(1).map((k) => ({ key: k, label: t(STATE_LABEL[k as keyof typeof STATE_LABEL]), count: stateCounts.get(k) ?? 0 }))}
-            />
-            <FilterChips
-              label={t("req.fApp")}
-              value={app}
-              onChange={setApp}
-              options={apps.map(([k, n]) => ({ key: k, label: k || t("req.unknownApp"), count: n }))}
-            />
-            <FilterChips label={t("req.fLine")} value={line} onChange={setLine} options={lines.map(([k, n]) => ({ key: k, label: lineName(k), count: n }))} />
-            <FilterChips
-              label={t("req.fRule")}
-              value={rule}
-              onChange={setRule}
-              max={6}
-              options={rules.map(([k, n]) => ({ key: k, label: <span className="truncate font-mono text-[11.5px]">{k || "—"}</span>, title: k, count: n }))}
-            />
-          </div>
-        )}
-        <div className="flex justify-end">
-          <FilterSummary shown={rows.length} total={all.length} onClear={clear} text={t("req.shown", { n: rows.length, total: all.length })} />
-        </div>
+        <ActiveFilters items={active} />
+        <FilterSummary active={state !== "all" || active.length > 0 || needle !== ""} onClear={clear} text={t("req.shown", { n: rows.length, total: all.length })} />
       </div>
       <div className="relative flex min-h-0 flex-1 gap-4 px-10 pb-10">
-        <div className="min-w-0 flex-1 overflow-y-auto">
+        <div className="min-w-0 flex-1 overflow-y-auto overflow-x-hidden">
           {!data ? (
             <PageLoad error={error} onRetry={reload} />
           ) : rows.length === 0 ? (
@@ -258,10 +252,11 @@ const Row = memo(
               <span className="truncate">{r.app || t("req.unknownApp")}</span>
               <span>·</span>
               <span
-                className={`shrink-0 rounded px-1 ${last === "DIRECT" ? "bg-fg/[0.07]" : last === "REJECT" ? "bg-bad/15 text-bad" : "bg-accent/15 text-accent"}`}
+                className={`shrink-0 rounded px-1 ${last === "DIRECT" ? "bg-fg/[0.07]" : last === "REJECT" ? "bg-bad/15 text-bad" : "bg-accent/15 text-accent-ink"}`}
               >
                 {last || "—"}
               </span>
+              <LayerTag layer={r.layer} t={t} />
               <span className="truncate font-mono">{r.rule}</span>
             </div>
           </div>
@@ -293,6 +288,7 @@ const Row = memo(
     a.r.download === b.r.download &&
     a.r.error === b.r.error &&
     a.r.error_code === b.r.error_code &&
+    a.r.layer === b.r.layer &&
     // Times shown move on while it is open.
     !a.r.active,
 );
@@ -369,7 +365,7 @@ function Detail({
           <span key={i} className="flex items-center gap-1">
             {i > 0 && <ArrowRight size={10} className="text-muted" />}
             <span
-              className={`rounded px-1.5 py-px text-[12px] ${i === r.chain.length - 1 ? (n === "DIRECT" ? "bg-fg/[0.07]" : "bg-accent/15 font-medium text-accent") : "text-muted"}`}
+              className={`rounded px-1.5 py-px text-[12px] ${i === r.chain.length - 1 ? (n === "DIRECT" ? "bg-fg/[0.07]" : "bg-accent/15 font-medium text-accent-ink") : "text-muted"}`}
             >
               {n}
             </span>
@@ -394,7 +390,13 @@ function Detail({
         </div>
       )}
       <div className="mt-3 divide-y divide-line/60 border-y border-line/60">
-        {field(t("req.rule"), <span className="font-mono">{r.rule}</span>)}
+        {field(
+          t("req.rule"),
+          <span className="inline-flex flex-wrap items-center gap-1.5">
+            <span className="font-mono">{r.rule}</span>
+            <LayerTag layer={r.layer} t={t} />
+          </span>,
+        )}
         {field(t("req.state"), r.active ? t("req.openFor", { d: duration(r) }) : t("req.closedAfter", { d: duration(r) }))}
         {field(t("req.started"), clock(r.start))}
         {r.end && field(t("req.ended"), clock(r.end))}

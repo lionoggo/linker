@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { copyText } from "../clipboard";
 import { Bot, Check, Copy, Plug, Sparkles, Terminal } from "lucide-react";
 import { useT, type Lang } from "../i18n";
 import { PageHeader } from "../components/ui";
@@ -39,24 +40,6 @@ function promptText(lang: Lang) {
 // pick chooses the text for the language from [English, Simplified, Traditional].
 const pick = (lang: Lang, en: string, zh: string, tw: string) => (lang === "zh" ? zh : lang === "zh-TW" ? tw : en);
 
-async function copy(text: string) {
-  try {
-    await navigator.clipboard.writeText(text);
-    return true;
-  } catch {
-    // WebViews without clipboard permission: fall back to a selection copy.
-    const ta = document.createElement("textarea");
-    ta.value = text;
-    ta.style.position = "fixed";
-    ta.style.opacity = "0";
-    document.body.appendChild(ta);
-    ta.select();
-    const ok = document.execCommand("copy");
-    ta.remove();
-    return ok;
-  }
-}
-
 function ConnectCard() {
   const { t, lang } = useT();
   const [copied, setCopied] = useState(false);
@@ -75,7 +58,7 @@ function ConnectCard() {
           <button
             className="btn-primary"
             onClick={async () => {
-              if (await copy(text)) {
+              if (await copyText(text)) {
                 setCopied(true);
                 setTimeout(() => setCopied(false), 1800);
               }

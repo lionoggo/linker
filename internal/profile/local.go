@@ -18,10 +18,12 @@ const (
 	LocalDNSDirect = "dns.direct"
 	LocalDNSHosts  = "dns.hosts"
 	LocalDNSPolicy = "dns.policy"
+	// LocalFakeIPFilter is fake_ip_filter (Clash's dns.fake-ip-filter).
+	LocalFakeIPFilter = "fake_ip_filter"
 )
 
 // LocalKeys lists the settings ImportLocal can take from an imported config.
-var LocalKeys = []string{LocalMode, LocalTestURL, LocalDNSDirect, LocalDNSHosts, LocalDNSPolicy}
+var LocalKeys = []string{LocalMode, LocalTestURL, LocalDNSDirect, LocalDNSHosts, LocalDNSPolicy, LocalFakeIPFilter}
 
 // LocalSetting is a setting of this computer that an imported config sets
 // to something else. For dns.hosts and dns.policy the values are entry
@@ -45,8 +47,8 @@ func CheckLocalKeys(keys []string) error {
 
 // ImportLocal returns imported with every setting of this computer taken
 // from current: mode, global, listen, allow LAN, enhanced mode, test URL,
-// browser listen, DNS, nicknames, network policies and the Android per-app
-// VPN. Lines, groups, rules, rule sets and chains come from imported;
+// browser listen, DNS, nicknames, network policies, the current
+// subscription (lines_from) and the Android per-app VPN. Lines, groups, rules, rule sets and chains come from imported;
 // subscriptions are the caller's.
 //
 // imported holds only what the config sets: an empty Mode or TestURL and
@@ -56,11 +58,18 @@ func ImportLocal(current, imported *Profile, override []string) (*Profile, []Loc
 	p := imported.Clone()
 	p.Mode, p.Global = current.Mode, current.Global
 	p.Listen, p.AllowLAN, p.BrowserListen = current.Listen, current.AllowLAN, current.BrowserListen
+	p.SOCKSListen, p.HTTPListen = current.SOCKSListen, current.HTTPListen
+	p.IPv6, p.TUNStack, p.TUNMTU, p.TUNStrictRoute = current.IPv6, current.TUNStack, current.TUNMTU, current.TUNStrictRoute
 	p.TUN, p.TUNPreserveTailscale, p.FakeIP = current.TUN, current.TUNPreserveTailscale, current.FakeIP
+	p.FakeIPFilter = slices.Clone(current.FakeIPFilter)
 	p.TestURL = current.TestURL
 	p.Nicknames, p.NetworkPolicies = current.Nicknames, current.NetworkPolicies
+	p.LinesFrom, p.LinesOff = current.LinesFrom, slices.Clone(current.LinesOff)
 	cur := current.Clone()
 	p.DNS, p.Android = cur.DNS, cur.Android
+	// The person's overrides are applied to whatever routing comes in, and
+	// keys a newer Linker wrote are not lost.
+	p.Overrides, p.Extra = cur.Overrides, cur.Extra
 
 	var out []LocalSetting
 	add := func(key, cur, imp string, take func()) {
@@ -84,8 +93,14 @@ func ImportLocal(current, imported *Profile, override []string) (*Profile, []Loc
 	if h := norm.Hosts; len(imported.DNS.Hosts) > 0 && !reflect.DeepEqual(h, current.DNS.Hosts) {
 		add(LocalDNSHosts, strconv.Itoa(len(current.DNS.Hosts)), strconv.Itoa(len(h)), func() { p.DNS.Hosts = h })
 	}
-	if pol := norm.Policy; len(imported.DNS.Policy) > 0 && !reflect.DeepEqual(pol, current.DNS.Policy) {
-		add(LocalDNSPolicy, strconv.Itoa(len(current.DNS.Policy)), strconv.Itoa(len(pol)), func() { p.DNS.Policy = pol })
+	if pol := norm.Policy; len(imported.DNS.Policy) > 0 &&
+		(!reflect.DeepEqual(pol, current.DNS.Policy) || !reflect.DeepEqual(norm.Servers, current.DNS.Servers)) {
+		add(LocalDNSPolicy, strconv.Itoa(len(current.DNS.Policy)), strconv.Itoa(len(pol)), func() {
+			p.DNS.Policy, p.DNS.Servers = pol, norm.Servers
+		})
+	}
+	if f := imported.FakeIPFilter; len(f) > 0 && !slices.Equal(f, current.FakeIPFilter) {
+		add(LocalFakeIPFilter, strconv.Itoa(len(current.FakeIPFilter)), strconv.Itoa(len(f)), func() { p.FakeIPFilter = slices.Clone(f) })
 	}
 	return p, out
 }

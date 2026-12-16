@@ -100,6 +100,10 @@ func (s *Service) addTemp(l layer, sm summary, t api.Temporary, dry bool) (api.C
 		s.st.Layers = prev
 		s.layerFixup()
 		if err != nil {
+			// applyLayers may have saved the new layer before its reload
+			// failed: the rule is not kept, so neither is it on disk. Nor
+			// is a reload scheduled for it.
+			s.saveState()
 			return api.Change{}, err
 		}
 	}
@@ -119,11 +123,19 @@ func (s *Service) applyLayers(sm summary, dry bool) (api.Change, error) {
 	if dry {
 		return ch, nil
 	}
+	// Every caller puts its change back on an error, so no reload is ever
+	// scheduled from here: a Helper that does not say whether its core runs
+	// refuses the change rather than keep it unloaded.
+	running, known := s.autoRunStateLocked()
+	if !known {
+		return api.Change{}, errHelperStatusUnknown()
+	}
 	s.saveState()
 	ch.Applied = true
-	if s.core.Running() {
+	if running {
 		if err := s.reloadLocked(sm.text, true); err != nil {
-			return ch, errorf(api.CodeUnavailable, "the change is kept; `linker core start` after fixing the cause", "reload: %v", err)
+			// Every caller puts its change back on this error.
+			return ch, actFirst(errorf(api.CodeUnavailable, "the change was not applied; fix the cause and try again (`linker core start` if the core stopped)", "reload: %v", err))
 		}
 		ch.Reloaded = true
 	}
@@ -237,11 +249,25 @@ func (s *Service) RemoveTemp(req api.TempChange) (api.Change, error) {
 	if req.DryRun {
 		return ch, nil
 	}
-	reload := s.endLayers([]int{i}, false)
+	running, known := s.autoRunStateLocked()
+	reload := s.endLayers([]int{i}, false, running)
 	s.saveState()
 	ch.Applied = true
-	if reload && s.core.Running() {
+	if !reload {
+		return ch, nil
+	}
+	// The removal is kept whatever happens next; a reload the Helper could
+	// not answer for is retried (markReloadPendingLocked).
+	switch {
+	case !known:
+		err := errHelperStatusUnknown()
+		s.markReloadPendingLocked(sm.text, err, nil)
+		return ch, errorf(api.CodeUnavailable, "the removal is kept; Linker reloads when the Linker Helper answers", "reload: %v", err)
+	case running:
 		if err := s.reloadLocked(sm.text, true); err != nil {
+			if isHelperStateUnknown(err) {
+				s.markReloadPendingLocked(sm.text, err, nil)
+			}
 			return ch, errorf(api.CodeUnavailable, "", "reload: %v", err)
 		}
 		ch.Reloaded = true
@@ -253,13 +279,14 @@ func (s *Service) RemoveTemp(req api.TempChange) (api.Change, error) {
 // switches to it in the running core, closing only its own connections;
 // it is dropped at the next build. The others are dropped now, and the
 // result says the core must reload. expired says they ran out (an event
-// each) rather than were removed. Callers hold s.mu.
-func (s *Service) endLayers(idx []int, expired bool) (reload bool) {
+// each) rather than were removed; running whether the core is known to
+// run. Callers hold s.mu.
+func (s *Service) endLayers(idx []int, expired, running bool) (reload bool) {
 	for _, i := range idx {
 		l := &s.st.Layers[i]
 		group := tempGroupPrefix + l.ID
 		fb := s.layers.fallback[l.ID]
-		live := fb != "" && s.core.Running() && s.core.Select(group, fb) == nil
+		live := fb != "" && running && s.core.Select(group, fb) == nil
 		if live {
 			n := s.closeConns(func(c core.Connection) bool { return slices.Contains(c.Chain, group) })
 			s.event("rules", "%s: back to %s; closed %d of its connections", l.Text, fb, n)
@@ -299,9 +326,12 @@ func (s *Service) expireTemp() {
 	if len(idx) == 0 {
 		return
 	}
+	// A Helper that does not answer its status RPC is not a stopped core:
+	// the expiry then waits for a reload (markReloadPendingLocked).
+	running, known := s.autoRunStateLocked()
 	needsReload := false
 	for _, i := range idx {
-		if s.layers.fallback[s.st.Layers[i].ID] == "" || !s.core.Running() {
+		if s.layers.fallback[s.st.Layers[i].ID] == "" || !running {
 			needsReload = true
 		}
 	}
@@ -312,16 +342,27 @@ func (s *Service) expireTemp() {
 			}
 		}
 	}
-	reload := s.endLayers(idx, true)
+	reload := s.endLayers(idx, true, running)
 	s.saveState()
-	if reload && s.core.Running() {
-		if err := s.reloadLocked("temporary rules ended", true); err != nil {
+	if !reload {
+		return
+	}
+	const summary = "temporary rules ended"
+	switch {
+	case !known:
+		s.markReloadPendingLocked(summary, errHelperStatusUnknown(), nil)
+	case running:
+		if err := s.reloadLocked(summary, true); err != nil {
 			s.lastErr = err.Error()
+			if isHelperStateUnknown(err) {
+				s.markReloadPendingLocked(summary, err, nil)
+			}
 		}
 	}
 }
 
-// TempLoop ends temporary rules when they run out.
+// TempLoop ends temporary rules when they run out, and retries an
+// automatic reload that waited for the Linker Helper.
 func (s *Service) TempLoop(ctx context.Context) {
 	t := time.NewTicker(tempEvery)
 	defer t.Stop()
@@ -330,9 +371,17 @@ func (s *Service) TempLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			s.expireTemp()
+			s.tempTick()
 		}
 	}
+}
+
+// tempTick is one TempLoop tick. expireTemp goes first: a reload it makes
+// clears a waiting one, and one it cannot make postpones it, so a tick
+// reloads at most once.
+func (s *Service) tempTick() {
+	s.expireTemp()
+	s.retryPendingReload()
 }
 
 // tempSubjectErr: a route that cannot be temporary.

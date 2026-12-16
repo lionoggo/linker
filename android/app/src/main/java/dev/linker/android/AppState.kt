@@ -84,8 +84,13 @@ class AppState(private val manager: Deferred<Manager>) {
         runCatching { api().perApp() }.onSuccess { perApp = it }
     }
 
+    /** The subscription overrides, read only (edited on a computer). */
+    var overrides by mutableStateOf<List<Override>>(emptyList())
+        private set
+
     suspend fun refreshSubscriptions() {
         runCatching { api().subscriptions() }.onSuccess { subscriptions = it }
+        runCatching { api().overrides() }.onSuccess { overrides = it }
     }
 
     /** Runs a change and returns its result, or null with the error shown. */
@@ -103,6 +108,12 @@ class AppState(private val manager: Deferred<Manager>) {
     /** The request history with these filters ([] while it cannot be read). */
     suspend fun requests(state: String?, q: String?): List<Request> =
         runCatching { api().requests(state, q) }.getOrDefault(emptyList())
+
+    /** The rules, or null while they cannot be read. */
+    suspend fun rules(): RuleList? = runCatching { api().rules() }.getOrNull()
+
+    /** The modules, or null while they cannot be read. */
+    suspend fun modules(): List<Module>? = runCatching { api().modules() }.getOrNull()
 
     /** Refreshes every second until cancelled (the screen went away). */
     suspend fun poll() {

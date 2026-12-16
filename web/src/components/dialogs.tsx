@@ -5,6 +5,7 @@ import { useApp } from "../state";
 import { useT } from "../i18n";
 import { Modal, useToast } from "./ui";
 import { ProfileImportPreview } from "./ProfileImportPreview";
+import { isAutoGroup } from "../simple";
 
 // A single http(s) address pasted into the link box is almost always a
 // subscription, not a node: offer to add it as one.
@@ -25,7 +26,7 @@ export function subscriptionName(url: string): string {
 // lineName names the line a change picked: "Fastest" for an automatic
 // group, else the line's nickname or name.
 export function lineName(status: Status | undefined, member: string, auto: string): string {
-  if (status?.groups?.some((g) => g.name === member && g.type === "url-test")) return auto;
+  if (isAutoGroup(status, member)) return auto;
   return status?.nicknames?.[member] || member;
 }
 

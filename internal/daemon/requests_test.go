@@ -109,7 +109,7 @@ func TestRequestsHistory(t *testing.T) {
 func TestRequestLogLimit(t *testing.T) {
 	var l requestLog
 	for i := range requestLimit + 10 {
-		l.add([]core.Connection{{ID: string(rune('A'+i%26)) + time.Duration(i).String()}})
+		l.add([]core.Connection{{ID: string(rune('A'+i%26)) + time.Duration(i).String()}}, nil)
 	}
 	if got := len(l.closed()); got != requestLimit {
 		t.Fatalf("kept %d", got)

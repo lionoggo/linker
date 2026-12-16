@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"maps"
 	"os"
 	"path/filepath"
@@ -17,6 +18,10 @@ import (
 	"github.com/chenhg5/linker/internal/node"
 	"github.com/chenhg5/linker/internal/profile"
 )
+
+// legacyDNSFragmentWarning is a fixed text: it names no address, path or
+// suffix of the backup.
+const legacyDNSFragmentWarning = "Some DNS policies of this backup name a server address with an ignored #outbound suffix; it is removed, and they still resolve directly. Use a named resolver to choose an outbound."
 
 type restorePreview struct {
 	Profile *profile.Profile
@@ -35,8 +40,24 @@ func (s *Service) backupStore() backup.Store {
 
 // personalSelectionsLocked excludes the currently active network overlay.
 // Reading live groups does not save or mutate state during export/preview.
+// selectOnly drops saved choices for groups of p that are not select
+// groups: a smart or url-test group (such as Linker's Auto, which was a
+// speed-picked select group before) picks by itself, and a choice saved
+// for it earlier means nothing. Choices for groups p does not have are
+// kept, for the caller to judge.
+func selectOnly(p *profile.Profile, selected map[string]string) map[string]string {
+	out := make(map[string]string, len(selected))
+	for g, m := range selected {
+		if i := slices.IndexFunc(p.Groups, func(x profile.Group) bool { return x.Name == g }); i >= 0 && p.Groups[i].Type != profile.GroupSelect {
+			continue
+		}
+		out[g] = m
+	}
+	return out
+}
+
 func (s *Service) personalSelectionsLocked() map[string]string {
-	selected := maps.Clone(s.st.Selected)
+	selected := selectOnly(s.prof, s.st.Selected)
 	if selected == nil {
 		selected = map[string]string{}
 	}
@@ -66,6 +87,11 @@ func (s *Service) saveBackupLocked(reason string) (backup.Info, error) {
 		return backup.Info{}, errorf(api.CodeInvalid, "check the current profile", "cannot snapshot current configuration")
 	}
 	info, err := s.backupStore().Save(d, reason)
+	if errors.Is(err, backup.ErrNotPruned) {
+		// Saved: the change may go ahead; the folder just grows.
+		s.event("backup", "%v", err)
+		return info, nil
+	}
 	if err != nil {
 		return info, errorf(api.CodeInternal, "check free disk space and backup directory permissions; configuration was not replaced", "%v", err)
 	}
@@ -108,11 +134,11 @@ func (s *Service) ExportBackup(req api.BackupExportRequest) (api.BackupExport, e
 	defer s.mu.Unlock()
 	p, selected, mods := s.prof, s.personalSelectionsLocked(), s.backupModulesLocked()
 	if req.BackupID != "" {
-		d, err := s.backupStore().Read(req.BackupID)
+		d, err := s.readBackupDoc(req.BackupID)
 		if err != nil {
 			return api.BackupExport{}, errorf(api.CodeNotFound, "choose an ID from profile list-backups", "cannot read recovery point")
 		}
-		p, selected, mods = d.Profile, d.Selected, d.Modules
+		p, selected, mods = d.Profile, selectOnly(d.Profile, d.Selected), d.Modules
 	}
 	d, err := backup.Export(p, selected, mods, req.IncludeSecrets)
 	if err != nil {
@@ -127,11 +153,11 @@ func (s *Service) ExportBackup(req api.BackupExportRequest) (api.BackupExport, e
 func (s *Service) ListBackups() (api.BackupList, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	list, err := s.backupStore().List()
+	list, unreadable, err := s.allBackupsLocked()
 	if err != nil {
 		return api.BackupList{}, errorf(api.CodeInternal, "check the backup directory", "cannot list recovery points")
 	}
-	return api.BackupList{Backups: list}, nil
+	return api.BackupList{Backups: list, Unreadable: unreadable}, nil
 }
 
 // checkRestoreLocked validates against current resources without changing
@@ -142,7 +168,18 @@ func (s *Service) checkRestoreLocked(p *profile.Profile, selected map[string]str
 		prevMetas, prevMods := s.swapModules(s.restoredModules(mods))
 		defer func() { s.swapModules(prevMetas, prevMods); s.layerFixup() }()
 	}
-	defer func() { s.st.Selected = prevSel; s.netOv = prevOv; s.wantSel = prevWant; s.compiledFiles = prevFiles }()
+	s.geoMu.Lock()
+	prevGeo := s.geoUsed
+	s.geoMu.Unlock()
+	defer func() {
+		s.st.Selected = prevSel
+		s.netOv = prevOv
+		s.wantSel = prevWant
+		s.compiledFiles = prevFiles
+		s.geoMu.Lock()
+		s.geoUsed = prevGeo
+		s.geoMu.Unlock()
+	}()
 	s.st.Selected = maps.Clone(selected)
 	n, known := s.Network()
 	s.netOv = overlayFor(p, n, known, prevOv)
@@ -166,6 +203,16 @@ func (s *Service) PreviewRestore(req api.RestorePreviewRequest) (api.RestorePrev
 }
 
 func (s *Service) PreviewRestoreContext(ctx context.Context, req api.RestorePreviewRequest) (out api.RestorePreview, retErr error) {
+	if req.WebDAVFile != "" {
+		if req.Data != "" || req.BackupID != "" {
+			return api.RestorePreview{}, errorf(api.CodeBadRequest, "provide data, backup_id or webdav_file, one of them", "one backup source is required")
+		}
+		data, err := s.webdavBackupData(ctx, req.WebDAVFile, req.Passphrase)
+		if err != nil {
+			return api.RestorePreview{}, err
+		}
+		req = api.RestorePreviewRequest{Data: data}
+	}
 	defer func() {
 		out.IssueDetails = backupMessages(out.Issues)
 		out.WarningDetails = backupMessages(out.Warnings)
@@ -175,11 +222,14 @@ func (s *Service) PreviewRestoreContext(ctx context.Context, req api.RestorePrev
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if req.ExpectRevision != "" && req.ExpectRevision != s.rev {
+		return api.RestorePreview{}, reason(actFirst(errorf(api.CodeConflict, "open Backup & restore to see what restoring that point would undo", "the profile changed after that change (revision is %s, expected %s); undoing it now would also undo the later changes", s.rev, req.ExpectRevision)), api.ReasonProfileConflict)
+	}
 	var d *backup.Document
 	var err error
 	source := "before backup import"
 	if req.BackupID != "" {
-		d, err = s.backupStore().Read(req.BackupID)
+		d, err = s.readBackupDoc(req.BackupID)
 		source = "before rollback"
 	} else {
 		d, err = backup.Decode([]byte(req.Data))
@@ -202,7 +252,22 @@ func (s *Service) PreviewRestoreContext(ctx context.Context, req api.RestorePrev
 		out.Warnings = append(out.Warnings, "The backup's enhanced-mode switch is not restored.")
 	}
 	p.TUN = s.prof.TUN
-	out.Changes = append(backup.Diff(s.prof, p, s.personalSelectionsLocked(), d.Selected), backup.ModuleDiff(s.backupModulesLocked(), prep.Modules)...)
+	// The automatic groups of an older Linker's backup become smart groups,
+	// as on start (migrateAutoGroups), and choices saved for groups that
+	// pick by themselves are dropped, not refused.
+	migrateAutoGroups(p)
+	// An older Linker's DNS policy server may carry mihomo's ignored
+	// "#outbound" suffix (Prepare has matched omitted URLs with it already).
+	// Remove it as on start, so such a backup still restores with the
+	// direct behavior it always had. Say so without the address itself.
+	if fixed := p.StripLegacyDNSFragments(); len(fixed) > 0 {
+		out.Warnings = append(out.Warnings, legacyDNSFragmentWarning)
+	}
+	selected := selectOnly(p, d.Selected)
+	out.Changes = append(backup.Diff(s.prof, p, s.personalSelectionsLocked(), selected), backup.ModuleDiff(s.backupModulesLocked(), prep.Modules)...)
+	for _, name := range prep.MissingCredentials {
+		out.Warnings = append(out.Warnings, nodeNoCredentials+name)
+	}
 	for _, name := range prep.ModulesNoAddr {
 		out.Warnings = append(out.Warnings, moduleNoAddress+name)
 	}
@@ -219,13 +284,7 @@ func (s *Service) PreviewRestoreContext(ctx context.Context, req api.RestorePrev
 		out.Warnings = append(out.Warnings, "Required subscriptions could not be read. Check their availability and preview again.")
 		return out, nil
 	}
-	oldSubs := s.subs
-	s.subs = maps.Clone(s.subs)
-	for name, c := range fetched {
-		s.subs[name] = c
-	}
-	err = s.checkRestoreLocked(p, d.Selected, prep.Modules)
-	s.subs = oldSubs
+	err = s.withStagedSubsLocked(fetched, func() error { return s.checkRestoreLocked(p, selected, prep.Modules) })
 	if len(fetched) > 0 {
 		out.Warnings = append(out.Warnings, "Required subscriptions were read for validation; no cache files are saved until you apply.")
 	}
@@ -247,7 +306,7 @@ func (s *Service) PreviewRestoreContext(ctx context.Context, req api.RestorePrev
 		return api.RestorePreview{}, errorf(api.CodeConflict, "wait for an earlier preview to expire", "too many pending previews")
 	}
 	id := backup.ID()
-	s.restorePreviews[id] = restorePreview{Profile: p, Modules: prep.Modules, Selected: maps.Clone(d.Selected), Base: out.BaseRevision, Until: out.ExpiresAt, Source: source, Fetched: fetched}
+	s.restorePreviews[id] = restorePreview{Profile: p, Modules: prep.Modules, Selected: selected, Base: out.BaseRevision, Until: out.ExpiresAt, Source: source, Fetched: fetched}
 	out.PreviewID = id
 	out.CanApply = true
 	return out, nil
@@ -278,11 +337,11 @@ func (s *Service) RestoreBackup(req api.RestoreRequest) (result api.RestoreResul
 	v, ok := s.restorePreviews[req.PreviewID]
 	if !ok || time.Now().After(v.Until) {
 		delete(s.restorePreviews, req.PreviewID)
-		return api.RestoreResult{}, errorf(api.CodeConflict, "preview the backup again", "restore preview is missing or expired")
+		return api.RestoreResult{}, actFirst(errorf(api.CodeConflict, "preview the backup again", "restore preview is missing or expired"))
 	}
 	if v.Base != s.backupBaseLocked() {
 		delete(s.restorePreviews, req.PreviewID)
-		return api.RestoreResult{}, errorf(api.CodeConflict, "preview the current configuration again", "configuration or group choices changed after preview")
+		return api.RestoreResult{}, actFirst(errorf(api.CodeConflict, "preview the current configuration again", "configuration or group choices changed after preview"))
 	}
 	originalSubs := s.subs
 	s.subs = maps.Clone(s.subs)
@@ -303,7 +362,7 @@ func (s *Service) RestoreBackup(req api.RestoreRequest) (result api.RestoreResul
 	}
 	if len(backup.Diff(s.prof, v.Profile, s.personalSelectionsLocked(), v.Selected))+len(backup.ModuleDiff(s.backupModulesLocked(), v.Modules)) == 0 {
 		delete(s.restorePreviews, req.PreviewID)
-		return api.RestoreResult{Change: sum(api.SumRestoreUnchanged, "configuration unchanged").change(api.Change{Revision: s.rev})}, nil
+		return api.RestoreResult{Change: unchanged(sum(api.SumRestoreUnchanged, "configuration unchanged").change(api.Change{Revision: s.rev}))}, nil
 	}
 	stagedSubs := s.subs
 	s.subs = originalSubs
@@ -406,7 +465,7 @@ func (s *Service) fetchPreviewSubscriptionsLocked(ctx context.Context, p *profil
 		}
 	}()
 	if base != s.backupBaseLocked() {
-		return nil, nil, errorf(api.CodeConflict, "preview again", "configuration changed while subscriptions were being checked")
+		return nil, nil, actFirst(errorf(api.CodeConflict, "preview again", "configuration changed while subscriptions were being checked"))
 	}
 	return fetched, issues, nil
 }

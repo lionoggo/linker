@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"strings"
 	"sync"
 	"time"
@@ -32,6 +33,41 @@ type Core struct {
 	mu       sync.Mutex
 	remote   bool
 	switched time.Time // when UseRemote last changed cores
+	sink     func(core.LogLine)
+	polling  bool   // pollLogs runs
+	logLevel string // asked of the helper's log ("" until set: all it keeps)
+	hooks    HelperHooks
+}
+
+// HelperHooks are told when the Helper's core is about to start or stop:
+// the daemon hands the tailnet's identity over to it and takes it back,
+// and moves the files it received. They get the Helper directly and must
+// not call this Core.
+type HelperHooks interface {
+	BeforeHelperStart(r Remote, config []byte)
+	AfterHelperStart(r Remote, config []byte, err error)
+	BeforeHelperStop(r Remote)
+}
+
+// SetHelperHooks sets the hooks (nil: none).
+func (d *Core) SetHelperHooks(h HelperHooks) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.hooks = h
+}
+
+// Helper is the Helper's core (nil when there is none here), whether it
+// is the current one or not.
+func (d *Core) Helper() Remote { return d.Remote }
+
+// helperHooks is the hooks when the Helper's core is the current one.
+func (d *Core) helperHooks() HelperHooks {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.remote && d.Remote != nil {
+		return d.hooks
+	}
+	return nil
 }
 
 // New returns a Core that starts in normal (local) mode.
@@ -62,6 +98,9 @@ func (d *Core) UseRemote(on bool) error {
 			}
 		}
 	} else if d.Remote != nil {
+		if d.remote && d.hooks != nil {
+			d.hooks.BeforeHelperStop(d.Remote)
+		}
 		// Stop it whatever it reports: stopping a stopped core is a no-op,
 		// and a core left running would keep its ports.
 		if err := d.Remote.Stop(); err != nil {
@@ -100,6 +139,34 @@ func (d *Core) HelperReady(ctx context.Context) bool {
 	return d.Remote != nil && d.Remote.Ping(ctx) == nil
 }
 
+func (d *Core) HelperSupportsNamedDNS(ctx context.Context) bool {
+	supported, err := d.HelperSupportsNamedDNSContext(ctx)
+	return err == nil && supported
+}
+
+// HelperSupportsNamedDNSContext is HelperSupportsNamedDNS with the probe's
+// error, so a caller can tell an unreachable Helper from one that lacks
+// the capability.
+func (d *Core) HelperSupportsNamedDNSContext(ctx context.Context) (bool, error) {
+	if h, ok := d.Remote.(interface {
+		SupportsNamedDNSContext(context.Context) (bool, error)
+	}); ok {
+		return h.SupportsNamedDNSContext(ctx)
+	}
+	return false, nil
+}
+
+// HelperSupportsTailnetContext reports whether the Helper runs the
+// embedded tailnet, with the probe's error.
+func (d *Core) HelperSupportsTailnetContext(ctx context.Context) (bool, error) {
+	if h, ok := d.Remote.(interface {
+		SupportsTailnetContext(context.Context) (bool, error)
+	}); ok {
+		return h.SupportsTailnetContext(ctx)
+	}
+	return false, nil
+}
+
 func (d *Core) cur() core.Core {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -113,6 +180,15 @@ func (d *Core) Name() string              { return d.cur().Name() }
 func (d *Core) Version() string           { return d.Local.Version() }
 func (d *Core) Check(config []byte) error { return d.Local.Check(config) }
 
+// CheckRules implements core.RuleChecker when the local core does: both
+// cores run the same sing-box, so they name rules alike.
+func (d *Core) CheckRules(config []byte) ([]string, error) {
+	if rc, ok := d.Local.(core.RuleChecker); ok {
+		return rc.CheckRules(config)
+	}
+	return nil, d.Local.Check(config)
+}
+
 // SwitchRetry is how long Start keeps trying a busy address right after a
 // switch. Connections the other core closed linger (TIME_WAIT, about 30
 // seconds on macOS), and macOS does not let another user bind a port
@@ -123,6 +199,16 @@ var SwitchRetry = 45 * time.Second
 // Start runs config on the current core, retrying a busy address for up
 // to SwitchRetry right after a switch.
 func (d *Core) Start(config []byte) error {
+	if h := d.helperHooks(); h != nil {
+		h.BeforeHelperStart(d.Remote, config)
+		err := d.start(config)
+		h.AfterHelperStart(d.Remote, config, err)
+		return err
+	}
+	return d.start(config)
+}
+
+func (d *Core) start(config []byte) error {
 	err := d.cur().Start(config)
 	d.mu.Lock()
 	deadline := d.switched.Add(SwitchRetry)
@@ -138,9 +224,55 @@ func busy(err error) bool {
 	s := err.Error()
 	return strings.Contains(s, "address already in use") || strings.Contains(s, "Only one usage of each socket address")
 }
-func (d *Core) Stop() error                        { return d.cur().Stop() }
+func (d *Core) Stop() error {
+	if h := d.helperHooks(); h != nil {
+		h.BeforeHelperStop(d.Remote)
+	}
+	return d.cur().Stop()
+}
 func (d *Core) Running() bool                      { return d.cur().Running() }
 func (d *Core) Groups() ([]core.GroupState, error) { return d.cur().Groups() }
+
+func (d *Core) RunningContext(ctx context.Context) (bool, error) {
+	c := d.cur()
+	if q, ok := c.(core.RunningQuerier); ok {
+		return q.RunningContext(ctx)
+	}
+	return c.Running(), nil
+}
+
+// StopHelper also works before the new daemon has adopted a core left in
+// the helper during an update handoff.
+func (d *Core) StopHelper() error {
+	if d.Remote == nil {
+		return ErrNoHelper
+	}
+	d.mu.Lock()
+	h := d.hooks
+	d.mu.Unlock()
+	if h != nil {
+		h.BeforeHelperStop(d.Remote)
+	}
+	return d.Remote.Stop()
+}
+
+func (d *Core) SuspendHelperDNSReload() error {
+	if c, ok := d.Remote.(core.DNSReloadSuspender); ok {
+		return c.SuspendDNSReload()
+	}
+	return errors.New("the previous Linker Helper does not support suspension without restoring DNS")
+}
+
+func (d *Core) SuspendDNSReload() error {
+	if h := d.helperHooks(); h != nil {
+		h.BeforeHelperStop(d.Remote)
+	}
+	c := d.cur()
+	if s, ok := c.(core.DNSReloadSuspender); ok {
+		return s.SuspendDNSReload()
+	}
+	return c.Stop() // local core: it does not own the OS DNS settings
+}
 
 // URLTestAlive implements core.URLTestHistory when the core in use does.
 func (d *Core) URLTestAlive(tag string) (alive, known bool) {
@@ -150,6 +282,14 @@ func (d *Core) URLTestAlive(tag string) (alive, known bool) {
 	return false, false
 }
 func (d *Core) Select(group, member string) error { return d.cur().Select(group, member) }
+
+// ProbeGroup implements core.GroupProber when the core in use does.
+func (d *Core) ProbeGroup(ctx context.Context, group, dest string, dryRun bool) (core.GroupProbe, error) {
+	if p, ok := d.cur().(core.GroupProber); ok {
+		return p.ProbeGroup(ctx, group, dest, dryRun)
+	}
+	return core.GroupProbe{}, errors.New("this core cannot probe groups")
+}
 
 func (d *Core) Test(ctx context.Context, names []string, url string, timeout time.Duration) ([]core.Delay, error) {
 	return d.cur().Test(ctx, names, url, timeout)
@@ -193,6 +333,14 @@ func (d *Core) Fetch(ctx context.Context, outbound, url string) ([]byte, error) 
 	return nil, errors.New("this core cannot fetch")
 }
 
+// Probe implements core.Prober on the core in use.
+func (d *Core) Probe(ctx context.Context, outbound string, req core.ProbeRequest) (core.ProbeResponse, error) {
+	if p, ok := d.cur().(core.Prober); ok {
+		return p.Probe(ctx, outbound, req)
+	}
+	return core.ProbeResponse{}, errors.New("this core cannot check services")
+}
+
 func (d *Core) Download(ctx context.Context, outbound, url string, max int64) (int64, time.Duration, error) {
 	if f, ok := d.cur().(core.Downloader); ok {
 		return f.Download(ctx, outbound, url, max)
@@ -221,4 +369,92 @@ func (d *Core) NetworkState() (json.RawMessage, error) {
 var (
 	_ core.Stats   = (*Core)(nil)
 	_ core.History = (*Core)(nil)
+)
+
+// TailnetStatus implements core.Tailnet on the core in use.
+func (d *Core) TailnetStatus(ctx context.Context) (core.TailnetStatus, error) {
+	if t, ok := d.cur().(core.Tailnet); ok {
+		return t.TailnetStatus(ctx)
+	}
+	return core.TailnetStatus{}, core.ErrTailnetUnsupported
+}
+
+// TailnetSetExitNode implements core.Tailnet on the core in use.
+func (d *Core) TailnetSetExitNode(ctx context.Context, peer string) error {
+	if t, ok := d.cur().(core.Tailnet); ok {
+		return t.TailnetSetExitNode(ctx, peer)
+	}
+	return core.ErrTailnetUnsupported
+}
+
+// TailnetLogout implements core.Tailnet on the core in use.
+func (d *Core) TailnetLogout(ctx context.Context) error {
+	if t, ok := d.cur().(core.Tailnet); ok {
+		return t.TailnetLogout(ctx)
+	}
+	return core.ErrTailnetUnsupported
+}
+
+func (d *Core) taildrop() (core.Taildrop, error) {
+	if t, ok := d.cur().(core.Taildrop); ok {
+		return t, nil
+	}
+	return nil, core.ErrTailnetUnsupported
+}
+
+// TaildropInbox implements core.Taildrop on the core in use.
+func (d *Core) TaildropInbox(ctx context.Context) (core.TaildropInbox, error) {
+	t, err := d.taildrop()
+	if err != nil {
+		return core.TaildropInbox{}, err
+	}
+	return t.TaildropInbox(ctx)
+}
+
+// TaildropOpen implements core.Taildrop on the core in use.
+func (d *Core) TaildropOpen(ctx context.Context, name string) (io.ReadCloser, int64, error) {
+	t, err := d.taildrop()
+	if err != nil {
+		return nil, 0, err
+	}
+	return t.TaildropOpen(ctx, name)
+}
+
+// TaildropDelete implements core.Taildrop on the core in use.
+func (d *Core) TaildropDelete(name string) error {
+	t, err := d.taildrop()
+	if err != nil {
+		return err
+	}
+	return t.TaildropDelete(name)
+}
+
+// TaildropCancel implements core.Taildrop on the core in use.
+func (d *Core) TaildropCancel(sender, name string) error {
+	t, err := d.taildrop()
+	if err != nil {
+		return err
+	}
+	return t.TaildropCancel(sender, name)
+}
+
+// TaildropSend implements core.Taildrop on the core in use.
+func (d *Core) TaildropSend(ctx context.Context, peer, name string, size int64, r io.Reader, progress func(int64)) error {
+	t, err := d.taildrop()
+	if err != nil {
+		return err
+	}
+	return t.TaildropSend(ctx, peer, name, size, r, progress)
+}
+
+// SupportsTailnet implements core.TailnetCapability for this build (the
+// local core; the Helper runs the same binary).
+func (d *Core) SupportsTailnet() bool {
+	c, ok := d.Local.(core.TailnetCapability)
+	return ok && c.SupportsTailnet()
+}
+
+var (
+	_ core.Tailnet  = (*Core)(nil)
+	_ core.Taildrop = (*Core)(nil)
 )

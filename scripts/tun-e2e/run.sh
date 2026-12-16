@@ -64,6 +64,9 @@ head -c 300000 /dev/zero > "$T/www/big"
 PIDS="$PIDS $!"
 python3 "$HERE/dnssrv.py" > /dev/null 2>&1 &
 DNSS=$!; PIDS="$PIDS $DNSS"
+# Only the test Shadowsocks server maps this resolver's TEST-NET IP to loopback.
+python3 "$HERE/dnssrv.py" 5354 203.0.113.7 > /dev/null 2>&1 &
+PIDS="$PIDS $!"
 
 # The "remote server": a second helper running a Shadowsocks inbound.
 "$BIN" helper run --socket "$T/ss.sock" --dir "$T/ssdir" --owner-uid 0 --owner-home "$T" > "$T/ss.log" 2>&1 &
@@ -78,12 +81,17 @@ cat > "$T/home/profile.yaml" <<'YAML'
 mode: rule
 listen: 127.0.0.1:27990
 tun: false
-dns: {direct: ["udp://127.0.0.1:5353"], remote: []}
+dns:
+  direct: ["udp://127.0.0.1:5353"]
+  servers: [{name: bound-dns, url: "udp://203.0.113.54:5354", via: Protected}]
+  policy: [{match: bound.test, resolver: bound-dns}]
 proxies:
   - {name: SS, type: shadowsocks, server: 127.0.0.1, port: 28388, method: aes-128-gcm, password: tun-test}
 groups:
   - {name: Proxy, type: select, proxies: [SS, DIRECT]}
+  - {name: Protected, type: select, proxies: [SS, REJECT]}
 rules:
+  - DOMAIN-SUFFIX,bound.test,Protected
   - IP-CIDR,203.0.113.0/24,Proxy,no-resolve
   - DOMAIN-SUFFIX,fake.test,Proxy
   - IP-CIDR,127.0.0.0/8,DIRECT
@@ -109,6 +117,16 @@ OIP=$(python3 "$HERE/dnsq.py" 203.0.113.53 www.other.test 2>&1 | tail -n 1)
 case "$OIP" in 198.18.*|198.19.*) ok "fake IP: other names stay fake ($OIP)";; *) bad "other.test answered '$OIP'";; esac
 case "$FIP" in 198.18.*|198.19.*) ok "fake IP: DNS through the interface answers $FIP";; *) bad "fake IP answer: '$FIP'";; esac
 [ -n "$FIP" ] && [ "$(curl -s -m 6 -o /dev/null -w '%{http_code}' "http://$FIP:18080/ok")" = 200 ] && ok "fake IP maps back to the name: DOMAIN-SUFFIX rule sends it through SS" || bad "fake IP connection"
+PIP=$(python3 "$HERE/dnsq.py" 203.0.113.53 www.bound.test 2>/dev/null)
+[ "$PIP" = 203.0.113.7 ] && ok "TUN: named DNS through SS returns a real IP before Fake IP" || bad "named DNS answered '$PIP'"
+bound_get() { curl -s -m 6 --noproxy '*' --resolve "www.bound.test:18080:203.0.113.7" -o /dev/null -w '%{http_code}' http://www.bound.test:18080/ok; }
+[ "$(bound_get)" = 200 ] && ok "TUN: business flow reaches the test web server via Protected" || bad "named DNS business flow"
+L group select --group Protected --member REJECT > /dev/null &&
+    [ "$(python3 "$HERE/dnsq.py" 203.0.113.53 www.bound.test --rcode 2>/dev/null)" = 2 ] &&
+    [ "$(bound_get)" != 200 ] && ok "TUN: switching Protected to REJECT returns SERVFAIL and blocks business" || bad "named DNS or business escaped REJECT"
+L group select --group Protected --member SS > /dev/null &&
+    [ "$(python3 "$HERE/dnsq.py" 203.0.113.53 www.bound.test 2>/dev/null)" = 203.0.113.7 ] &&
+    [ "$(bound_get)" = 200 ] && ok "TUN: DNS and business recover through the same group" || bad "named DNS did not recover"
 curl -s -m 20 --limit-rate 30k -o /dev/null http://203.0.113.5:18080/big &
 PIDS="$PIDS $!"
 sleep 1.5

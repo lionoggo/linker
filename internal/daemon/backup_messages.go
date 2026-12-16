@@ -25,7 +25,7 @@ func backupMessages(messages []string) []api.BackupMessage {
 		m := api.BackupMessage{Code: code}
 		if !ok {
 			m.Code = "validation"
-			for _, pair := range [][2]string{{"node: ", "node"}, {"subscription: ", "subscription"}, {"rule set: ", "rule_set"}, {"setting: ", "setting"}, {"subscription unavailable: ", "subscription_unavailable"}, {"subscription has no usable nodes: ", "subscription_empty"}, {moduleNoAddress, "module_no_address"}} {
+			for _, pair := range [][2]string{{"node: ", "node"}, {"subscription: ", "subscription"}, {"rule set: ", "rule_set"}, {"setting: ", "setting"}, {"subscription unavailable: ", "subscription_unavailable"}, {"subscription has no usable nodes: ", "subscription_empty"}, {moduleNoAddress, "module_no_address"}, {nodeNoCredentials, "missing_credentials"}} {
 				if name, found := strings.CutPrefix(message, pair[0]); found {
 					m.Code = pair[1]
 					m.Params = map[string]string{"name": name}
@@ -42,3 +42,8 @@ func backupMessages(messages []string) []api.BackupMessage {
 // in the backup (exported without secrets) and not known here: it is
 // restored without one, so it is no longer updated.
 const moduleNoAddress = "module restored without its address: "
+
+// nodeNoCredentials starts the warning that a node is restored without
+// its credentials (not in the backup, none here for the same name and
+// destination): it is marked and connects nowhere until they are given.
+const nodeNoCredentials = "node restored without credentials: "

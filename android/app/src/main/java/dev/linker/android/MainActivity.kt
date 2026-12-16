@@ -37,10 +37,13 @@ import androidx.compose.ui.res.stringResource
 import dev.linker.android.ui.HomeScreen
 import dev.linker.android.ui.GroupScreen
 import dev.linker.android.ui.LinesScreen
+import dev.linker.android.ui.OnboardingScreen
 import dev.linker.android.ui.RequestsScreen
 import dev.linker.android.ui.SettingsScreen
 import dev.linker.android.ui.LinkerTheme
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * The app: Home, Lines, Requests and Settings in a bottom bar
@@ -65,8 +68,13 @@ private fun App(state: AppState, labels: AppLabels) {
     // A policy group's page, opened from the Lines tab.
     var openGroup by rememberSaveable { mutableStateOf<String?>(null) }
     val denied = stringResource(R.string.vpn_permission_denied)
+    val onboarding = remember { Onboarding(context.applicationContext) }
 
     LaunchedEffect(Unit) { state.poll() }
+    // The widget and the Connect/Disconnect shortcut follow what Home shows.
+    LaunchedEffect(state.status?.let { WidgetState.of(it) }) {
+        state.status?.let { s -> withContext(Dispatchers.IO) { WidgetState.save(context.applicationContext, s) } }
+    }
 
     // Android 13+ shows the VPN's notification (status, Disconnect) only
     // with this permission; the VPN works without it.
@@ -84,6 +92,12 @@ private fun App(state: AppState, labels: AppLabels) {
     // The system's VPN dialog, shown the first time (VpnService.prepare).
     val consent = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         if (it.resultCode == Activity.RESULT_OK) connect() else state.error = denied
+    }
+
+    /** Connect, asking for VPN permission the first time. */
+    fun turnOn() {
+        val ask = VpnService.prepare(context)
+        if (ask != null) consent.launch(ask) else connect()
     }
 
     Scaffold(
@@ -114,7 +128,9 @@ private fun App(state: AppState, labels: AppLabels) {
     ) { padding ->
         Box(Modifier.padding(padding).fillMaxSize()) {
             when (tab) {
-                Tab.Home -> HomeScreen(
+                Tab.Home -> if (Onboarding.shows(onboarding.state, state.status?.nodes)) {
+                    OnboardingScreen(state, onboarding, onTurnOn = { turnOn() }, onPickLine = { tab = Tab.Lines })
+                } else HomeScreen(
                     status = state.status,
                     traffic = state.traffic,
                     delays = state.delays,
@@ -124,8 +140,7 @@ private fun App(state: AppState, labels: AppLabels) {
                         if (state.status?.running == true) {
                             scope.launch { state.act { stop() } }
                         } else {
-                            val ask = VpnService.prepare(context)
-                            if (ask != null) consent.launch(ask) else connect()
+                            turnOn()
                         }
                     },
                     onMode = { m -> scope.launch { state.act { setMode(m) } } },
@@ -156,7 +171,10 @@ private fun App(state: AppState, labels: AppLabels) {
                     )
                 }
                 Tab.Requests -> RequestsScreen(state, labels)
-                Tab.Settings -> SettingsScreen(state, labels)
+                Tab.Settings -> SettingsScreen(state, labels, onOpenGuide = {
+                    onboarding.set("active")
+                    tab = Tab.Home
+                })
             }
         }
     }
