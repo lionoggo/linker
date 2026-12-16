@@ -29,6 +29,11 @@ on:
         description: "With verify_only: the release's Mac app was signed with the Developer ID (require notarization)"
         type: boolean
         default: true
+      mac_runner:
+        description: "Where the macOS jobs run: GitHub's machines, or the maintainer's Mac registered as a self-hosted runner with the label linker-release"
+        type: choice
+        options: [github, self-hosted]
+        default: github
 
 env:
   VERSION: ${{ inputs.version || github.ref_name }}
@@ -82,6 +87,7 @@ jobs:
             name="linker_${ver}_${os}_${arch}"
             mkdir -p "pkg/$name"
             cp "$f" "pkg/$name/"; cp LICENSE README.md "pkg/$name/"
+            if [ "$os" = linux ]; then cp docs/linux-server.md "pkg/$name/"; fi
             if [ "$os" = windows ]; then
               (cd pkg && zip -qr "../dist/$name.zip" "$name")
             else
@@ -109,7 +115,10 @@ jobs:
   # --failed). signed tells verify whether to require notarization.
   mac-app:
     if: ${{ !inputs.verify_only }}
-    runs-on: macos-latest
+    # GitHub's macOS machines can queue for hours; mac_runner self-hosted
+    # uses the maintainer's Mac instead (label linker-release, used by this
+    # manually started workflow only, never by pull requests).
+    runs-on: ${{ inputs.mac_runner == 'self-hosted' && fromJSON('["self-hosted","macOS","linker-release"]') || 'macos-latest' }}
     timeout-minutes: 60
     env:
       SIGN: ${{ secrets.MAC_CERT_P12_BASE64 != '' }}
@@ -123,6 +132,9 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+          # On a self-hosted Mac the Go caches stay on disk between runs; saving
+          # them to the Actions cache packs the whole of that Mac's caches and fails.
+          cache: ${{ inputs.mac_runner != 'self-hosted' }}
       - name: Signing identity and notary profile (when the secrets are set)
         if: env.SIGN == 'true'
         env:
@@ -153,7 +165,10 @@ jobs:
           fi
           rm -f "$p12"
           security set-key-partition-list -S apple-tool:,apple: -s -k "$kcpw" "$kc" >/dev/null
-          security list-keychains -d user -s "$kc" $(security list-keychains -d user | tr -d '"')
+          # The search list as it was, put back at the end (a self-hosted
+          # Mac keeps its keychains).
+          security list-keychains -d user | tr -d '"' > "$RUNNER_TEMP/keychains.orig"
+          security list-keychains -d user -s "$kc" $(cat "$RUNNER_TEMP/keychains.orig")
           for ca in DeveloperIDG2CA DeveloperIDCA; do
             curl -fsSL --retry 3 -o "$RUNNER_TEMP/$ca.cer" "https://www.apple.com/certificateauthority/$ca.cer" &&
               security import "$RUNNER_TEMP/$ca.cer" -k "$kc" >/dev/null 2>&1 || true
@@ -193,6 +208,14 @@ jobs:
         with:
           name: mac-app
           path: dist/*
+      - name: Put the keychains back (a self-hosted Mac keeps them)
+        if: ${{ always() && env.SIGN == 'true' }}
+        run: |
+          if [ -s "$RUNNER_TEMP/keychains.orig" ]; then
+            security list-keychains -d user -s $(cat "$RUNNER_TEMP/keychains.orig")
+          fi
+          security delete-keychain "$RUNNER_TEMP/sign.keychain-db" 2>/dev/null || true
+          rm -f "$RUNNER_TEMP/keychains.orig" "$RUNNER_TEMP"/*.cer
 
   # The Windows desktop app (no cgo needed): one .exe per architecture. It
   # needs the WebView2 runtime, which Windows 10 and 11 ship.
@@ -218,8 +241,8 @@ jobs:
           name: windows-app
           path: dist/*
 
-  # The Linux desktop app: a .deb and an AppImage per architecture, built
-  # natively. They need GTK 4 and WebKitGTK 6.0 on the system (Ubuntu 24.04,
+  # The Linux desktop app: a .deb, an .rpm and an AppImage per architecture,
+  # built natively. They need GTK 4 and WebKitGTK 6.0 on the system (Ubuntu 24.04,
   # Debian 13, Fedora 39 or newer).
   linux-app:
     if: ${{ !inputs.verify_only }}
@@ -235,7 +258,7 @@ jobs:
         with:
           go-version-file: go.mod
       - name: GTK 4, WebKitGTK 6.0 and a virtual display
-        run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends libgtk-4-dev libwebkitgtk-6.0-dev xvfb dbus desktop-file-utils
+        run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends libgtk-4-dev libwebkitgtk-6.0-dev xvfb dbus desktop-file-utils rpm
       - name: Build and package
         run: |
           make linux-app VERSION=${{ env.VERSION }}
@@ -244,6 +267,7 @@ jobs:
           APPIMAGETOOL=$tool APPIMAGE_RUNTIME=$runtime sh scripts/linux-package.sh ${{ env.VERSION }} ${{ matrix.arch }}
           ls -l dist
           test -f "dist/Linker_${{ env.VERSION }}_linux_${{ matrix.arch }}.deb"
+          test -f "dist/Linker_${{ env.VERSION }}_linux_${{ matrix.arch }}.rpm"
           test -f "dist/Linker_${{ env.VERSION }}_linux_${{ matrix.arch }}.AppImage"
       - name: The app runs
         run: |
@@ -251,13 +275,40 @@ jobs:
           desktop-file-validate /usr/share/applications/dev.linker.app.desktop
           ls -l /etc/apparmor.d/dev.linker.app
           LINKER_SMOKE_SANDBOX=1 sh scripts/linux-app-smoke.sh
+      - name: The .rpm installs and runs in Fedora
+        run: sh scripts/rpm-install-test.sh "dist/Linker_${{ env.VERSION }}_linux_${{ matrix.arch }}.rpm" ${{ env.VERSION }}
       - uses: actions/upload-artifact@v4
         with:
           name: linux-app-${{ matrix.arch }}
           path: dist/*
 
+  # OpenWrt routers: an ipk per CPU (arm64, armv7, amd64), checked by
+  # installing the amd64 one in the official OpenWrt image.
+  openwrt:
+    if: ${{ !inputs.verify_only }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Build packages
+        run: |
+          make openwrt VERSION=${{ env.VERSION }}
+          ls -l dist
+      - name: Install and run in OpenWrt 24.10
+        run: |
+          mkdir -p check
+          OPENWRT_DEPENDS=libc sh scripts/openwrt-package.sh ${{ env.VERSION }}-check amd64 bin/openwrt/linker-amd64
+          mv dist/linker_${{ env.VERSION }}-check_openwrt_amd64.ipk check/
+          sh scripts/openwrt-package-test.sh check/linker_${{ env.VERSION }}-check_openwrt_amd64.ipk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: openwrt
+          path: dist/*.ipk
+
   publish:
-    needs: [test, cli, mac-app, windows-app, linux-app]
+    needs: [test, cli, mac-app, windows-app, linux-app, openwrt]
     if: ${{ !inputs.verify_only }}
     runs-on: ubuntu-latest
     permissions:
@@ -295,13 +346,16 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, windows-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.os == 'macos-latest' && inputs.mac_runner == 'self-hosted' && fromJSON('["self-hosted","macOS","linker-release"]') || matrix.os }}
     timeout-minutes: 30
     defaults:
       run:
         shell: bash
     steps:
       - uses: actions/checkout@v4
+      - name: rpm, to read the .rpm
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends rpm
       - name: Verify the published packages
         env:
           GH_TOKEN: ${{ github.token }}

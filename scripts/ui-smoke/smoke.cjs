@@ -11,6 +11,11 @@
 //                 (default: a new temporary folder; kept after the run)
 //   UI_SMOKE_SHOTS=all  also screenshot pages that pass
 //   UI_SMOKE_DIST built UI to test (default <repo>/internal/webui/dist)
+//   UI_SMOKE_DNS=1  only check named resolvers using an isolated Helper label
+//   UI_SMOKE_WEB=1  test the LAN web UI instead (a router: daemon run
+//                 --web-addr): sign in on its login page with a test
+//                 password, run every check through the daemon's web
+//                 address with that session, then sign out
 //
 // Prints PASS/FAIL per check and "RESULT pass=N fail=M"; exits 1 on any
 // failure, 2 when it cannot start.
@@ -19,6 +24,11 @@ const fs = require("node:fs");
 const path = require("node:path");
 const os = require("node:os");
 const http = require("node:http");
+// Fixture lines point at closed local ports, each line its own: Linker
+// skips a line that is already there under another name (the same
+// server, port and password). base keeps each step's ports apart.
+const cred = Buffer.from("aes-128-gcm:ui-smoke").toString("base64url");
+const lines = (names, base) => names.map((n, i) => `ss://${cred}@127.0.0.1:${base + i}#${encodeURIComponent(n)}`).join("\n");
 const net = require("node:net");
 const { spawn } = require("node:child_process");
 
@@ -35,9 +45,12 @@ const BIN = process.env.LINKER_BIN || path.join(ROOT, "bin", "linker");
 const DIST = path.resolve(process.env.UI_SMOKE_DIST || path.join(ROOT, "internal", "webui", "dist"));
 const OUT = process.env.UI_SMOKE_DIR || fs.mkdtempSync(path.join(os.tmpdir(), "linker-ui-smoke-"));
 const ALL_SHOTS = process.env.UI_SMOKE_SHOTS === "all";
+const DNS_ONLY = process.env.UI_SMOKE_DNS === "1";
+const WEB = !DNS_ONLY && process.env.UI_SMOKE_WEB === "1";
+const WEB_PASSWORD = "ui-smoke-password"; // a fixture, not a secret
 
 // Pages in sidebar order (web/src/App.tsx).
-const PAGES = ["home", "locations", "apps", "devices", "sites", "agents", "settings", "policies", "requests", "stats", "rules", "subscriptions", "overview", "backups", "profile", "audit"];
+const PAGES = ["home", "locations", "apps", "devices", "sites", "agents", "settings", "policies", "requests", "stats", "logs", "rules", "subscriptions", "overview", "backups", "profile", "audit"];
 const WIDTHS = [1100, 860];
 const THEMES = ["light", "dark"];
 
@@ -95,7 +108,7 @@ async function main() {
   });
   const updatesPort = await listen(updates);
 
-  const [apiPort, mixedPort, deadPort] = await Promise.all([freePort(), freePort(), freePort()]);
+  const [apiPort, mixedPort, deadPort, webPort] = await Promise.all([freePort(), freePort(), freePort(), freePort()]);
   // Nodes point at a local port nobody listens on: the core starts, but no
   // traffic leaves the machine. Passwords are fixtures, not secrets.
   fs.writeFileSync(
@@ -137,9 +150,29 @@ rules:
         devices: { "192.0.2.20": [k * MB, k * 30 * MB], "192.0.2.21": [k * 100000, k * 2 * MB] },
       };
     };
+    // Hourly detail for the start day and the day after. The page's
+    // "Today" is the daemon's local day when the Data usage step runs, not
+    // when this fixture is written: a run that crosses midnight would
+    // otherwise find no hours for the new day, show "No data" and no chart.
+    const tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
     const hours = {};
     for (const h of [Math.max(0, now.getHours() - 2), now.getHours()]) hours[`${date(now)}T${pad(h)}`] = bucket(1);
+    for (const h of [0, 1]) hours[`${date(tomorrow)}T${pad(h)}`] = bucket(1);
     fs.writeFileSync(path.join(home, "stats.json"), JSON.stringify({ version: 2, days: { [date(yesterday)]: bucket(3), [date(now)]: bucket(2) }, hours }), { mode: 0o600 });
+  }
+
+  // Service check results kept from an earlier check (unlock.json), so the
+  // Lines page has tags without asking any service: Tokyo 01 works with
+  // Netflix in Japan and ChatGPT, Claude refuses it; US West has Netflix's
+  // own titles only, YouTube Premium with limits, Claude, and Gemini gave
+  // no answer.
+  {
+    const at = new Date(Date.now() - 60 * 60 * 1000).toISOString();
+    const results = {
+      "Tokyo 01": { netflix: { status: "available", region: "JP", checked_at: at }, chatgpt: { status: "available", region: "JP", checked_at: at }, claude: { status: "blocked", checked_at: at } },
+      "US West": { netflix: { status: "partial", region: "US", checked_at: at }, claude: { status: "available", region: "US", checked_at: at }, "youtube-premium": { status: "partial", checked_at: at }, gemini: { status: "error", error: "timeout", checked_at: at } },
+    };
+    fs.writeFileSync(path.join(home, "unlock.json"), JSON.stringify({ results }), { mode: 0o600 });
   }
 
   const daemonLog = fs.openSync(path.join(OUT, "daemon.log"), "w");
@@ -158,8 +191,15 @@ rules:
   fs.writeFileSync(sourceFile, sourceBody, { mode: 0o600 });
   fs.writeFileSync(path.join(sourceRoot, "profiles", "broken.yaml"), "proxies: [", { mode: 0o600 });
   const sourceMTime = fs.statSync(sourceFile).mtimeMs;
-  const daemon = spawn(BIN, ["--home", home, "daemon", "run", "--addr", `127.0.0.1:${apiPort}`], {
-    env: { ...process.env, HOME: sourceHome, USERPROFILE: sourceHome, APPDATA: sourceData, XDG_CONFIG_HOME: path.join(sourceHome, ".config"), LINKER_HOME: "", LINKER_UPDATE_API: `http://127.0.0.1:${updatesPort}/latest` },
+  if (WEB) {
+    const set = require("node:child_process").spawnSync(BIN, ["--home", home, "web", "password"], { input: `${WEB_PASSWORD}\n` });
+    if (set.status !== 0) die(`linker web password failed: ${set.stdout}${set.stderr}`);
+  }
+  const daemonArgs = ["--home", home, "daemon", "run", "--addr", `127.0.0.1:${apiPort}`];
+  if (DNS_ONLY) daemonArgs.push("--helper-label", `dev.linker.helper.ui-dns-${process.pid}`, "--no-updates");
+  if (WEB) daemonArgs.push("--web-addr", `127.0.0.1:${webPort}`);
+  const daemon = spawn(BIN, daemonArgs, {
+    env: { ...process.env, HOME: sourceHome, USERPROFILE: sourceHome, APPDATA: sourceData, XDG_CONFIG_HOME: path.join(sourceHome, ".config"), LINKER_HOME: "", LINKER_SECRETS: "file" /* never a real keychain */, LINKER_UPDATE_API: `http://127.0.0.1:${updatesPort}/latest` },
     stdio: ["ignore", daemonLog, daemonLog],
   });
   let daemonExit;
@@ -193,9 +233,12 @@ rules:
     fs.createReadStream(file).pipe(res);
   });
   const uiPort = await listen(ui);
-  const base = `http://127.0.0.1:${uiPort}`;
+  let base = `http://127.0.0.1:${uiPort}`;
+  let cookie = ""; // the web UI's session (UI_SMOKE_WEB)
   const api = async (method, p, body) => {
-    const r = await fetch(base + p, { method, headers: body ? { "Content-Type": "application/json" } : {}, body: body ? JSON.stringify(body) : undefined });
+    const headers = body ? { "Content-Type": "application/json" } : {};
+    if (cookie) Object.assign(headers, { Cookie: cookie, Origin: base });
+    const r = await fetch(base + p, { method, headers, body: body ? JSON.stringify(body) : undefined });
     const data = await r.json().catch(() => undefined);
     if (!r.ok) throw new Error(`${method} ${p}: ${r.status} ${data?.message ?? ""}`);
     return data;
@@ -213,12 +256,36 @@ rules:
   const browser = await chromium.launch({ args: ["--no-proxy-server"] });
   const started = Date.now();
   try {
-    for (const theme of THEMES) for (const width of WIDTHS) await sweep(browser, base, theme, width, shots);
-    await interactions(browser, base, api, shots);
-    await languageAndKeys(browser, base, api, shots);
-    if (fs.readFileSync(sourceFile, "utf8") !== sourceBody || fs.statSync(sourceFile).mtimeMs !== sourceMTime) bad("migration source stays read-only", "source bytes or modification time changed");
-    else ok("migration source stays read-only");
-    if (ALL_SHOTS) await sidebarShots(browser, base, shots);
+    if (WEB) {
+      base = `http://127.0.0.1:${webPort}`;
+      for (let i = 0; i < 50; i++) {
+        if (await fetch(base + "/v1/web/state").then(() => true, () => false)) break;
+        await sleep(100);
+      }
+      const session = await webSignIn(browser, base, shots);
+      if (!session) throw new Error("web sign-in failed; nothing else to test");
+      cookie = `${session.name}=${session.value}`;
+      // Every page below runs in a browser signed in with this session.
+      const newContext = browser.newContext.bind(browser);
+      browser.newContext = async (opts) => {
+        const ctx = await newContext(opts);
+        await ctx.addCookies([session]);
+        return ctx;
+      };
+    }
+    if (DNS_ONLY) {
+      await namedDNS(browser, base, api, shots);
+    } else {
+      for (const theme of THEMES) for (const width of WIDTHS) await sweep(browser, base, theme, width, shots);
+      await accentChecks(browser, base, api, shots);
+      await interactions(browser, base, api, shots);
+      await languageAndKeys(browser, base, api, shots);
+      await ruleSets(browser, base, api, shots);
+      if (fs.readFileSync(sourceFile, "utf8") !== sourceBody || fs.statSync(sourceFile).mtimeMs !== sourceMTime) bad("migration source stays read-only", "source bytes or modification time changed");
+      else ok("migration source stays read-only");
+      if (ALL_SHOTS) await sidebarShots(browser, base, shots);
+    }
+    if (WEB) await webSignOut(browser, base, shots);
   } finally {
     await browser.close();
     try {
@@ -234,6 +301,152 @@ rules:
   console.log(`ui-smoke: browser checks took ${((Date.now() - started) / 1000).toFixed(1)}s`);
   console.log(`RESULT pass=${pass} fail=${fail}`);
   process.exit(fail === 0 && pass > 0 ? 0 : 1);
+}
+
+async function namedDNS(browser, base, api, shots) {
+  const ctx = await browser.newContext({ viewport: { width: 1000, height: 820 } });
+  const endpoint = `https://127.0.0.1:${await freePort()}`;
+  const privatePath = "/fixture-resolver-path";
+  const domain = "named-dns.test";
+  const resolver = "test-doh";
+  try {
+    await ctx.route("**/*", (r) => new URL(r.request().url()).origin === base ? r.continue() : r.abort());
+    await ctx.addInitScript(() => {
+      localStorage.setItem("linker.lang", "en");
+      localStorage.setItem("linker.advanced", "1");
+      localStorage.setItem("linker.onboarding", "done");
+    });
+    const page = await ctx.newPage();
+    const problems = watch(page, () => "named DNS");
+    await page.goto(`${base}/#settings`);
+    const settings = page.locator("main section").filter({ hasText: "Advanced · DNS" });
+    const form = settings.locator("form");
+    const editor = (name) => form.getByRole("textbox", { name, exact: true });
+    const add = settings.getByRole("button", { name: "Add", exact: true });
+    const save = async (action) => {
+      const [response] = await Promise.all([
+        page.waitForResponse((r) => r.url().endsWith("/v1/settings") && r.request().method() === "PATCH", { timeout: 8000 }),
+        action(),
+      ]);
+      if (!response.ok()) throw new Error(`saving DNS settings returned HTTP ${response.status()}`);
+    };
+    await step(page, problems, shots, "DNS: add a named resolver; do not reveal the URL path", async () => {
+      await settings.getByRole("button", { name: /^Named DNS resolvers/ }).click();
+      await editor("Resolver name").fill(resolver);
+      await editor("DNS server").fill(endpoint + privatePath);
+      await editor("Outbound policy").fill("AI");
+      await save(() => add.click());
+      await settings.getByText(endpoint + "/… · AI", { exact: true }).waitFor();
+      const s = await api("GET", "/v1/settings");
+      if (s.dns_servers?.[0].url !== endpoint + "/…" || JSON.stringify(s).includes(privatePath)) throw new Error("resolver URL was not masked");
+    });
+    await step(page, problems, shots, "DNS: reference the resolver and protect it from deletion", async () => {
+      await settings.getByRole("button", { name: /^DNS by domain/ }).click();
+      await settings.getByRole("textbox", { name: "Domains", exact: true }).fill(domain);
+      await settings.getByRole("combobox", { name: "Resolver name", exact: true }).selectOption(resolver);
+      await save(() => add.last().click());
+      await settings.getByRole("button", { name: `Remove ${domain}`, exact: true }).waitFor();
+      if (await settings.getByRole("button", { name: `Remove ${resolver}`, exact: true }).isEnabled()) throw new Error("resolver is removable while referenced");
+    });
+    await step(page, problems, shots, "DNS: a normalized domain edit replaces its policy in place", async () => {
+      const setPolicy = async (match, named) => {
+        await settings.getByRole("textbox", { name: "Domains", exact: true }).fill(match);
+        await settings.getByRole("combobox", { name: "Resolver name", exact: true }).selectOption(named ? resolver : "");
+        if (!named) await settings.getByRole("textbox", { name: "DNS server", exact: true }).last().fill("direct");
+        await save(() => add.last().click());
+        await settings.getByRole("button", { name: `Remove ${domain}`, exact: true }).waitFor();
+      };
+      await setPolicy(`+.${domain.toUpperCase()}.`, false);
+      let s = await api("GET", "/v1/settings");
+      if (s.dns_policy.length !== 1 || s.dns_policy[0].match !== domain || s.dns_policy[0].server !== "direct") throw new Error("domain edit appended instead of replacing");
+      await settings.locator("button:not([disabled])").and(page.getByRole("button", { name: `Remove ${resolver}`, exact: true })).waitFor();
+      await setPolicy(domain, true);
+      s = await api("GET", "/v1/settings");
+      if (s.dns_policy.length !== 1 || s.dns_policy[0].match !== domain || s.dns_policy[0].resolver !== resolver) throw new Error("named policy was not restored in place");
+    });
+    await step(page, problems, shots, "DNS: changing via requires the full URL; REJECT displays SERVFAIL", async () => {
+      await settings.getByRole("button", { name: `Edit ${resolver}`, exact: true }).first().click();
+      await editor("Outbound policy").fill("REJECT");
+      const submit = form.getByRole("button", { name: `Edit ${resolver}`, exact: true });
+      if (await submit.isEnabled()) throw new Error("retargeting is allowed with a hidden URL");
+      await editor("DNS server").fill(endpoint + privatePath);
+      await save(() => submit.click());
+      await settings.getByText(endpoint + "/… · REJECT", { exact: true }).waitFor();
+      await settings.getByRole("textbox", { name: "Look up a name" }).fill(domain);
+      await settings.getByRole("button", { name: "Look up", exact: true }).click();
+      await settings.getByText("— (SERVFAIL)", { exact: true }).waitFor();
+      await settings.getByText(`${resolver} (${endpoint}/…) via REJECT`, { exact: true }).waitFor();
+      if ((await settings.innerText()).includes(privatePath)) throw new Error("DNS lookup leaked its URL path");
+    });
+  } finally {
+    await ctx.close();
+  }
+}
+
+// webSignIn: the LAN web UI's sign-in page in both themes and widths, a
+// wrong password, then the right one. Returns the session cookie.
+async function webSignIn(browser, base, shots) {
+  for (const theme of THEMES)
+    for (const width of WIDTHS) {
+      const ctx = await browser.newContext({ viewport: { width, height: 800 }, colorScheme: theme });
+      const page = await ctx.newPage();
+      const problems = watch(page, () => `web login ${theme} ${width}`);
+      await page.goto(base + "/");
+      await page.waitForSelector("#pw", { state: "visible" });
+      if (new URL(page.url()).pathname === "/login") ok(`web ${theme} ${width}: signed out, / goes to the sign-in page`);
+      else bad(`web ${theme} ${width}: signed out, / goes to the sign-in page`, page.url());
+      const wide = await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth);
+      if (wide) bad(`web ${theme} ${width}: sign-in page fits`, "scrolls sideways");
+      await page.screenshot({ path: path.join(shots, `web-login-${theme}-${width}.png`) });
+      if (problems.length) bad(`web ${theme} ${width}: sign-in page without errors`, problems.join("; "));
+      else ok(`web ${theme} ${width}: sign-in page without errors`);
+      await ctx.close();
+    }
+  const ctx = await browser.newContext({ viewport: { width: 1100, height: 800 } });
+  const page = await ctx.newPage();
+  await page.goto(base + "/login");
+  await page.fill("#pw", "not the password");
+  await page.click("#go");
+  await page.waitForFunction(() => document.getElementById("msg").textContent !== "");
+  const msg = await page.textContent("#msg");
+  if (/wrong password/i.test(msg)) ok("web: a wrong password is refused and said so");
+  else bad("web: a wrong password is refused and said so", msg);
+  await page.screenshot({ path: path.join(shots, "web-login-wrong.png") });
+  await page.fill("#pw", WEB_PASSWORD);
+  await Promise.all([page.waitForURL((u) => u.pathname === "/"), page.click("#go")]);
+  await page.waitForSelector("nav, aside", { timeout: 15000 }).catch(() => {});
+  const session = (await ctx.cookies()).find((c) => c.name === "linker_session");
+  if (session && session.httpOnly && session.sameSite === "Strict") ok("web: signed in, HttpOnly SameSite=Strict session cookie");
+  else bad("web: signed in, HttpOnly SameSite=Strict session cookie", JSON.stringify(session));
+  const status = await page.evaluate(() => fetch("/v1/status").then((r) => r.status));
+  if (status === 200) ok("web: the API answers the signed-in browser");
+  else bad("web: the API answers the signed-in browser", String(status));
+  await ctx.close();
+  return session;
+}
+
+// webSignOut: Settings shows the web session; Sign out ends it, and the
+// next API call sends the browser back to the sign-in page.
+async function webSignOut(browser, base, shots) {
+  const ctx = await browser.newContext({ viewport: { width: 1100, height: 800 } });
+  const page = await ctx.newPage();
+  await page.goto(base + "/#settings");
+  const button = page.getByRole("button", { name: "Sign out" });
+  try {
+    await button.waitFor({ timeout: 15000 });
+    ok("web: Settings offers Sign out");
+  } catch {
+    bad("web: Settings offers Sign out", "no button");
+    await ctx.close();
+    return;
+  }
+  await page.screenshot({ path: path.join(shots, "web-settings-signout.png") });
+  await Promise.all([page.waitForURL((u) => u.pathname === "/login"), button.click()]);
+  ok("web: Sign out goes to the sign-in page");
+  const status = await page.evaluate(() => fetch("/v1/status").then((r) => r.status));
+  if (status === 401) ok("web: after signing out the API refuses the browser");
+  else bad("web: after signing out the API refuses the browser", String(status));
+  await ctx.close();
 }
 
 // watch collects what a page reports: console errors, uncaught errors,
@@ -358,9 +571,11 @@ async function sweep(browser, base, theme, width, shots) {
     }
     current = "Surge import";
     await step(page, problems, shots, `Surge import preview (${theme}, ${width})`, async () => {
+      await page.evaluate(() => localStorage.setItem("linker.loc.tab", "nodes"));
       await page.goto(`${base}/#locations`);
       await page.reload(); // The app reads its initial page from the hash on load.
-      await page.getByRole("button", { name: "Add", exact: true }).click();
+      await page.locator("main [data-add-source]").click();
+      await page.getByRole("menuitem", { name: "Lines by hand" }).click();
       const dialog = page.getByRole("dialog");
       const conf = [
         "[Proxy] // synthetic example",
@@ -439,6 +654,29 @@ async function step(page, problems, shots, name, fn) {
   }
 }
 
+// viaLinker sends one plain HTTP request for site through Linker's proxy
+// port (listen, host:port). The lines point at a closed port, so the core
+// answers 502 and closes the connection; a fresh connection per request
+// (agent: false) keeps a later request from reusing that closing socket and
+// being reset before it reaches Linker. A request that fails on the client
+// side is logged with its host, so a lost request shows in the output.
+function viaLinker(listen, site) {
+  const host = listen.slice(0, listen.lastIndexOf(":"));
+  const port = Number(listen.slice(listen.lastIndexOf(":") + 1));
+  return new Promise((done) => {
+    const req = http.request({ host, port, method: "GET", path: `http://${site}/`, headers: { host: site }, agent: false }, (res) => {
+      res.resume();
+      res.on("end", () => done(res.statusCode));
+    });
+    req.on("error", (e) => {
+      console.log(`  request to ${site} through Linker failed: ${e.code || e.message}`);
+      done();
+    });
+    req.setTimeout(3000, () => req.destroy(new Error("no answer in 3s")));
+    req.end();
+  });
+}
+
 async function until(fn, what, ms = 8000) {
   const end = Date.now() + ms;
   let last;
@@ -453,17 +691,95 @@ async function until(fn, what, ms = 8000) {
 async function interactions(browser, base, api, shots) {
   let current = "interactions";
   const { ctx, page, problems } = await newPage(browser, base, "light", 1100, () => current);
+  // Subscriptions and Policy groups are tabs of the Lines page: "locations"
+  // and "subscriptions" open its Nodes tab with every folded failing line
+  // shown, "policies" its Line groups tab with every group open.
   const go = async (id) => {
     current = id;
-    await page.evaluate((h) => (location.hash = h), id);
+    const tab = { locations: "nodes", subscriptions: "nodes", policies: "groups" }[id];
+    await page.evaluate(([h, t]) => {
+      if (t) localStorage.setItem("linker.loc.tab", t);
+      location.hash = h;
+    }, [tab ? "locations" : id, tab]);
     await page.reload();
     await page.waitForSelector("main h1");
+    if (tab === "nodes") await page.locator("main [data-sources]").waitFor().catch(() => {});
+    if (tab === "groups") {
+      await page.locator("main [data-group]").first().waitFor().catch(() => {});
+      const closed = page.locator('main [data-group] > button[aria-expanded="false"]');
+      for (let i = 0; i < 50 && (await closed.count()); i++) await closed.first().click();
+    }
+  };
+  // openImport opens the dialog for lines added by hand (Add source).
+  const openImport = async () => {
+    await page.locator("main [data-add-source]").click();
+    await page.getByRole("menuitem", { name: "Lines by hand" }).click();
   };
   try {
+    await step(page, problems, shots, "Apps: a route without host names still renders", async () => {
+      const endpoint = "**/v1/apps";
+      const iconEndpoint = "**/v1/apps/icon?*";
+      await page.route(iconEndpoint, (route) => route.fulfill({ status: 204 }));
+      await page.route(endpoint, (route) => route.fulfill({
+        json: {
+          apps: [{
+            name: "Hostless Route App",
+            path: "/fixtures/Hostless Route App",
+            match: "Hostless Route App",
+            route: "follow",
+            last_seen: new Date().toISOString(),
+            routes: [{ via: "DIRECT", count: 1, hosts: null }],
+          }],
+        },
+      }));
+      try {
+        await go("apps");
+        await page.getByText("Hostless Route App", { exact: true }).waitFor({ timeout: 8000 });
+      } finally {
+        await page.unroute(endpoint);
+        await page.unroute(iconEndpoint);
+      }
+    });
+
+    await step(page, problems, shots, "Devices: tailnet peers follow the LAN devices, marked, with LAN sharing off", async () => {
+      const devices = "**/v1/devices";
+      const lan = "**/v1/lan";
+      const now = new Date().toISOString();
+      await page.route(lan, (route) => route.fulfill({ json: { allow_lan: false, running: true, listen: "127.0.0.1:17890", port: 17890, addresses: [] } }));
+      await page.route(devices, (route) => route.fulfill({
+        json: {
+          days: 90,
+          devices: [
+            { ip: "192.0.2.20", name: "LAN phone", up: 1024, down: 2048, active: 0, last_seen: now, recent: [], route: "follow", source: "lan" },
+            { ip: "100.64.0.2", name: "exit", up: 0, down: 0, active: 0, last_seen: now, recent: [], route: "follow", source: "tailnet", tailnet: { online: true, uses_this_machine: false, addresses: ["100.64.0.2", "fd7a:115c:a1e0::2"] } },
+            { ip: "100.64.0.3", name: "sleepy", up: 0, down: 0, active: 0, recent: [], route: "direct", policy: "DIRECT", source: "tailnet", tailnet: { online: false, uses_this_machine: true, addresses: ["100.64.0.3"] } },
+          ],
+        },
+      }));
+      try {
+        await go("devices");
+        await page.locator('[data-source="tailnet"]').first().waitFor({ timeout: 8000 });
+        const sources = await page.locator("[data-source]").evaluateAll((els) => els.map((e) => e.getAttribute("data-source")));
+        if (sources.join(",") !== "lan,tailnet,tailnet") throw new Error(`order ${sources.join(",")}`);
+        if (await page.locator('[data-source="tailnet"][data-online="false"]').count() !== 1) throw new Error("the offline peer is not marked");
+        if (await page.getByText("Offline", { exact: true }).count() !== 1) throw new Error("no Offline marker");
+        if (await page.locator('[data-source="tailnet"]').first().getByText("Tailnet", { exact: true }).count() !== 1) throw new Error("no Tailnet badge");
+        if (await page.getByText("The route takes effect when this device uses this computer as its exit node or subnet router.", { exact: true }).count() !== 1) throw new Error("no hint for the peer that never used this computer");
+        if (await page.getByText("Turn on LAN access to see the address, port and setup QR code.", { exact: true }).count() !== 1) throw new Error("LAN sharing is not off in this check");
+      } finally {
+        await page.unroute(devices);
+        await page.unroute(lan);
+      }
+    });
+
     await step(page, problems, shots, "sidebar: Advanced opens into labelled groups", async () => {
       await go("home");
-      for (const label of ["Routing", "Monitoring", "Configuration"]) {
+      for (const label of ["Monitoring", "Configuration"]) {
         if (!(await page.locator(`aside nav[aria-label="${label}"]`).count())) throw new Error(`no ${label} group`);
+      }
+      // Subscriptions and Policy groups are tabs of the Lines page now.
+      for (const gone of ["Policy groups", "Subscriptions"]) {
+        if (await page.locator("aside nav button", { hasText: gone }).count()) throw new Error(`${gone} is still in the sidebar`);
       }
     });
 
@@ -497,6 +813,40 @@ async function interactions(browser, base, api, shots) {
       }
     });
 
+    await step(page, problems, shots, "Home: the main group on the smart Auto says Automatic and the line in use", async () => {
+      // The automatic group Linker makes is a smart group, which sing-box
+      // does not see as a group: Home must still say "Automatic" and name
+      // the line it uses, never the group as if it were a place.
+      const saved = await api("GET", "/v1/profile?secrets=true");
+      try {
+        const members = (await api("GET", "/v1/status")).groups.find((g) => g.name === "Proxy").members;
+        await api("POST", "/v1/groups/set", { group: { name: "Auto", type: "smart", include_all: true } });
+        await api("POST", "/v1/groups/set", { group: { name: "Proxy", type: "select", proxies: ["Auto", ...members] } });
+        await api("POST", "/v1/groups/select", { group: "Proxy", member: "Auto" });
+        // The fixture's lines point at a closed port, so no health check
+        // passes and Auto may have no line yet: then Proxy reports none
+        // (never "Auto" as if it were a line), and Home says Automatic
+        // without a place. Once Auto has a line, Home names its place.
+        const proxy = async () => (await api("GET", "/v1/status")).groups.find((x) => x.name === "Proxy");
+        await until(async () => (await proxy())?.selected === "Auto", "Proxy on Auto");
+        await go("home");
+        const main = page.locator("main");
+        await until(async () => (await main.innerText()).includes("Automatic (fastest)"), "Home says Automatic");
+        const now = (await proxy()).now;
+        if (now === "Auto") throw new Error("Proxy reports the group Auto as its line");
+        const text = await main.innerText();
+        if (text.includes("Auto (picked automatically)")) throw new Error(`Home shows the group as a place: ${text.slice(0, 300)}`);
+        if (now && !text.includes("(picked automatically)")) throw new Error(`Home names no line though Auto is on ${now}: ${text.slice(0, 300)}`);
+        if (ALL_SHOTS) await page.screenshot({ path: path.join(shots, "home-smart-auto.png") });
+      } finally {
+        // Back on a line the saved profile has, then the saved profile:
+        // no saved choice is left naming a member that is gone.
+        await api("POST", "/v1/groups/select", { group: "Proxy", member: "Tokyo 01" }).catch(() => {});
+        const now = await api("GET", "/v1/profile");
+        await api("PUT", "/v1/profile", { revision: now.revision, yaml: saved.yaml });
+      }
+    });
+
     await step(page, problems, shots, "Data usage: ranges, dimensions, one Other item, an item's curve", async () => {
       await go("stats");
       const items = page.locator("main [data-item]");
@@ -512,6 +862,9 @@ async function interactions(browser, base, api, shots) {
       await page.locator("main button", { hasText: /^Show all$/ }).click();
       await until(async () => (await title.innerText()) === "All traffic", "back to all traffic");
       await page.locator("main button", { hasText: /^Today$/ }).first().click();
+      // The hours the daemon gives for its own local day, as the page uses them.
+      const todayBuckets = (await api("GET", "/v1/stats/series?range=today")).buckets;
+      if (todayBuckets.length !== 24 || !todayBuckets.every((b, i) => b.endsWith(`T${String(i).padStart(2, "0")}`))) throw new Error(`today's buckets: ${todayBuckets.join(", ")}`);
       await until(async () => (await page.locator("main [data-chart] [aria-label]").count()) === 24, "24 hourly bars");
       await page.locator("main button", { hasText: /^By line$/ }).click();
       await until(async () => (await items.first().getAttribute("data-item")) === "Tokyo 01", "lines ranked");
@@ -531,16 +884,19 @@ async function interactions(browser, base, api, shots) {
       // Requests through Linker's own port; the lines point at a closed
       // port, so nothing leaves the machine, but each request is listed.
       const listen = (await api("GET", "/v1/status")).listen;
-      const [host, port] = [listen.slice(0, listen.lastIndexOf(":")), Number(listen.slice(listen.lastIndexOf(":") + 1))];
-      const via = (site) =>
-        new Promise((done) => {
-          const req = http.request({ host, port, method: "GET", path: `http://${site}/`, headers: { host: site } }, (res) => (res.resume(), res.on("end", done)));
-          req.on("error", done);
-          req.setTimeout(3000, () => (req.destroy(), done()));
-          req.end();
-        });
-      for (const site of ["a.example.com", "b.example.com", "c.example.com", "one.test", "two.test", "three.test"]) await via(site);
-      await until(async () => (await api("GET", "/v1/requests?limit=100")).requests.filter((r) => /example\.com|\.test$/.test(r.host)).length >= 6, "requests listed");
+      const via = (site) => viaLinker(listen, site);
+      const sites = ["a.example.com", "b.example.com", "c.example.com", "one.test", "two.test", "three.test"];
+      for (const site of sites) await via(site);
+      let missing = sites;
+      try {
+        await until(async () => {
+          const listed = new Set((await api("GET", "/v1/requests?limit=100")).requests.map((r) => r.host));
+          missing = sites.filter((s) => !listed.has(s));
+          return missing.length === 0;
+        }, "requests listed");
+      } catch (e) {
+        throw new Error(`${e.message}: not listed ${missing.join(", ")}`);
+      }
       // The lines' port is closed: each request failed, and says so with a
       // reason code and the line, never an address.
       await until(
@@ -552,9 +908,10 @@ async function interactions(browser, base, api, shots) {
       }
       await go("requests");
       const shown = page.locator("main [data-shown]");
-      const filters = page.locator("main button[aria-expanded]", { hasText: /^Filters/ });
-      if ((await filters.getAttribute("aria-expanded")) !== "false") throw new Error("filters not folded at first");
-      await filters.click();
+      const filters = page.locator("main [data-filters-button]");
+      // One row: state chips, a search icon, Filters; no counts until filtered.
+      if ((await filters.getAttribute("aria-expanded")) !== "false") throw new Error("the filters popover is open at first");
+      if ((await page.locator("main [data-search]").count()) || (await shown.count())) throw new Error("search field or summary shown before filtering");
       const failedChip = page.locator('main [role=group][aria-label="State"] button', { hasText: "Failed" });
       if (Number(await failedChip.locator("span").last().innerText()) < 6) throw new Error(`Failed count: ${await failedChip.innerText()}`);
       await failedChip.click();
@@ -565,18 +922,29 @@ async function interactions(browser, base, api, shots) {
       if (!/(Tokyo 01|US West) · Connection refused/.test(whyText) || /127\.0\.0\.1/.test(whyText)) throw new Error(`failure details: ${whyText}`);
       await page.keyboard.press("Escape");
       await failedChip.click();
-      const rule = page.locator('main [role=group][aria-label="Rule"] button', { hasText: "example.com" });
+      // The popover by keyboard: Enter opens it with focus inside, Esc
+      // closes it and gives focus back to the button.
+      await filters.focus();
+      await page.keyboard.press("Enter");
+      await until(async () => (await filters.getAttribute("aria-expanded")) === "true", "popover opened by Enter");
+      await until(async () => page.evaluate(() => !!document.activeElement?.closest("main [role=dialog]")), "focus moved into the popover");
+      const rule = page.locator('main [role=dialog] [role=group][aria-label="Rule"] button', { hasText: "example.com" });
       await rule.first().click();
       await until(async () => (await filters.innerText()).trim() === "Filters · 1", "filter count on the button");
       await until(async () => /^3 of /.test(await shown.innerText()), "three example.com requests");
-      // Remembered, folded or open, and removable from its tag.
+      await page.keyboard.press("Escape");
+      await until(async () => (await filters.getAttribute("aria-expanded")) === "false", "Esc closes the popover");
+      if (!(await page.evaluate(() => document.activeElement?.hasAttribute("data-filters-button")))) throw new Error("focus not back on Filters after Esc");
+      // Remembered, and removable from its tag.
       await go("requests");
       await until(async () => /^3 of /.test(await shown.innerText()), "filter remembered after reload");
-      if ((await filters.getAttribute("aria-expanded")) !== "true") throw new Error("open filters not remembered");
       await page.locator("main button[aria-label^='Remove filter']").click();
-      await until(async () => !/^3 of /.test(await shown.innerText()), "tag removes the filter");
-      await filters.click();
-      await page.locator("main input[aria-label^='Filter']").fill("two.test");
+      await until(async () => (await shown.count()) === 0, "tag removes the filter; no summary without filters");
+      // Search: "/" opens it, Esc clears and folds it back.
+      await page.locator("main h1").click();
+      await page.keyboard.press("/");
+      await until(async () => page.evaluate(() => document.activeElement?.hasAttribute("data-search")), "/ opens the search");
+      await page.keyboard.type("two.test");
       await until(async () => /^1 of /.test(await shown.innerText()), "search");
       // Route… opens the details at "From now on, send … via", focused.
       const row = page.locator("main [data-request]").first();
@@ -584,7 +952,192 @@ async function interactions(browser, base, api, shots) {
       await row.locator("button", { hasText: "Route…" }).click();
       await until(async () => page.evaluate(() => !!document.activeElement?.closest("[data-route-site]")), "the site choice focused");
       await page.keyboard.press("Escape");
-      await page.locator("main input[aria-label^='Filter']").fill("");
+      await page.locator("main [data-search]").focus();
+      await page.keyboard.press("Escape");
+      await until(async () => (await page.locator("main [data-search]").count()) === 0 && (await shown.count()) === 0, "Esc clears and folds the search");
+      await until(async () => page.evaluate(() => document.activeElement?.hasAttribute("data-search-toggle")), "focus back on the search icon");
+      for (const width of [860, 1100]) {
+        await page.setViewportSize({ width, height: 800 });
+        await sleep(150);
+        const found = await overflow(page);
+        if (found.length) throw new Error(`${width}px: ${found.join("; ")}`);
+      }
+    });
+
+    await step(page, problems, shots, "Backups: scheduled backups switch, interval, keep, back up now; listed as Scheduled", async () => {
+      await go("backups");
+      const card = page.locator("main [data-autobackup]");
+      await card.waitFor();
+      await card.locator("button[role=switch]").click();
+      await until(async () => (await api("GET", "/v1/backups/schedule")).enabled === true, "turned on");
+      await card.locator("[data-autobackup-interval]").selectOption("12h");
+      await card.locator("[data-autobackup-keep]").selectOption("3");
+      await until(async () => {
+        const a = await api("GET", "/v1/backups/schedule");
+        return a.interval === "12h" && a.keep === 3;
+      }, "interval and keep saved");
+      await card.locator("[data-autobackup-run]").click();
+      await until(async () => (await page.locator("main [data-backup-kind=auto]").count()) === 1, "listed as Scheduled");
+      if (!/1 kept/.test(await card.innerText())) throw new Error(`count: ${await card.innerText()}`);
+      for (const width of [860, 1100]) {
+        await page.setViewportSize({ width, height: 800 });
+        await sleep(150);
+        const found = await overflow(page);
+        if (found.length) throw new Error(`${width}px: ${found.join("; ")}`);
+        if (ALL_SHOTS) await page.screenshot({ path: path.join(shots, `autobackup-on-${width}.png`), fullPage: true });
+      }
+      await api("PATCH", "/v1/backups/schedule", { enabled: false });
+    });
+
+    await step(page, problems, shots, "Backups: WebDAV set up with a write-only password, plain-http warning, test, upload without credentials", async () => {
+      // A WebDAV server in this process: Basic auth, MKCOL, PUT, PROPFIND, DELETE.
+      const dav = { files: new Map(), dirs: new Set(["/"]), auth: [] };
+      const davServer = http.createServer((req, res) => {
+        const chunks = [];
+        req.on("data", (c) => chunks.push(c));
+        req.on("end", () => {
+          dav.auth.push(req.headers.authorization || "");
+          if (req.headers.authorization !== "Basic " + Buffer.from("smoke:dav-smoke-pw").toString("base64")) return res.writeHead(401).end();
+          const p = decodeURIComponent(new URL(req.url, "http://x").pathname);
+          const dir = p.replace(/\/?$/, "/");
+          if (req.method === "MKCOL") return res.writeHead(dav.dirs.has(dir) ? 405 : (dav.dirs.add(dir), 201)).end();
+          if (req.method === "PUT") return dav.files.set(p, Buffer.concat(chunks)), res.writeHead(201).end();
+          if (req.method === "DELETE") return res.writeHead(dav.files.delete(p) ? 204 : 404).end();
+          if (req.method === "GET") return dav.files.has(p) ? res.writeHead(200).end(dav.files.get(p)) : res.writeHead(404).end();
+          if (req.method === "PROPFIND") {
+            const items = [...dav.files.keys()].filter((f) => f.startsWith(dir) && !f.slice(dir.length).includes("/"));
+            const body = `<?xml version="1.0"?><D:multistatus xmlns:D="DAV:"><D:response><D:href>${dir}</D:href><D:propstat><D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>${items.map((f) => `<D:response><D:href>${f}</D:href><D:propstat><D:prop><D:resourcetype/><D:getcontentlength>${dav.files.get(f).length}</D:getcontentlength><D:getlastmodified>${new Date().toUTCString()}</D:getlastmodified></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>`).join("")}</D:multistatus>`;
+            return res.writeHead(207, { "Content-Type": "application/xml" }).end(body);
+          }
+          res.writeHead(405).end();
+        });
+      });
+      await new Promise((r) => davServer.listen(0, "127.0.0.1", r));
+      try {
+        const davURL = `http://127.0.0.1:${davServer.address().port}/linker`;
+        await go("backups");
+        const card = page.locator("main [data-webdav]");
+        await card.waitFor();
+        await card.locator("[data-webdav-url]").fill(davURL);
+        await card.locator("[data-webdav-http]").waitFor(); // plain http: the warning shows
+        await card.locator("[data-webdav-user]").fill("smoke");
+        await card.locator("[data-webdav-password]").fill("dav-smoke-pw");
+        await card.locator("[data-webdav-save]").click();
+        await until(async () => (await api("GET", "/v1/backups/webdav")).password_set === true, "password saved");
+        const view = JSON.stringify(await api("GET", "/v1/backups/webdav"));
+        if (view.includes("dav-smoke-pw")) throw new Error("the API returned the password");
+        await until(async () => (await card.locator("[data-webdav-password]").inputValue()) === "", "the password field is emptied");
+        await card.locator("[data-webdav-test]").click();
+        await until(async () => (await page.locator("text=WebDAV works").count()) > 0, "test passes");
+        await card.locator("[data-webdav-upload]").click();
+        await until(async () => [...dav.files.keys()].some((f) => /^\/linker\/linker-[a-z0-9-]+-\d{8}-\d{6}\.linker-backup\.json$/.test(f)), "a backup uploaded");
+        for (const [name, body] of dav.files) {
+          const text = body.toString();
+          if (text.includes(cred) || /"password":\s*"ui-smoke"/.test(text)) throw new Error(`${name} holds a node credential`);
+        }
+        const logs = JSON.stringify(await api("GET", "/v1/logs?limit=2000"));
+        if (logs.includes("dav-smoke-pw")) throw new Error("the WebDAV password is in the log");
+        // Restore from WebDAV: the folder's backups, one previewed.
+        await card.locator("[data-webdav-list]").click();
+        const row = card.locator("[data-webdav-file]").first();
+        await row.waitFor();
+        await row.getByRole("button").last().click();
+        await until(async () => (await page.locator("text=/WebDAV · /").count()) > 0, "the WebDAV backup previewed");
+        for (const width of [860, 1100]) {
+          await page.setViewportSize({ width, height: 800 });
+          await sleep(150);
+          const found = await overflow(page);
+          if (found.length) throw new Error(`${width}px: ${found.join("; ")}`);
+          if (ALL_SHOTS) await card.screenshot({ path: path.join(shots, `webdav-${width}.png`) });
+        }
+      } finally {
+        await api("PATCH", "/v1/backups/webdav", { enabled: false, url: "", clear_password: true });
+        davServer.close();
+      }
+    });
+
+    await step(page, problems, shots, "Restore without credentials: the line is kept, marked and refused; adding its link again fills it in", async () => {
+      const name = "Restore Check";
+      const link = `ss://${cred}@127.0.0.1:25001#${encodeURIComponent(name)}`;
+      await api("POST", "/v1/nodes/import", { text: link });
+      // A public backup, then the line is gone here: restoring it brings
+      // the line back without its password.
+      const exp = await api("POST", "/v1/profile/backup", { include_secrets: false });
+      await api("POST", "/v1/nodes/remove", { names: [name] });
+      const preview = await api("POST", "/v1/profile/restore/preview", { data: exp.data });
+      if (!preview.can_apply || !(preview.warning_details || []).some((w) => w.code === "missing_credentials" && w.params?.name === name)) throw new Error(`preview: can_apply ${preview.can_apply}, issues ${JSON.stringify(preview.issues)}, warnings ${JSON.stringify(preview.warning_details)}`);
+      await api("POST", "/v1/profile/restore", { preview_id: preview.preview_id });
+      const nodes = (await api("GET", "/v1/nodes")).nodes;
+      if (!nodes.some((n) => n.name === name && n.missing_credentials)) throw new Error("not marked");
+      const compiled = await api("GET", "/v1/profile/compiled");
+      const out = compiled.outbounds.find((o) => o.tag === name);
+      if (!out || out.type !== "block" || out.server) throw new Error(`outbound: ${JSON.stringify(out)}`);
+      try {
+        await go("locations");
+        const badge = page.locator(`main [data-missing-credentials="${name}"]`);
+        await until(async () => (await badge.count()) > 0, "marked on the Lines page");
+        if (ALL_SHOTS) await page.locator(`main [data-line="${name}"]`).first().screenshot({ path: path.join(shots, "missing-credentials-line.png") });
+        await badge.first().click();
+        const dialog = page.getByRole("dialog");
+        await dialog.locator("textarea").fill(link);
+        await dialog.getByRole("button", { name: "Import" }).click();
+        await until(async () => !(await api("GET", "/v1/nodes")).nodes.some((n) => n.name === name && n.missing_credentials), "filled in");
+        await until(async () => (await badge.count()) === 0, "the mark is gone");
+        const again = (await api("GET", "/v1/profile/compiled")).outbounds.find((o) => o.tag === name);
+        if (!again || again.type !== "shadowsocks") throw new Error(`after filling: ${JSON.stringify(again && again.type)}`);
+      } finally {
+        await api("POST", "/v1/nodes/remove", { names: [name] }).catch(() => {});
+      }
+    });
+
+    await step(page, problems, shots, "Logs: level filter, search, pause counts new lines, copy, export report; secrets masked", async () => {
+      const listen = (await api("GET", "/v1/status")).listen;
+      const via = (site) => viaLinker(listen, site);
+      await via("logs-one.test");
+      await until(async () => (await api("GET", "/v1/logs?source=core&level=error&limit=50")).logs.length > 0, "core errors logged");
+      // The fixture's node password never reaches the log.
+      const raw = JSON.stringify(await api("GET", "/v1/logs?limit=2000"));
+      if (raw.includes("ui-smoke-password") || /password: ui-smoke\b/.test(raw)) throw new Error("a password is in the log");
+      await go("logs");
+      const rows = page.locator("main [data-logs] [data-log-level]");
+      await until(async () => (await rows.count()) > 0, "log lines shown");
+      const shown = page.locator("main [data-shown]");
+      // Errors only.
+      const errors = page.locator('main [role=group][aria-label="Level"] button', { hasText: "Errors" });
+      await errors.click();
+      await until(async () => /^\d+ of /.test(await shown.innerText()), "level filter summary");
+      const levels = await rows.evaluateAll((els) => [...new Set(els.map((e) => e.getAttribute("data-log-level")))]);
+      if (levels.some((l) => l !== "error")) throw new Error(`levels under Errors: ${levels}`);
+      // Pause: new lines are counted, not shown.
+      const before = await rows.count();
+      await page.locator("main [data-logs-pause]").click();
+      await via("logs-two.test");
+      await until(async () => /\(\d+ new line/.test(await page.locator("main [data-logs-pause]").innerText()), "new lines counted while paused");
+      if ((await rows.count()) !== before) throw new Error("the list changed while paused");
+      await page.locator("main [data-logs-pause]").click();
+      await until(async () => (await rows.count()) > before, "resume shows the new lines");
+      // Search narrows to the second site.
+      await page.locator("main h1").click();
+      await page.keyboard.press("/");
+      await until(async () => page.evaluate(() => document.activeElement?.hasAttribute("data-search")), "/ opens the search");
+      await page.keyboard.type("logs-two.test");
+      await until(async () => (await rows.count()) > 0 && (await rows.allInnerTexts()).every((x) => x.includes("logs-two.test")), "search");
+      await page.locator("main [data-logs-copy]").click();
+      await until(async () => (await page.locator("text=/\\d+ lines? copied/").count()) > 0, "copy says how many lines");
+      const text = await page.locator("main").innerText();
+      if (text.includes("ui-smoke-password")) throw new Error("a password is on the Logs page");
+      // Export report: a zip with diagnostics.json and logs.txt, no password.
+      const [download] = await Promise.all([page.waitForEvent("download"), page.locator("main [data-logs-export]").click()]);
+      if (!/^linker-diagnostics-\d{8}-\d{6}\.zip$/.test(download.suggestedFilename())) throw new Error(`report name: ${download.suggestedFilename()}`);
+      const zip = fs.readFileSync(await download.path());
+      if (zip.subarray(0, 2).toString() !== "PK" || !zip.includes("diagnostics.json") || !zip.includes("logs.txt")) throw new Error("the report is not the expected zip");
+      const report = await api("GET", "/v1/diagnostics");
+      const reportText = JSON.stringify(report);
+      if (/password: ui-smoke\b|"ui-smoke"|ui-smoke-password|aes-128-gcm:/.test(reportText) || reportText.includes(cred)) throw new Error("a secret is in the report");
+      if (!report.profile.nodes.some((n) => n.name === "Tokyo 01")) throw new Error("the report lists no nodes");
+      await page.locator("main [data-search]").focus();
+      await page.keyboard.press("Escape");
+      await errors.click();
       for (const width of [860, 1100]) {
         await page.setViewportSize({ width, height: 800 });
         await sleep(150);
@@ -594,9 +1147,8 @@ async function interactions(browser, base, api, shots) {
     });
 
     await step(page, problems, shots, "Policy groups: a big group has its own search and region filter; the current member is marked", async () => {
-      const cred = Buffer.from("aes-128-gcm:ui-smoke").toString("base64url");
       const names = Array.from({ length: 30 }, (_, i) => `${i % 2 ? "🇯🇵 Osaka" : "🇺🇸 Dallas"} Q${String(i).padStart(2, "0")}`);
-      await api("POST", "/v1/nodes/import", { text: names.map((n) => `ss://${cred}@127.0.0.1:9#${encodeURIComponent(n)}`).join("\n") });
+      await api("POST", "/v1/nodes/import", { text: lines(names, 21000) });
       try {
         await api("POST", "/v1/groups/select", { group: "Proxy", member: "Tokyo 01" });
         await go("policies");
@@ -606,33 +1158,128 @@ async function interactions(browser, base, api, shots) {
         if ((await card.locator('[data-member="Tokyo 01"]').getAttribute("aria-current")) !== "true") throw new Error("the current member is not marked");
         const members = card.locator("[data-member]");
         const all = await members.count();
+        if (await card.locator("[data-shown]").count()) throw new Error("a summary before filtering");
         await card.locator('[role=group] button', { hasText: /^Japan/ }).click();
         await until(async () => (await members.count()) < all && (await members.count()) >= 15, "region filter");
-        await card.locator("input[aria-label^='Search']").fill("Q01");
+        await card.locator("[data-search-toggle]").click();
+        await card.locator("[data-search]").fill("Q01");
         await until(async () => (await members.count()) === 1, "search within the group");
         await go("policies");
         await until(async () => (await card.locator("[data-member]").count()) === 1, "group filters remembered");
+        if (!(await card.locator("[data-search]").count())) throw new Error("a remembered search is folded");
         await card.locator("button", { hasText: "Clear filters" }).click();
         await until(async () => (await card.locator("[data-member]").count()) === all, "cleared");
+        // A group folds to its name and what it uses, and opens again.
+        const head = card.locator(":scope > button");
+        await head.click();
+        await until(async () => (await card.locator("[data-member]").count()) === 0 && (await head.getAttribute("aria-expanded")) === "false", "the group folds");
+        await head.click();
+        await until(async () => (await card.locator("[data-member]").count()) > 0, "the group opens");
       } finally {
         await api("POST", "/v1/nodes/remove", { names });
         await page.evaluate(() => Object.keys(localStorage).filter((k) => /^linker\.(pol|req)\./.test(k)).forEach((k) => localStorage.removeItem(k)));
       }
     });
 
+    await step(page, problems, shots, "Lines: service tags, Check services with its first-use note, Works with filter", async () => {
+      // A line never checked, at a closed local port: a check through it
+      // fails at once, and nothing leaves the machine.
+      await api("POST", "/v1/nodes/import", { text: lines(["Smoke unchecked"], 23900) });
+      try {
+        await page.evaluate(() => ["linker.unl.noted", "linker.loc.works", "linker.loc.src", "linker.loc.region", "linker.loc.q"].forEach((k) => localStorage.removeItem(k)));
+        await go("locations");
+        const tag = (line, svc) => page.locator(`main [data-line="${line}"] [data-unlock-tag="${svc}"]`);
+        await tag("Tokyo 01", "netflix").waitFor();
+        const want = [
+          ["Tokyo 01", "netflix", "Netflix JP", "available"],
+          ["Tokyo 01", "chatgpt", "ChatGPT JP", "available"],
+          ["Tokyo 01", "claude", "Claude ✗", "blocked"],
+          ["US West", "netflix", "Netflix US · own titles", "partial"],
+          ["US West", "youtube-premium", "YouTube Premium · limited", "partial"],
+          ["US West", "gemini", "Gemini !", "error"],
+        ];
+        for (const [line, svc, text, status] of want) {
+          const el = tag(line, svc);
+          if ((await el.innerText()).trim() !== text) throw new Error(`${line} ${svc} tag: ${await el.innerText()}`);
+          if ((await el.getAttribute("data-unlock-status")) !== status) throw new Error(`${line} ${svc} status`);
+        }
+        // Works first: the blocked one after them.
+        const order = await page.locator('main [data-line="Tokyo 01"] [data-unlock-tag]').evaluateAll((els) => els.map((e) => e.getAttribute("data-unlock-tag")));
+        if (order.join() !== "netflix,chatgpt,claude") throw new Error(`tag order ${order.join()}`);
+        const title = await tag("US West", "gemini").getAttribute("title");
+        if (!/^Gemini: no answer \(timed out\)\nChecked /.test(title || "")) throw new Error(`error title: ${title}`);
+        if (/127\.0\.0\.1/.test(title)) throw new Error("an address in a tag's title");
+        // Screen readers hear what the hover says.
+        if ((await tag("US West", "gemini").getAttribute("aria-label")) !== title) throw new Error("a tag's aria-label is not its title");
+        await page.locator('main [data-line="Smoke unchecked"]').waitFor();
+        if (await page.locator('main [data-line="Smoke unchecked"] [data-unlock-tags]').count()) throw new Error("a line never checked has tags");
+
+        // Works with: available and own titles stay; refused and unchecked go.
+        const shownLines = async () => (await page.locator("main [data-line]").evaluateAll((els) => els.map((e) => e.getAttribute("data-line")))).sort().join();
+        await page.locator("main [data-filters-button]").click();
+        const works = page.locator('[role=dialog] [role=group][aria-label="Works with"]');
+        await works.waitFor();
+        await works.locator("button", { hasText: /^Netflix/ }).click();
+        await until(async () => (await shownLines()) === "Tokyo 01,US West", "Works with Netflix keeps available and own titles");
+        await works.locator("button", { hasText: /^Claude/ }).click();
+        await until(async () => (await shownLines()) === "US West", "Works with Claude leaves out the refused line");
+        if (ALL_SHOTS) await page.screenshot({ path: path.join(shots, "lines-works-with.png") });
+        await page.keyboard.press("Escape");
+        const chip = page.locator("main button", { hasText: "Works with Claude" });
+        await chip.waitFor();
+        await chip.click();
+        await until(async () => (await shownLines()) === "Smoke unchecked,Tokyo 01,US West", "Works with cleared");
+
+        // Check services: the first time, a note under the toolbar; the
+        // check can be stopped.
+        const check = page.locator("main [data-unlock-check]");
+        if ((await check.innerText()).trim() !== "Check services") throw new Error(`button: ${await check.innerText()}`);
+        if (await page.locator("main [data-unlock-note]").count()) throw new Error("the note shows before the first check");
+        await check.click();
+        const note = page.locator("main [data-unlock-note]");
+        await note.waitFor();
+        if (!(await note.innerText()).includes("through the lines shown")) throw new Error(`note: ${await note.innerText()}`);
+        if (!((await note.locator("a").getAttribute("href")) || "").includes("privacy.md#service-checks")) throw new Error("the note does not link the privacy policy");
+        await until(async () => (await page.locator("main [data-unlock-running], main [data-unlock-stop]").count()) > 0 || (await api("GET", "/v1/unlock")).results["Smoke unchecked"], "the check starts");
+        if (await page.locator("main [data-unlock-stop]").count()) {
+          await page.locator("main [data-unlock-stop]").click().catch(() => {});
+        }
+        await until(async () => !(await api("GET", "/v1/unlock")).running && (await page.locator("main [data-unlock-check]").count()) > 0, "the check ends", 20000);
+        if (await page.locator("main [data-unlock-tag]").filter({ hasText: /127\.0\.0\.1/ }).count()) throw new Error("an address in a tag");
+        // Once on this device: not again after a reload.
+        await go("locations");
+        await page.locator("main [data-unlock-check]").click();
+        await sleep(600);
+        if (await page.locator("main [data-unlock-note]").count()) throw new Error("the first-use note shows again");
+        if (await page.locator("main [data-unlock-stop]").count()) await page.locator("main [data-unlock-stop]").click().catch(() => {});
+        await until(async () => !(await api("GET", "/v1/unlock")).running, "the second check ends", 20000);
+        for (const width of [860, 1100]) {
+          await page.setViewportSize({ width, height: 800 });
+          await sleep(150);
+          const found = await overflow(page);
+          if (found.length) throw new Error(`Lines ${width}px: ${found.join("; ")}`);
+        }
+        await page.setViewportSize({ width: 1100, height: 800 });
+      } finally {
+        await api("POST", "/v1/unlock/cancel", {}).catch(() => {});
+        await api("POST", "/v1/nodes/remove", { names: ["Smoke unchecked"] });
+        await page.evaluate(() => ["linker.loc.works"].forEach((k) => localStorage.removeItem(k)));
+      }
+    });
+
     await step(page, problems, shots, "Lines: 600 lines filter fast, filters are remembered, the current line is shown and found", async () => {
       // Lines that point at a closed local port: nothing leaves the machine.
-      const places = ["🇯🇵 Tokyo", "🇺🇸 Seattle", "🇭🇰 Hong Kong", "🇸🇬 Singapore"];
-      const cred = Buffer.from("aes-128-gcm:ui-smoke").toString("base64url");
-      const names = Array.from({ length: 600 }, (_, i) => `${places[i % 4]} P${String(i).padStart(3, "0")}`);
-      const text = names.map((n) => `ss://${cred}@127.0.0.1:9#${encodeURIComponent(n)}`).join("\n");
+      const places = ["🇯🇵 Tokyo", "🇺🇸 Seattle", "🇭🇰 Hong Kong", "🇸🇬 Singapore", "🇩🇪 Frankfurt", "🇬🇧 London", "🇰🇷 Seoul", "🇹🇼 Taipei"];
+      const names = Array.from({ length: 600 }, (_, i) => `${places[i % places.length]} P${String(i).padStart(3, "0")}`);
+      const text = lines(names, 22000);
       await api("POST", "/v1/nodes/import", { text });
       try {
         await api("POST", "/v1/groups/select", { group: "Proxy", member: "Tokyo 01" });
         await go("locations");
         const shown = page.locator("main [data-shown]");
         await until(async () => (await page.locator("main [data-line]").count()) >= 600, "600 lines listed");
-        if (!(await page.locator("main [data-current-card]").innerText()).includes("Tokyo 01")) throw new Error("no current line card");
+        if (await page.locator("main [data-current-card]").count()) throw new Error("the current line card is back");
+        if (!(await page.locator("main [data-locate]").getAttribute("title")).includes("Tokyo 01")) throw new Error("the locate button does not name the current line");
         if ((await page.locator('main [data-line="Tokyo 01"]').getAttribute("aria-current")) !== "true") throw new Error("the current line is not marked");
         const timed = async (what, act, done, ms) => {
           const t0 = Date.now();
@@ -642,21 +1289,67 @@ async function interactions(browser, base, api, shots) {
           if (took > ms) throw new Error(`${what} took ${took} ms (limit ${ms})`);
           return took;
         };
-        const total = (await shown.innerText()).match(/of (\d+)/)?.[1];
-        const search = await timed("search", () => page.locator("main input[aria-label^='Search']").fill("P123"), async () => /^1 of /.test(await shown.innerText()), 700);
-        await page.locator("main input[aria-label^='Search']").fill("");
-        await until(async () => (await shown.innerText()).startsWith(`${total} of`), "search cleared");
+        // One row: region chips, a search icon, Filters; no summary yet.
+        if ((await shown.count()) || (await page.locator("main [data-search]").count())) throw new Error("search field or summary shown before filtering");
+        const total = String(await page.locator("main [data-line]").count());
+        await page.locator("main h1").click();
+        const search = await timed(
+          "search",
+          async () => {
+            await page.keyboard.press("/");
+            await until(async () => page.evaluate(() => document.activeElement?.hasAttribute("data-search")), "/ opens the search", 1000);
+            await page.keyboard.type("P123");
+          },
+          async () => /^1 of /.test(await shown.innerText().catch(() => "")),
+          900,
+        );
+        if ((await shown.innerText()).match(/of (\d+)/)?.[1] !== total) throw new Error(`summary: ${await shown.innerText()}, ${total} lines`);
+        // Regions the search leaves empty give their place up: no "0" chips.
+        const counts = await page.locator('main [role=group][aria-label="Region"] > button').allInnerTexts();
+        if (counts.some((c) => /\s0$/.test(c.trim()))) throw new Error(`empty regions still shown: ${counts.join(", ")}`);
+        await page.keyboard.press("Escape");
+        await until(async () => (await shown.count()) === 0 && (await page.locator("main [data-search]").count()) === 0, "search cleared and folded");
+        await page.keyboard.press("Control+f");
+        await until(async () => page.evaluate(() => document.activeElement?.hasAttribute("data-search")), "Ctrl+F opens the search");
+        await page.keyboard.press("Escape");
+        // Filters popover: Tab walks through it and out (closing it); Esc
+        // closes it with focus back on the button; grouping and sorting
+        // are not counted as filters.
+        const filters = page.locator("main [data-filters-button]");
+        await filters.click();
+        await until(async () => page.evaluate(() => !!document.activeElement?.closest("main [role=dialog]")), "focus in the popover");
+        for (let i = 0; i < 12 && (await filters.getAttribute("aria-expanded")) === "true"; i++) await page.keyboard.press("Tab");
+        if ((await filters.getAttribute("aria-expanded")) !== "false") throw new Error("Tab out of the popover does not close it");
+        await filters.click();
+        await page.locator("main [role=dialog] button", { hasText: "By speed" }).click();
+        if ((await filters.innerText()).trim() !== "Filters") throw new Error(`sorting counted as a filter: ${await filters.innerText()}`);
+        await page.locator("main [role=dialog] button", { hasText: "As listed" }).click();
+        await page.keyboard.press("Escape");
+        if (!(await page.evaluate(() => document.activeElement?.hasAttribute("data-filters-button")))) throw new Error("focus not back on Filters after Esc");
+        // More: the regions past the first five, in a popover; Esc gives
+        // focus back.
+        const more = page.locator("main [data-more]");
+        await more.click();
+        const taipei = page.locator("main [role=dialog] button", { hasText: /^Taiwan/ });
+        await taipei.waitFor();
+        await page.keyboard.press("Escape");
+        if (!(await page.evaluate(() => document.activeElement?.hasAttribute("data-more")))) throw new Error("focus not back on More after Esc");
+        await more.click();
+        await taipei.click();
+        await until(async () => (await shown.innerText()).startsWith("75 of"), "a region from More");
+        await page.locator("main button", { hasText: "Clear filters" }).click();
+        await until(async () => (await shown.count()) === 0, "cleared");
         const japan = page.locator("main [role=group] button", { hasText: /^Japan/ });
-        const chip = await timed("region filter", () => japan.click(), async () => (await shown.innerText()).startsWith("151 of"), 500);
+        const chip = await timed("region filter", () => japan.click(), async () => (await shown.innerText().catch(() => "")).startsWith("76 of"), 500);
         // Remembered on this device.
         await go("locations");
-        await until(async () => (await shown.innerText()).startsWith("151 of"), "filter remembered after reload");
+        await until(async () => (await shown.innerText()).startsWith("76 of"), "filter remembered after reload");
         if ((await japan.getAttribute("aria-pressed")) !== "true") throw new Error("the Japan chip is not pressed after reload");
         // Show in list: the filter keeps Tokyo 01; with US only it must clear it.
         await page.locator("main [role=group] button", { hasText: /^United States/ }).click();
-        await until(async () => (await shown.innerText()).startsWith("151 of"), "US filter");
-        await page.locator("main button", { hasText: "Show in list" }).click();
-        await until(async () => (await shown.innerText()).startsWith(`${total} of`), "locate clears the filter");
+        await until(async () => (await shown.innerText()).startsWith("76 of"), "US filter");
+        await page.locator("main [data-locate]").click();
+        await until(async () => (await shown.count()) === 0, "locate clears the filter");
         await until(
           async () => page.locator('main [data-line="Tokyo 01"]').evaluate((el) => {
             const r = el.getBoundingClientRect();
@@ -664,6 +1357,26 @@ async function interactions(browser, base, api, shots) {
           }),
           "the current line scrolled into view",
         );
+        // Lines are cards (no list view any more); the current one is
+        // marked; a click switches lines.
+        if (await page.locator('main [role=group][aria-label="View"]').count()) throw new Error("the list/cards switch is back");
+        await page.locator("main [data-cards]").first().waitFor();
+        if ((await page.locator('main [data-cards] [data-line="Tokyo 01"]').getAttribute("aria-current")) !== "true") throw new Error("the current card is not marked");
+        await page.locator('main [data-cards] [data-line="US West"]').click();
+        await until(async () => (await api("GET", "/v1/status")).groups.find((g) => g.name === "Proxy")?.selected === "US West", "a card click switches lines");
+        // Opening the page scrolls to the current line, even far down.
+        const far = names[names.length - 1];
+        await api("POST", "/v1/groups/select", { group: "Proxy", member: far });
+        await page.reload();
+        await page.waitForSelector("main h1");
+        await until(
+          async () => page.locator(`main [data-line="${far}"]`).evaluate((el) => {
+            const r = el.getBoundingClientRect();
+            return r.top >= 0 && r.bottom <= innerHeight;
+          }),
+          "the current line shown on opening the page",
+        );
+        await api("POST", "/v1/groups/select", { group: "Proxy", member: "Tokyo 01" });
         for (const width of [860, 1100]) {
           await page.setViewportSize({ width, height: 800 });
           await sleep(150);
@@ -674,6 +1387,391 @@ async function interactions(browser, base, api, shots) {
       } finally {
         await api("POST", "/v1/nodes/remove", { names });
         await page.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith("linker.loc.")).forEach((k) => localStorage.removeItem(k)));
+      }
+    });
+
+    await step(page, problems, shots, "popovers stay inside the window and never widen the page (Lines, Requests, Policy groups; 1100 and 860)", async () => {
+      // Eight regions, so every chip row has a "More" at its right end.
+      const places = ["🇯🇵 Tokyo", "🇺🇸 Seattle", "🇭🇰 Hong Kong", "🇸🇬 Singapore", "🇩🇪 Frankfurt", "🇬🇧 London", "🇰🇷 Seoul", "🇹🇼 Taipei"];
+      const names = Array.from({ length: 24 }, (_, i) => `${places[i % places.length]} W${String(i).padStart(2, "0")}`);
+      await api("POST", "/v1/nodes/import", { text: lines(names, 23000) });
+      // inside: the page and the main area do not scroll sideways and the
+      // open panel lies within the window.
+      const inside = () =>
+        page.evaluate(() => {
+          const out = [];
+          const de = document.documentElement;
+          if (de.scrollWidth > de.clientWidth + 1) out.push(`page ${de.scrollWidth} > ${de.clientWidth}`);
+          for (const el of document.querySelectorAll("main, main *")) {
+            const cs = getComputedStyle(el);
+            if (["auto", "scroll"].includes(cs.overflowY) && el.scrollWidth > el.clientWidth + 1 && el.clientWidth > 200 && !el.closest("[role=dialog], [aria-hidden]"))
+              out.push(`${el.tagName.toLowerCase()}.${String(el.className).split(" ").slice(0, 3).join(".")} ${el.scrollWidth} > ${el.clientWidth}`);
+          }
+          for (const d of document.querySelectorAll("main [role=dialog]")) {
+            const r = d.getBoundingClientRect();
+            if (r.left < 0 || r.right > de.clientWidth + 1 || r.top < 0 || r.bottom > innerHeight + 1) out.push(`panel at ${Math.round(r.left)}..${Math.round(r.right)} x ${Math.round(r.top)}..${Math.round(r.bottom)}`);
+          }
+          return out;
+        });
+      const check = async (where, open) => {
+        await open();
+        await page.locator("main [role=dialog]").first().waitFor();
+        await sleep(100);
+        const found = await inside();
+        await page.keyboard.press("Escape");
+        if (found.length) throw new Error(`${where}: ${found.join("; ")}`);
+      };
+      try {
+        for (const width of [1100, 860]) {
+          await page.setViewportSize({ width, height: 800 });
+          await go("locations");
+          await page.locator("main [data-line]").first().waitFor();
+          await check(`Lines More ${width}`, () => page.locator("main [data-more]").first().click());
+          await check(`Lines Filters ${width}`, () => page.locator("main [data-filters-button]").click());
+          await go("requests");
+          await check(`Requests Filters ${width}`, () => page.locator("main [data-filters-button]").click());
+          await go("policies");
+          const card = page.locator('main [data-group="Proxy"]');
+          await card.waitFor();
+          await check(`Policy group More ${width}`, () => card.locator("[data-more]").click());
+          // The group's More is at the right edge of the window.
+          const right = await card.locator("[data-more]").evaluate((el) => document.documentElement.clientWidth - el.getBoundingClientRect().right);
+          if (right > 320) throw new Error(`the group's More is not near the right edge (${Math.round(right)}px from it)`);
+        }
+        // The group header says what is used in a quiet line, no pill; the
+        // member's card carries the tag.
+        await api("POST", "/v1/groups/select", { group: "Proxy", member: "Tokyo 01" });
+        await go("policies");
+        const head = page.locator('main [data-group="Proxy"] [data-group-current]');
+        await until(async () => /^Using: Tokyo 01/.test(await head.innerText()), "the group's using line");
+        if (await head.locator("span.rounded-full").count()) throw new Error("a pill in the group header");
+        const member = page.locator('main [data-group="Proxy"] [data-member="Tokyo 01"]');
+        if (!(await member.innerText()).includes("Current")) throw new Error("the current member has no tag");
+      } finally {
+        await page.setViewportSize({ width: 1100, height: 800 });
+        await api("POST", "/v1/nodes/remove", { names });
+      }
+    });
+
+    await step(page, problems, shots, "Lines: source cards filter what is shown (by keyboard too); a source's switch takes its lines out of use for real; removing the source in use moves to a line left", async () => {
+      // A subscription served from here: two lines on a closed port.
+      const body = lines(["🇯🇵 Sub JP 1", "🇯🇵 Sub JP 2"], 24000);
+      const srv = http.createServer((_, res) => res.end(body));
+      await new Promise((r) => srv.listen(0, "127.0.0.1", r));
+      const subURL = `http://127.0.0.1:${srv.address().port}/sub`;
+      const proxy = async () => (await api("GET", "/v1/status")).groups.find((g) => g.name === "Proxy");
+      const src = (id) => page.locator(`main [data-sources] [data-source="${id}"]`);
+      try {
+        await api("POST", "/v1/subscriptions/add", { name: "Smoke Sub", url: subURL, group: "Proxy", update: true });
+        await api("POST", "/v1/groups/select", { group: "Proxy", member: "Tokyo 01" });
+        await go("locations");
+        await src("subscription:Smoke Sub").waitFor();
+        const shownLines = async () => page.locator("main [data-line]").count();
+        const total = await shownLines();
+        // A source card shows only its lines; All sources comes back. By
+        // keyboard: Tab to a card, Enter.
+        await src("subscription:Smoke Sub").focus();
+        await page.keyboard.press("Enter");
+        await until(async () => (await shownLines()) === 2 && (await src("subscription:Smoke Sub").getAttribute("aria-pressed")) === "true", "only its lines shown");
+        await src("all").focus();
+        await page.keyboard.press("Enter");
+        await until(async () => (await shownLines()) === total && (await src("all").getAttribute("aria-pressed")) === "true", "every line again");
+        // Filtering changed nothing in Linker.
+        if ((await api("GET", "/v1/status")).sources.some((x) => !x.enabled)) throw new Error("browsing a source turned another off");
+        // The switch: lines added by hand off. Tokyo 01 was in use, so the
+        // main group moves to the subscription's line, and its lines leave
+        // the main group; they stay shown, dimmed, with a note.
+        await src("profile").getByRole("switch").click();
+        await until(async () => (await api("GET", "/v1/status")).sources.find((x) => x.id === "profile")?.enabled === false, "the source turned off");
+        const g = await proxy();
+        if (!/^🇯🇵 Sub JP [12]$/.test(g.selected)) throw new Error(`selected: ${g.selected}`);
+        if (g.members.includes("Tokyo 01")) throw new Error("a line of the source turned off is still in the main group");
+        const note = page.locator('main [data-source-off="profile"]');
+        await note.waitFor();
+        if ((await shownLines()) !== total) throw new Error("lines of the source turned off are hidden");
+        // The last source in use cannot be turned off.
+        await src("subscription:Smoke Sub").getByRole("switch").click();
+        await page.getByText("At least one source stays in use").first().waitFor();
+        if ((await api("GET", "/v1/status")).sources.find((x) => x.id === "subscription:Smoke Sub")?.enabled !== true) throw new Error("the last source in use was turned off");
+        // Back on from the note.
+        await note.getByRole("button", { name: "Turn on" }).click();
+        await until(async () => (await api("GET", "/v1/status")).sources.every((x) => x.enabled) && (await note.count()) === 0, "back on");
+        // The original API form still works: only this source.
+        await api("POST", "/v1/lines/from", { source: "subscription:Smoke Sub" });
+        await go("locations");
+        if ((await src("profile").getByRole("switch").getAttribute("aria-checked")) !== "false") throw new Error("lines_from not shown as the other sources off");
+        await api("POST", "/v1/lines/from", { source: "all" });
+        // Removing the subscription whose line is in use moves to a line left.
+        await api("POST", "/v1/groups/select", { group: "Proxy", member: "🇯🇵 Sub JP 1" });
+        await api("POST", "/v1/subscriptions/remove", { names: ["Smoke Sub"] });
+        const after = await proxy();
+        if (!after.selected || after.selected.startsWith("🇯🇵 Sub JP") || after.selected === "Auto") throw new Error(`after removal: ${after.selected}`);
+        for (const width of [860, 1100]) {
+          await page.setViewportSize({ width, height: 800 });
+          await sleep(150);
+          const found = await overflow(page);
+          if (found.length) throw new Error(`${width}px: ${found.join("; ")}`);
+        }
+      } finally {
+        await api("POST", "/v1/lines/from", { source: "all" }).catch(() => {});
+        if ((await api("GET", "/v1/subscriptions")).some((x) => x.name === "Smoke Sub")) await api("POST", "/v1/subscriptions/remove", { names: ["Smoke Sub"] });
+        await api("POST", "/v1/groups/select", { group: "Proxy", member: "Tokyo 01" });
+        srv.close();
+        await page.setViewportSize({ width: 1100, height: 800 });
+      }
+    });
+
+    await step(page, problems, shots, "Subscriptions: overrides stay a quiet link; create one with a rule (preview first), list it, switch it off; Clash Verge Rev import dry run", async () => {
+      const body = lines(["Ovr HK 1", "Ovr JP 1"], 25000);
+      const srv = http.createServer((_, res) => res.end(body));
+      await new Promise((r) => srv.listen(0, "127.0.0.1", r));
+      const names = async () => (await api("GET", "/v1/overrides")).overrides.map((o) => o.name);
+      try {
+        await api("POST", "/v1/subscriptions/add", { name: "Smoke Ovr", url: `http://127.0.0.1:${srv.address().port}/sub`, group: "Proxy", update: true });
+        if ((await names()).length) throw new Error(`overrides before the test: ${await names()}`);
+        await go("subscriptions");
+        // No overrides: the source card has no count, its menu opens
+        // them; the all-subscriptions row is a quiet link.
+        const card = page.locator('main [data-source="subscription:Smoke Ovr"]');
+        const link = card.locator("[data-overrides-link]");
+        await card.waitFor();
+        if (await link.count()) throw new Error("an overrides count without overrides");
+        const all = page.locator(`main [data-overrides-scope="all"]`);
+        if ((await all.innerText()).trim() !== "Overrides for all subscriptions" || (await all.evaluate((e) => e.classList.contains("card")))) throw new Error("the all-subscriptions row is not a quiet link");
+        // Create one with a rule through the editor.
+        await card.getByRole("button", { name: "More for Smoke Ovr" }).click();
+        await page.getByRole("menuitem", { name: "Overrides…" }).click();
+        const dialog = page.getByRole("dialog");
+        await dialog.getByText("No overrides yet.").waitFor();
+        await dialog.getByRole("button", { name: "New override" }).click();
+        await dialog.getByText("Before your rules").waitFor();
+        if ((await dialog.locator("[data-scope]").innerText()).trim() !== "Smoke Ovr") throw new Error("scope is not fixed to the subscription");
+        await dialog.getByPlaceholder("My fixes").fill("Smoke override");
+        await dialog.getByRole("button", { name: "Add rule" }).first().click();
+        await dialog.getByRole("button", { name: "Text", exact: true }).click();
+        await dialog.locator("form textarea").fill("DOMAIN-SUFFIX,smoke-ovr.example,DIRECT");
+        await dialog.getByText("Valid rule").waitFor();
+        await dialog.locator("form").locator("..").getByRole("button", { name: "Add rule", exact: true }).click();
+        await dialog.locator('[data-rule="prepend"]', { hasText: "smoke-ovr.example" }).waitFor();
+        if (await dialog.getByRole("button", { name: "Save", exact: true }).count()) throw new Error("Save offered before a preview");
+        await dialog.getByRole("button", { name: "Preview", exact: true }).click();
+        const preview = dialog.locator("[data-preview]");
+        await preview.getByText("DOMAIN-SUFFIX,smoke-ovr.example,DIRECT", { exact: false }).waitFor();
+        if ((await names()).length) throw new Error("the preview saved");
+        await dialog.getByRole("button", { name: "Save", exact: true }).click();
+        await until(async () => (await names()).includes("Smoke override"), "the override saved");
+        await page.getByRole("button", { name: "Undo" }).waitFor();
+        await dialog.locator('[data-override="Smoke override"]').waitFor();
+        await until(async () => (await link.innerText()).trim() === "1 override", "the card counts it");
+        // Switch it off.
+        await dialog.getByRole("switch", { name: "Override Smoke override on or off" }).click();
+        await until(async () => (await api("GET", "/v1/overrides")).overrides.find((o) => o.name === "Smoke override")?.enabled === false, "switched off");
+        await until(async () => (await link.innerText()).includes("1 off"), "the card says it is off");
+        // Switching on an override with a security change previews it first.
+        await api("POST", "/v1/overrides/set", { override: { name: "Smoke lax", scope: "subscription:Smoke Ovr", enabled: false, nodes: { add: [{ name: "Smoke lax node", type: "trojan", server: "lax.example", port: 443, password: "smoke-pw", tls: { enabled: true, insecure: true } }] } } });
+        await dialog.locator('[data-override="Smoke lax"]').waitFor();
+        await dialog.getByRole("switch", { name: "Override Smoke lax on or off" }).click();
+        const ask = dialog.locator("[data-enable-preview]");
+        await ask.getByText("Security change", { exact: true }).waitFor();
+        if ((await api("GET", "/v1/overrides")).overrides.find((o) => o.name === "Smoke lax")?.enabled !== false) throw new Error("switched on before the security change was confirmed");
+        await ask.getByRole("button", { name: "Switch on", exact: true }).click();
+        await until(async () => (await api("GET", "/v1/overrides")).overrides.find((o) => o.name === "Smoke lax")?.enabled !== false, "switched on after confirming");
+        // Clash Verge Rev import: a dry run lists the change and what is skipped.
+        await dialog.getByRole("button", { name: "Import from Clash Verge Rev" }).click();
+        const cvr = page.getByRole("dialog");
+        await cvr.getByLabel("Override file").fill("prepend:\n  - DOMAIN-SUFFIX,cvr-smoke.example,DIRECT\n  - MATCH,DIRECT\n");
+        await cvr.getByRole("button", { name: "Preview", exact: true }).click();
+        const res = cvr.locator("[data-cvr-preview]");
+        await res.getByText("cvr-smoke.example", { exact: false }).waitFor();
+        await res.getByText("Not imported").waitFor();
+        if ((await names()).includes("cvr")) throw new Error("the CVR dry run saved");
+        const found = await overflow(page);
+        if (found.length) throw new Error(found.join("; "));
+        await cvr.getByRole("button", { name: "Close", exact: true }).click();
+        await page.getByRole("dialog").getByRole("button", { name: "Close", exact: true }).click();
+      } finally {
+        for (const n of await names()) await api("POST", "/v1/overrides/remove", { name: n });
+        if ((await api("GET", "/v1/subscriptions")).some((x) => x.name === "Smoke Ovr")) await api("POST", "/v1/subscriptions/remove", { names: ["Smoke Ovr"] });
+        srv.close();
+      }
+    });
+
+    await step(page, problems, shots, "Overrides elsewhere: Lines tags added and changed nodes; Rules lists override rules read only in place, struck-through deletions; Edit opens the override", async () => {
+      const body = lines(["Mark HK 1", "Mark JP 1"], 25100);
+      const srv = http.createServer((_, res) => res.end(body));
+      await new Promise((r) => srv.listen(0, "127.0.0.1", r));
+      try {
+        await api("POST", "/v1/subscriptions/add", { name: "Smoke Marks", url: `http://127.0.0.1:${srv.address().port}/sub`, group: "Proxy", update: true });
+        await api("POST", "/v1/overrides/set", {
+          override: {
+            name: "Smoke marks",
+            scope: "subscription:Smoke Marks",
+            nodes: { patch: [{ match: "Mark HK", via: "US West" }], add: [{ name: "Smoke added", type: "trojan", server: "added.example", port: 443, password: "smoke-pw" }] },
+            rules: { prepend: ["DOMAIN-SUFFIX,smoke-mark.example,DIRECT"], delete: ["PROCESS-NAME,Telegram,Proxy"] },
+          },
+        });
+        const nodes = (await api("GET", "/v1/nodes")).nodes;
+        const hk = nodes.find((n) => n.name.includes("Mark HK 1"));
+        if (nodes.find((n) => n.name === "Smoke added")?.added_by !== "Smoke marks" || hk?.changed_by?.[0]?.override !== "Smoke marks" || hk.changed_by[0].fields.join() !== "via") throw new Error(`nodes api: ${JSON.stringify(nodes.map((n) => [n.name, n.added_by, n.changed_by]))}`);
+
+        // Lines: quiet tags on the added and the changed line; the tag
+        // opens the override, not the line.
+        await go("locations");
+        const added = page.locator('main [data-line="Smoke added"] [data-override-mark]');
+        await added.waitFor();
+        if ((await added.innerText()).trim() !== "Added by override Smoke marks") throw new Error(`added tag: ${await added.innerText()}`);
+        const changed = page.locator('main [data-line*="Mark HK 1"] [data-override-mark]');
+        if ((await changed.innerText()).trim() !== "Changed by override Smoke marks") throw new Error(`changed tag: ${await changed.innerText()}`);
+        if ((await changed.getAttribute("title")) !== "Override Smoke marks changes: via") throw new Error(`changed title: ${await changed.getAttribute("title")}`);
+        if (await page.locator('main [data-line*="Mark JP 1"] [data-override-mark]').count()) throw new Error("a line no override touched is tagged");
+        const before = (await api("GET", "/v1/groups")).find?.((g) => g.name === "Proxy")?.selected;
+        await changed.click();
+        const editor = page.getByRole("dialog", { name: "Override Smoke marks" });
+        await editor.waitFor();
+        const after = (await api("GET", "/v1/groups")).find?.((g) => g.name === "Proxy")?.selected;
+        if (before !== after) throw new Error("clicking the tag picked the line");
+        await editor.getByRole("button", { name: "Close", exact: true }).click();
+        for (const width of [860, 1100]) {
+          await page.setViewportSize({ width, height: 800 });
+          await sleep(150);
+          const found = await overflow(page);
+          if (found.length) throw new Error(`Lines ${width}px: ${found.join("; ")}`);
+        }
+        await page.setViewportSize({ width: 1100, height: 800 });
+
+        // No Delete in the line's menu for a node an override added (it is
+        // not in the profile's proxies).
+        await go("locations");
+        const addedCard = page.locator('main [data-line="Smoke added"]');
+        await addedCard.hover();
+        await addedCard.getByRole("button", { name: /^More for / }).click();
+        await page.getByRole("menuitem", { name: /^Share / }).waitFor();
+        if (await page.getByRole("menuitem", { name: "Delete" }).count()) throw new Error("Delete offered for a node an override added");
+        await page.keyboard.press("Escape");
+
+        // Rules: the override's rule in its place (after the device rule,
+        // before your own), read only; the rule it deletes struck through.
+        await go("rules");
+        const orow = page.locator('main [data-override-rule="Smoke marks"]');
+        await orow.waitFor();
+        if (!(await orow.innerText()).includes("smoke-mark.example") || !(await orow.innerText()).includes("From override Smoke marks")) throw new Error(`override row: ${await orow.innerText()}`);
+        const order = await page.locator("main tbody tr").evaluateAll((rs) => rs.map((r) => (r.dataset.overrideRule ? "O" : r.innerText.includes("192.0.2.23") ? "D" : r.innerText.includes("Telegram") ? "T" : r.innerText.includes("example.com") ? "E" : "")).filter(Boolean).join(""));
+        if (order !== "DTOE" && order !== "DOTE") throw new Error(`order: ${order}`);
+        await orow.hover();
+        const controls = await orow.locator("button").evaluateAll((bs) => bs.map((b) => b.getAttribute("aria-label")));
+        if (controls.length !== 1 || controls[0] !== "Open override Smoke marks") throw new Error(`override row controls: ${controls}`);
+        if (await orow.getAttribute("draggable")) throw new Error("override row draggable");
+        const gone = page.locator('main tr[data-removed-by="Smoke marks"]');
+        await gone.getByText("Removed by override Smoke marks").waitFor();
+        if (!(await gone.locator(".line-through").count())) throw new Error("deleted rule not struck through");
+        // Own rules keep their numbers: the endpoints count only them.
+        const own = (await api("GET", "/v1/rules")).rules;
+        if (own.some((r) => r.line.includes("smoke-mark.example")) || own.find((r) => r.line.startsWith("PROCESS-NAME,Telegram"))?.removed_by !== "Smoke marks") throw new Error("rules list");
+        await orow.locator("[data-override-edit]", { hasText: "Edit" }).click();
+        const ed = page.getByRole("dialog", { name: "Override Smoke marks" });
+        await ed.waitFor();
+        await ed.locator('[data-rule="prepend"]', { hasText: "smoke-mark.example" }).waitFor();
+        await ed.getByRole("button", { name: "Close", exact: true }).click();
+        for (const width of [860, 1100]) {
+          await page.setViewportSize({ width, height: 800 });
+          await sleep(150);
+          const found = await overflow(page);
+          if (found.length) throw new Error(`Rules ${width}px: ${found.join("; ")}`);
+        }
+      } finally {
+        await page.setViewportSize({ width: 1100, height: 800 });
+        if ((await api("GET", "/v1/overrides")).overrides.some((o) => o.name === "Smoke marks")) await api("POST", "/v1/overrides/remove", { name: "Smoke marks" });
+        if ((await api("GET", "/v1/subscriptions")).some((x) => x.name === "Smoke Marks")) await api("POST", "/v1/subscriptions/remove", { names: ["Smoke Marks"] });
+        srv.close();
+      }
+    });
+
+    await step(page, problems, shots, "Settings › Version: one row per update state; release notes in a dialog, in the page's language", async () => {
+      // The update API is answered here: Linker must not download a real
+      // release in a test.
+      const notes = "**Downloads.** `Linker_v9.0.0_macos.dmg` is the Mac app.\n\n- **Faster:** lines load quicker.\n- The `linker` CLI says more.\n\n**中文**\n\n**下载。** `Linker_v9.0.0_macos.dmg` 是 Mac 版。\n\n- **更快：** 线路加载更快。\n- `linker` 命令行说得更清楚。";
+      const rel = { current: "v0.3.8", latest: "v9.0.0", notes, url: "https://example.invalid/r", asset: "Linker_v9.0.0_macos.dmg", can_install: true, newer: true };
+      let cur = { ...rel, current: "v9.0.0", newer: false };
+      const posts = [];
+      const upd = (r) => {
+        if (r.request().method() === "POST") {
+          const what = new URL(r.request().url()).pathname;
+          posts.push(what);
+          if (what.endsWith("/download")) cur = { ...rel, downloading: true, progress: { done: 30, total: 100 } };
+          if (what.endsWith("/cancel")) cur = { ...rel };
+        }
+        return r.fulfill({ json: cur });
+      };
+      await page.route("**/v1/update**", upd);
+      const row = page.locator("main [data-update]");
+      const show = async (state, phase) => {
+        cur = state;
+        await page.goto(`${base}/#settings`);
+        await page.reload();
+        await until(async () => (await row.getAttribute("data-update")) === phase, `the ${phase} row`);
+      };
+      try {
+        await page.evaluate(() => localStorage.removeItem("linker-update-dismissed"));
+        await show(cur, "latest");
+        if (!(await row.innerText()).includes("Up to date")) throw new Error(`latest: ${await row.innerText()}`);
+        await row.getByRole("button", { name: "Check for updates" }).waitFor();
+
+        await show({ ...rel }, "newer");
+        if (!(await row.innerText()).includes("New version v9.0.0")) throw new Error(`newer: ${await row.innerText()}`);
+        // The notes open in a dialog, English part only, as Markdown.
+        const link = row.locator("[data-release-notes]");
+        await link.click();
+        const dlg = page.locator("[role=dialog][aria-modal=true]");
+        await dlg.getByText("What's new in v9.0.0", { exact: true }).waitFor();
+        const body = dlg.locator("[data-release-notes-body]");
+        if ((await body.locator("li").count()) !== 2 || (await body.locator("strong").first().innerText()) !== "Faster:" || (await body.locator("code").count()) !== 1)
+          throw new Error(`notes: ${await body.innerHTML()}`);
+        if (/Downloads|更快/.test(await body.innerText())) throw new Error(`notes kept another part: ${await body.innerText()}`);
+        await page.keyboard.press("Escape");
+        await dlg.waitFor({ state: "detached" });
+        // Update: progress with a percentage, and Cancel.
+        await row.getByRole("button", { name: "Update", exact: true }).click();
+        await until(async () => (await row.getAttribute("data-update")) === "downloading" && (await row.locator("[data-progress]").innerText()) === "30%", "download progress");
+        if (!posts.includes("/v1/update/download")) throw new Error(`posts: ${posts}`);
+        await row.getByRole("button", { name: "Cancel" }).click();
+        await until(async () => (await row.getAttribute("data-update")) === "newer", "cancelled");
+        if (!posts.includes("/v1/update/cancel")) throw new Error(`posts: ${posts}`);
+
+        await show({ ...rel, download_error: "download: timeout", download_error_code: "update.network" }, "failed");
+        if (!(await row.innerText()).includes("Couldn't reach the download server")) throw new Error(`failed: ${await row.innerText()}`);
+        await row.getByRole("button", { name: "Try again" }).waitFor();
+
+        await show({ ...rel, downloaded: true }, "downloaded");
+        await row.getByRole("button", { name: "Restart to update" }).waitFor();
+        // The sidebar card opens the same dialog, with the same next step.
+        await page.locator("[data-update-notice] button", { hasText: "What's new" }).click();
+        await dlg.getByRole("button", { name: "Restart to update" }).waitFor();
+        await page.keyboard.press("Escape");
+        // Chinese pages show the Chinese part.
+        await page.locator("main button", { hasText: /^简体中文$/ }).click();
+        await until(async () => (await page.locator("main h1").innerText()) === "设置", "Simplified Chinese");
+        await row.locator("[data-release-notes]").click();
+        await dlg.getByText("v9.0.0 更新内容", { exact: true }).waitFor();
+        const zh = await dlg.locator("[data-release-notes-body]").innerText();
+        if (!zh.includes("更快") || /Faster|下载。/.test(zh)) throw new Error(`zh notes: ${zh}`);
+        await page.keyboard.press("Escape");
+        await page.locator("main button", { hasText: /^English$/ }).click();
+        await until(async () => (await page.locator("main h1").innerText()) === "Settings", "back to English");
+        // An update notification opens Settings with the notes.
+        await page.goto(`${base}/#home`);
+        await page.reload();
+        await page.evaluate(() => window.dispatchEvent(new CustomEvent("linker-go", { detail: "whats-new" })));
+        await dlg.getByText("What's new in v9.0.0", { exact: true }).waitFor();
+        await page.keyboard.press("Escape");
+        for (const width of [860, 1100]) {
+          await page.setViewportSize({ width, height: 800 });
+          await sleep(150);
+          const found = await overflow(page);
+          if (found.length) throw new Error(`${width}px: ${found.join("; ")}`);
+        }
+      } finally {
+        await page.unroute("**/v1/update**", upd);
+        await page.setViewportSize({ width: 1100, height: 800 });
       }
     });
 
@@ -702,6 +1800,90 @@ async function interactions(browser, base, api, shots) {
       await until(async () => (await sw("Line failovers").getAttribute("aria-checked")) === "true", "failover still on after reload");
       await sw("Line failovers").click();
       await until(async () => (await api("GET", "/v1/notifications")).settings.failover === false, "failover off again");
+    });
+
+    await step(page, problems, shots, "Settings › Advanced network: folded by default; a SOCKS port saves, a clash is refused in words, empty turns it off", async () => {
+      await go("settings");
+      const adv = page.locator("[data-advanced-network]");
+      await adv.waitFor();
+      if (await adv.evaluate((d) => d.open)) throw new Error("the advanced section is open by default");
+      await adv.locator("summary").click();
+      const socks = adv.getByLabel("SOCKS port");
+      await socks.waitFor();
+      const port = `127.0.0.1:${await freePort()}`;
+      await socks.fill(port);
+      await socks.press("Enter");
+      await until(async () => (await api("GET", "/v1/settings")).socks_listen === port, "socks_listen saved");
+      await page.locator("[data-lan-extra-ports]").waitFor();
+      // The HTTP port on the same number: refused, with a readable reason.
+      const httpField = adv.getByLabel("HTTP port");
+      await httpField.fill(port.replace("127.0.0.1", "0.0.0.0"));
+      await httpField.press("Enter");
+      await until(async () => (await page.locator(".border-bad").allInnerTexts()).some((t) => /already one of Linker's ports/.test(t)), "a readable clash message");
+      if ((await api("GET", "/v1/settings")).http_listen !== "") throw new Error("a clashing HTTP port was saved");
+      // The refused PUT /v1/settings is expected (400 and its console line).
+      const rest = problems.filter((p) => !/status of 400/.test(p));
+      problems.length = 0;
+      problems.push(...rest);
+      await socks.fill("");
+      await socks.press("Enter");
+      await until(async () => (await api("GET", "/v1/settings")).socks_listen === "", "socks_listen off");
+    });
+
+    await step(page, problems, shots, "Settings › Advanced network: IPv6 off and on, enhanced-mode stack and MTU save; a bad MTU is refused in words", async () => {
+      await go("settings");
+      const adv = page.locator("[data-advanced-network]");
+      if (!(await adv.evaluate((d) => d.open))) await adv.locator("summary").click();
+      const ipv6 = adv.locator('[role=switch][aria-label="IPv6"]');
+      await ipv6.click();
+      await until(async () => (await api("GET", "/v1/settings")).ipv6 === false, "ipv6 off saved");
+      await ipv6.click();
+      await until(async () => (await api("GET", "/v1/settings")).ipv6 === true, "ipv6 on again");
+      await adv.getByLabel("Network stack").selectOption("gvisor");
+      await until(async () => (await api("GET", "/v1/settings")).tun_stack === "gvisor", "stack saved");
+      const mtu = adv.getByLabel("MTU");
+      await mtu.fill("1000");
+      await mtu.press("Enter");
+      await until(async () => (await page.locator(".border-bad").allInnerTexts()).some((t) => /MTU 1000 is out of range: use 1280 to 9000/.test(t)), "a readable MTU message");
+      await mtu.fill("1500");
+      await mtu.press("Enter");
+      await until(async () => (await api("GET", "/v1/settings")).tun_mtu === 1500, "MTU saved");
+      // Back to the defaults: the profile has none of them again.
+      await adv.getByLabel("Network stack").selectOption("mixed");
+      await mtu.fill("");
+      await mtu.press("Enter");
+      await until(async () => {
+        const st = await api("GET", "/v1/settings");
+        return st.tun_stack === "mixed" && st.tun_mtu === 0;
+      }, "defaults again");
+      const yaml = (await api("GET", "/v1/profile")).yaml;
+      if (/tun_stack|tun_mtu|ipv6/.test(yaml)) throw new Error("defaults left in the profile");
+      const rest = problems.filter((p) => !/status of 422|status of 400/.test(p));
+      problems.length = 0;
+      problems.push(...rest);
+    });
+
+    await step(page, problems, shots, "Settings › Advanced network: the Fake IP filter saves one entry per line; a bad line or an unknown rule list is refused in words", async () => {
+      await go("settings");
+      const adv = page.locator("[data-advanced-network]");
+      if (!(await adv.evaluate((d) => d.open))) await adv.locator("summary").click();
+      const box = adv.locator("[data-fake-ip-filter] textarea");
+      const saveBtn = adv.locator("[data-fake-ip-filter-save]");
+      await box.fill("+.corp.example\n\ntime.apple.com\n");
+      await saveBtn.click();
+      await until(async () => (await api("GET", "/v1/settings")).fake_ip_filter.join(",") === "+.corp.example,time.apple.com", "filter saved");
+      for (const [line, msg] of [["exa mple", /is not a Fake IP filter entry/], ["rule-set:nope", /there is no rule list named nope/]]) {
+        await box.fill("+.corp.example\n" + line);
+        await saveBtn.click();
+        await until(async () => (await page.locator(".border-bad").allInnerTexts()).some((t) => msg.test(t)), `a readable message for ${line}`);
+      }
+      if ((await api("GET", "/v1/settings")).fake_ip_filter.length !== 2) throw new Error("a refused list was saved");
+      await box.fill("");
+      await saveBtn.click();
+      await until(async () => (await api("GET", "/v1/settings")).fake_ip_filter.length === 0, "filter cleared");
+      const rest = problems.filter((p) => !/status of 422/.test(p));
+      problems.length = 0;
+      problems.push(...rest);
     });
 
     await step(page, problems, shots, "Rules page: a temporary rule shows its end and can be extended and ended", async () => {
@@ -788,11 +1970,12 @@ async function interactions(browser, base, api, shots) {
       await row.waitFor({ state: "detached" });
     });
 
-    await step(page, problems, shots, "share a node and export nodes on the Policies page", async () => {
-      await go("policies");
-      const row = page.locator("tbody tr").filter({ has: page.locator("td:first-child", { hasText: /^Tokyo 01$/ }) });
-      await row.hover();
-      await row.locator("button[aria-label='Share Tokyo 01']").click();
+    await step(page, problems, shots, "share a node from its card's menu and export nodes from the Lines page's More", async () => {
+      await go("locations");
+      const lineCard = page.locator('main [data-line="Tokyo 01"]');
+      await lineCard.hover();
+      await lineCard.getByRole("button", { name: "More for Tokyo 01" }).click();
+      await page.getByRole("menuitem", { name: "Share Tokyo 01" }).click();
       const dlg = page.locator("[role=dialog]");
       const link = dlg.locator("textarea");
       await until(async () => (await link.inputValue()).startsWith("ss://"), "placeholder share link");
@@ -805,7 +1988,8 @@ async function interactions(browser, base, api, shots) {
       await until(async () => (await link.inputValue()) !== placeholder && (await qr.count()) === 1, "share link with secrets and QR code");
       await page.keyboard.press("Escape");
       await dlg.waitFor({ state: "detached" });
-      await page.click("main button:has-text('Export')");
+      await page.locator("main").getByRole("button", { name: "More", exact: true }).first().click();
+      await page.getByRole("menuitem", { name: "Export lines…" }).click();
       await until(async () => (await dlg.locator("textarea").inputValue()).startsWith("# Secrets are placeholders"), "Clash export");
       await dlg.locator("button", { hasText: "sing-box" }).click();
       await until(async () => (await dlg.locator("textarea").inputValue()).includes('"outbounds"'), "sing-box export");
@@ -828,9 +2012,48 @@ async function interactions(browser, base, api, shots) {
       if (after !== before) throw new Error(`site rule not removed (${before} -> ${after})`);
     });
 
+    await step(page, problems, shots, "Sites page: no page-wide duration; Temporary 1 hour in a row's route menu, then +1 hour and End now on the row", async () => {
+      const host = "temp-ui.example";
+      await api("POST", "/v1/sites/route", { domain: host, via: "proxy" });
+      await go("sites");
+      // The duration is no longer a control at the top of the page.
+      if (await page.locator("main [data-duration]").count()) throw new Error("a duration control is on the page outside a route menu");
+      if (await page.locator('main [role=group][aria-label="Duration"], main [role=group][aria-label="How long"]').count())
+        throw new Error("a page-wide duration control is still there");
+      const row = page.locator("main div.px-5").filter({ has: page.locator(`button[aria-label="Remove ${host}"]`) });
+      await row.waitFor();
+      if (await row.locator("[data-temp-tag]").count()) throw new Error("time left shown before any temporary route");
+      await row.locator('button[aria-haspopup="menu"]').click();
+      const menu = page.locator("[role=menu]");
+      await menu.locator("[data-duration]").waitFor();
+      // For good by default; Temporary offers the durations and says what it means.
+      if ((await menu.locator('[data-duration] button[aria-pressed="true"]').textContent()) !== "Permanent") throw new Error("the menu does not start at Permanent");
+      await menu.locator("[data-duration] button", { hasText: "Temporary" }).click();
+      await menu.locator("[data-duration] button", { hasText: "1 hour" }).click();
+      if (!(await menu.textContent()).includes("goes the way it did before")) throw new Error("no explanation of Temporary");
+      await menu.getByRole("menuitem", { name: "Direct" }).click();
+      const rule = await until(async () => (await api("GET", "/v1/temporary")).rules.find((x) => x.subject === `site:${host}`), "temporary rule");
+      const end = Date.parse(rule.expires);
+      if (Math.abs(end - Date.now() - 3600e3) > 120e3) throw new Error(`does not end in an hour: ${rule.expires}`);
+      const tag = row.locator("[data-temp-tag]");
+      await tag.waitFor();
+      if (!/left/.test(await tag.textContent())) throw new Error(`time left not shown: ${await tag.textContent()}`);
+      await tag.click();
+      await page.getByRole("dialog").locator("button", { hasText: "+1 hour" }).click();
+      await until(async () => {
+        const r = (await api("GET", "/v1/temporary")).rules.find((x) => x.subject === `site:${host}`);
+        return r && Date.parse(r.expires) >= end + 3600e3 - 1000;
+      }, "extended by an hour");
+      await tag.click();
+      await page.getByRole("dialog").locator("button", { hasText: "End now" }).click();
+      await until(async () => !(await api("GET", "/v1/temporary")).rules.some((x) => x.subject === `site:${host}`), "ended");
+      await tag.waitFor({ state: "detached" });
+      await api("POST", "/v1/sites/route", { domain: host, via: "off" });
+    });
+
     await step(page, problems, shots, "Clash config: the import dialog previews what comes in and what it replaces", async () => {
       await go("locations");
-      await page.click("main button:has-text('Add')");
+      await openImport();
       const dlg = page.locator("[role=dialog]");
       await dlg.locator("textarea").fill(`proxies:
   - {name: Smoke SS, type: ss, server: 127.0.0.1, port: 9, cipher: aes-128-gcm, password: ui-smoke}
@@ -853,7 +2076,7 @@ rules:
       const status = await api("GET", "/v1/status");
       const settings = await api("GET", "/v1/settings");
       await go("locations");
-      await page.click("main button:has-text('Add')");
+      await openImport();
       const dlg = page.locator("[role=dialog]");
       const other = status.mode === "global" ? "direct" : "global";
       await dlg.locator("textarea").fill(`mode: ${other}
@@ -986,6 +2209,70 @@ const SIMPLIFIED = fs
 // The language picker names each language in its own words.
 const LANG_NAMES = ["English", "中文", "简体中文", "繁體中文"];
 
+// ruleSets: the Rules page's rule sets card with a list served locally
+// whose address carries tokens in its path and query. The card shows the
+// host only, no token anywhere on the page or in the API; the list's first
+// copy asks before the core restarts, then shows its rule.
+async function ruleSets(browser, base, api, shots) {
+  const TOKENS = ["smk7tok3nPath42", "smk8tok3nQuery77"];
+  let ready = false;
+  const lists = http.createServer((req, res) => {
+    if (!ready || !req.url.startsWith(`/sub/${TOKENS[0]}/list.txt`)) {
+      res.writeHead(404);
+      res.end("not yet");
+      return;
+    }
+    res.writeHead(200, { "Content-Type": "text/plain" });
+    res.end("DOMAIN-SUFFIX,smoke-ads.test\n");
+  });
+  const port = await listen(lists);
+  const saved = await api("GET", "/v1/profile?secrets=true");
+  const { ctx, page, problems } = await newPage(browser, base, "light", 1100, () => "rule sets");
+  const leaks = async () => {
+    const seen = (await page.content()) + JSON.stringify(await api("GET", "/v1/rulesets"));
+    const found = TOKENS.filter((x) => seen.includes(x));
+    if (found.length) throw new Error(`token text shown: ${found.length} of ${TOKENS.length}`);
+  };
+  try {
+    const url = `http://127.0.0.1:${port}/sub/${TOKENS[0]}/list.txt?key=${TOKENS[1]}`;
+    const card = page.getByRole("region", { name: "Rule sets and Geo data" });
+
+    await step(page, problems, shots, "rule sets: a list not downloaded yet, its host only", async () => {
+      // The rule goes first, indented like the rules already there.
+      const yaml = `${saved.yaml.replace(/^rules:\n( *)- /m, (_, ind) => `rules:\n${ind}- RULE-SET,SmokeList,REJECT\n${ind}- `)}rule_sets:\n  - {name: SmokeList, url: "${url}", format: list}\n`;
+      if (/^rule_sets:/m.test(saved.yaml)) throw new Error("the profile already has rule_sets");
+      await api("PUT", "/v1/profile", { yaml, revision: saved.revision });
+      await page.evaluate(() => (location.hash = "rules"));
+      await page.reload();
+      await page.waitForSelector("main h1");
+      await card.getByText("SmokeList", { exact: true }).waitFor({ timeout: 8000 });
+      await card.getByText(`127.0.0.1:${port}`).waitFor({ timeout: 5000 });
+      await card.getByText("Not downloaded yet", { exact: false }).first().waitFor({ timeout: 5000 });
+      await leaks();
+    });
+
+    await step(page, problems, shots, "rule sets: a first copy asks before restarting the core", async () => {
+      ready = true;
+      await card.getByRole("button", { name: "Update SmokeList" }).click();
+      const dlg = page.getByRole("dialog");
+      await dlg.waitFor({ timeout: 8000 });
+      if (!(await dlg.innerText()).includes("SmokeList")) throw new Error("the dialog does not name the list");
+      await page.screenshot({ path: path.join(shots, "rulesets-confirm.png") });
+      await dlg.getByRole("button", { name: "Update and restart" }).click();
+      await until(async () => (await card.innerText()).includes("1 rule") && !(await card.innerText()).includes("Not downloaded"), "the list's first copy", 15000);
+      const r = (await api("GET", "/v1/rulesets")).rule_sets.find((x) => x.name === "SmokeList");
+      if (r?.loaded !== "local") throw new Error(`loaded = ${r?.loaded}`);
+      await leaks();
+      await card.screenshot({ path: path.join(shots, "rulesets-card.png") });
+    });
+  } finally {
+    await ctx.close();
+    const now = await api("GET", "/v1/profile?secrets=true").catch(() => undefined);
+    if (now) await api("PUT", "/v1/profile", { yaml: saved.yaml, revision: now.revision }).catch(() => {});
+    lists.close();
+  }
+}
+
 async function languageAndKeys(browser, base, api, shots) {
   for (const lang of ["zh", "zh-TW", "en"]) {
     const ctx = await browser.newContext({ viewport: { width: 1100, height: 800 } });
@@ -1090,6 +2377,7 @@ async function languageAndKeys(browser, base, api, shots) {
       await page.route("**/v1/app", app);
       await page.route("**/v1/app/action", action);
       await page.route("**/v1/app/action/*", answer);
+      await page.route("**/v1/app/clash-links", (r) => r.fulfill({ json: { supported: false, on: false } }));
       await page.goto(`${base}/#home`);
       await page.reload();
       const dlg = page.getByRole("dialog", { name: "Allow this link?" });
@@ -1115,15 +2403,36 @@ async function languageAndKeys(browser, base, api, shots) {
       await dlg.getByRole("button", { name: "Allow", exact: true }).click();
       await dlg.waitFor({ state: "detached" });
       if (JSON.stringify(answers[2]) !== JSON.stringify({ id: "smoke3", allow: true, remember: true })) throw new Error(`route: ${JSON.stringify(answers[2])}`);
+      // A one-click subscription import: the name and the domain, a warning
+      // for http, and no "don't ask again".
+      pending = { id: "smoke4", expires: new Date(Date.now() + 60000).toISOString(), action: { kind: "install-config", sub_name: "Air Cloud", sub_host: "http://sub.example.com/…", insecure: true } };
+      await dlg.getByText("Add the subscription \u201cAir Cloud\u201d from sub.example.com", { exact: true }).waitFor({ timeout: 8000 });
+      await dlg.getByText(/is not encrypted \(http\)/).waitFor();
+      if (await dlg.getByRole("checkbox").count()) throw new Error("a subscription import offers \"don't ask again\"");
+      await page.screenshot({ path: path.join(shots, "link-confirm-install.png") });
+      await dlg.getByRole("button", { name: "Cancel", exact: true }).click();
+      await dlg.waitFor({ state: "detached" });
+      if (JSON.stringify(answers[3]) !== JSON.stringify({ id: "smoke4", allow: false, remember: false })) throw new Error(`install: ${JSON.stringify(answers[3])}`);
+      pending = { id: "smoke5", expires: new Date(Date.now() + 60000).toISOString(), action: { kind: "install-config", sub_name: "Air", sub_host: "https://sub.example.com/…", existing: "Air" } };
+      await dlg.getByText("Update your subscription \u201cAir\u201d: you added this address already", { exact: true }).waitFor({ timeout: 8000 });
+      if (await dlg.getByText(/not encrypted/).count()) throw new Error("an https import shows the http warning");
+      await dlg.getByRole("button", { name: "Allow", exact: true }).click();
+      await dlg.waitFor({ state: "detached" });
+      if (JSON.stringify(answers[4]) !== JSON.stringify({ id: "smoke5", allow: true, remember: false })) throw new Error(`install existing: ${JSON.stringify(answers[4])}`);
       // Settings lists what runs without asking and can ask again.
       const puts = [];
       const settings = async (r) => {
-        if (r.request().method() === "GET") {
-          const res = await r.fetch();
-          return r.fulfill({ response: res, json: { ...(await res.json()), quick_links_trusted: ["mode"] } });
+        try {
+          if (r.request().method() === "GET") {
+            const res = await r.fetch();
+            return await r.fulfill({ response: res, json: { ...(await res.json()), quick_links_trusted: ["mode"] } });
+          }
+          puts.push(r.request().postDataJSON());
+          return await r.fulfill({ json: { applied: true, summary: "settings saved", summary_code: "settings.saved", revision: "x" } });
+        } catch {
+          // The reload below can cancel a request still being answered;
+          // the page asks again.
         }
-        puts.push(r.request().postDataJSON());
-        return r.fulfill({ json: { applied: true, summary: "settings saved", summary_code: "settings.saved", revision: "x" } });
       };
       await page.route("**/v1/settings", settings);
       await page.goto(`${base}/#settings`);
@@ -1136,11 +2445,66 @@ async function languageAndKeys(browser, base, api, shots) {
       await page.unroute("**/v1/app/action/*", answer);
       await page.unroute("**/v1/app/action", action);
       await page.unroute("**/v1/app", app);
+      await page.unroute("**/v1/app/clash-links");
     });
+    await step(page, problems, shots, "Settings: the clash:// takeover switch (desktop app only) asks the app to turn it on", async () => {
+      let state = { supported: true, on: false };
+      const puts = [];
+      await page.route("**/v1/app", (r) => r.fulfill({ json: { app: true, restart: true } }));
+      await page.route("**/v1/app/action", (r) => r.fulfill({ status: 204, body: "" }));
+      await page.route("**/v1/app/clash-links", (r) => {
+        if (r.request().method() === "PUT") {
+          puts.push(r.request().postDataJSON());
+          state = { ...state, on: r.request().postDataJSON().on };
+        }
+        return r.fulfill({ json: state });
+      });
+      await page.goto(`${base}/#settings`);
+      await page.reload();
+      const sw = page.getByRole("switch", { name: "Open clash:// links" });
+      await sw.waitFor({ timeout: 8000 });
+      if ((await sw.getAttribute("aria-checked")) !== "false") throw new Error("the takeover starts on");
+      await sw.scrollIntoViewIfNeeded();
+      await page.screenshot({ path: path.join(shots, "settings-clash-links.png") });
+      await sw.click();
+      await until(async () => (await sw.getAttribute("aria-checked")) === "true", "switch on");
+      if (JSON.stringify(puts) !== JSON.stringify([{ on: true }])) throw new Error(`puts ${JSON.stringify(puts)}`);
+      await page.unroute("**/v1/app/clash-links");
+      await page.unroute("**/v1/app/action");
+      await page.unroute("**/v1/app");
+      // Outside the desktop app the row is not there (and nothing asks for it).
+      await page.reload();
+      await page.getByRole("switch").first().waitFor();
+      if (await page.getByRole("switch", { name: "Open clash:// links" }).count()) throw new Error("the switch shows without the app");
+    });
+    await step(page, problems, shots, "a server's service (linker server install): desktop-only items give way to a note", async () => {
+      await page.route("**/v1/app", (r) => r.fulfill({ json: { app: false, restart: false, server: true } }));
+      await page.goto(`${base}/#overview`);
+      await page.reload();
+      await page.locator("[data-server-proxy]").waitFor({ timeout: 8000 });
+      if (await page.getByRole("switch", { name: "System proxy" }).count()) throw new Error("the system proxy switch shows on a server");
+      await page.locator("[data-server-proxy]").click();
+      await until(async () => page.url().includes("#devices"), "Devices opened");
+      await page.goto(`${base}/#settings`);
+      await page.reload();
+      await page.locator("[data-server-note]").waitFor({ timeout: 8000 });
+      for (const name of ["Open at login", "Enhanced mode"]) {
+        if (await page.getByRole("switch", { name, exact: true }).count()) throw new Error(`${name} shows on a server`);
+      }
+      if (await page.locator("[data-advanced-tun]").count()) throw new Error("the TUN settings show on a server");
+      await page.locator("[data-server-note]").scrollIntoViewIfNeeded();
+      await page.screenshot({ path: path.join(shots, "settings-server.png") });
+      await page.unroute("**/v1/app");
+      // Not a server: the switches are back.
+      await page.reload();
+      await page.getByRole("switch", { name: "Open at login" }).waitFor({ timeout: 8000 });
+    });
+
     await step(page, problems, shots, "dialogs: focus moves in, Tab stays inside, Esc closes and gives focus back", async () => {
+      await page.evaluate(() => localStorage.setItem("linker.loc.tab", "groups"));
       await page.goto(`${base}/#locations`);
       await page.reload();
-      const add = page.locator("main button", { hasText: "Add" }).first();
+      const add = page.locator("main [data-new-group]");
       await add.focus();
       await page.keyboard.press("Enter");
       const dlg = page.getByRole("dialog");
@@ -1159,7 +2523,8 @@ async function languageAndKeys(browser, base, api, shots) {
     await step(page, problems, shots, "dialogs: Enter in a field presses the main button", async () => {
       await page.goto(`${base}/#subscriptions`);
       await page.reload();
-      await page.locator("main button", { hasText: "Add" }).first().click();
+      await page.locator("main [data-add-source]").click();
+      await page.getByRole("menuitem", { name: "Subscription link" }).click();
       const dlg = page.getByRole("dialog");
       await dlg.waitFor();
       await dlg.locator("input").first().fill("http://127.0.0.1:9/ui-smoke-enter");
@@ -1212,6 +2577,150 @@ function englishCounts() {
   }
   if (found.length) bad("English counts use plural forms", found.slice(0, 15).join("; "));
   else ok("English counts use plural forms");
+}
+
+// The accent colours (LNK-84), as web/src/index.css defines them: Linker
+// keeps the choice, every window follows it from the status.
+const ACCENTS = {
+  mist: { light: "95 115 134", dark: "152 174 198" },
+  sage: { light: "94 118 101", dark: "150 182 158" },
+  mint: { light: "83 119 116", dark: "142 186 180" },
+  clay: { light: "138 105 88", dark: "212 170 148" },
+  mono: { light: "18 18 20", dark: "236 236 238" },
+};
+
+const accentVar = (page) => page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--accent").trim());
+
+// accentPage opens Settings with the given browser storage already there
+// (set once, so reloads keep what the app writes).
+async function accentPage(browser, base, theme, width, storage, lang = "en") {
+  const ctx = await browser.newContext({ viewport: { width, height: 800 }, colorScheme: theme });
+  await ctx.addInitScript(
+    ([th, st, lg]) => {
+      if (sessionStorage.getItem("accent-init")) return;
+      sessionStorage.setItem("accent-init", "1");
+      localStorage.setItem("linker.theme", th);
+      localStorage.setItem("linker.lang", lg);
+      localStorage.setItem("linker.onboarding", "done");
+      for (const [k, v] of Object.entries(st)) localStorage.setItem(k, v);
+    },
+    [theme, storage, lang],
+  );
+  const page = await ctx.newPage();
+  const problems = watch(page, () => `accent ${theme} ${width}`);
+  await page.goto(`${base}/#settings`);
+  await page.waitForSelector("main [data-accent-choice]");
+  return { ctx, page, problems };
+}
+
+async function accentChecks(browser, base, api, shots) {
+  // Migration: this browser chose clay before Linker kept the accent, and
+  // Linker has none yet: the UI hands it over once.
+  {
+    const st = await api("GET", "/v1/status");
+    if (st.accent !== "mist" || st.accent_chosen) bad("accent: none chosen at first (mist)", JSON.stringify([st.accent, st.accent_chosen]));
+    else ok("accent: none chosen at first (mist)");
+    const { ctx, page, problems } = await accentPage(browser, base, "light", 1100, { "linker.accent": "clay" });
+    await step(page, problems, shots, "accent: this browser's earlier choice goes to Linker once", async () => {
+      await until(async () => (await api("GET", "/v1/status")).accent === "clay", "Linker to have clay");
+      const s = await api("GET", "/v1/settings");
+      if (!s.accent_chosen) throw new Error("not chosen");
+      if ((await accentVar(page)) !== ACCENTS.clay.light) throw new Error(`--accent ${await accentVar(page)}`);
+      if ((await page.evaluate(() => localStorage.getItem("linker.accent.migrated"))) !== "1") throw new Error("not marked migrated");
+      // Once: a different colour in this browser's storage now is only a
+      // cache, and Linker's comes back.
+      await page.evaluate(() => localStorage.setItem("linker.accent", "mint"));
+      await page.reload();
+      await page.waitForSelector("main [data-accent-choice]");
+      await until(async () => (await accentVar(page)) === ACCENTS.clay.light, "clay again after reload");
+      await sleep(2500);
+      if ((await api("GET", "/v1/status")).accent !== "clay") throw new Error("sent again");
+    });
+    await ctx.close();
+  }
+  // Linker already has one: it wins over another browser's old choice.
+  {
+    await api("PATCH", "/v1/settings", { accent: "sage" });
+    const { ctx, page, problems } = await accentPage(browser, base, "dark", 1100, { "linker.accent": "mint" });
+    await step(page, problems, shots, "accent: Linker's choice wins over this browser's old one", async () => {
+      await until(async () => (await accentVar(page)) === ACCENTS.sage.dark, "sage");
+      await sleep(2500);
+      if ((await api("GET", "/v1/status")).accent !== "sage") throw new Error("the browser's old choice replaced Linker's");
+      if ((await page.evaluate(() => localStorage.getItem("linker.accent"))) !== "sage") throw new Error("cache not updated");
+    });
+    await ctx.close();
+  }
+  // Every accent in light and dark, chosen in Settings: the colour in
+  // force, Linker's setting, and a second window following on its next
+  // status poll (every 2 s).
+  for (const theme of THEMES)
+    for (const width of WIDTHS) {
+      const { ctx, page, problems } = await accentPage(browser, base, theme, width, {});
+      const other = await ctx.newPage();
+      await other.goto(`${base}/#locations`);
+      await other.waitForSelector("main h1");
+      for (const [id, want] of Object.entries(ACCENTS)) {
+        await step(page, problems, shots, `accent ${id} (${theme}, ${width})`, async () => {
+          await page.locator(`main [data-accent-choice="${id}"]`).click();
+          await until(async () => (await accentVar(page)) === want[theme], `--accent ${want[theme]}`, 3000);
+          if ((await page.locator(`main [data-accent-choice="${id}"]`).getAttribute("aria-checked")) !== "true") throw new Error("swatch not checked");
+          await until(async () => (await api("GET", "/v1/status")).accent === id, "Linker to keep it", 3000);
+          await until(async () => (await accentVar(other)) === want[theme], "the other window to follow", 5000);
+          const sideways = [...(await overflow(page)), ...(await overflow(other))];
+          if (sideways.length) throw new Error(sideways.join("; "));
+          if (ALL_SHOTS) await page.screenshot({ path: path.join(shots, `accent-${id}-${theme}-${width}.png`) });
+        });
+      }
+      await ctx.close();
+    }
+  // With the system theme, the swatches follow a change of the system's
+  // light or dark while Settings is open.
+  {
+    const ctx = await browser.newContext({ viewport: { width: 1100, height: 800 }, colorScheme: "light" });
+    await ctx.addInitScript(() => {
+      localStorage.setItem("linker.theme", "system");
+      localStorage.setItem("linker.lang", "en");
+      localStorage.setItem("linker.onboarding", "done");
+    });
+    const page = await ctx.newPage();
+    const problems = watch(page, () => "accent swatches follow the system");
+    await page.goto(`${base}/#settings`);
+    await page.waitForSelector("main [data-accent-choice]");
+    await step(page, problems, shots, "accent: swatches follow a system light/dark change", async () => {
+      const swatch = () => page.locator('main [data-accent-choice="sage"]').evaluate((el) => getComputedStyle(el).backgroundColor);
+      if ((await swatch()) !== "rgb(94, 118, 101)") throw new Error(`light swatch ${await swatch()}`);
+      await page.emulateMedia({ colorScheme: "dark" });
+      await until(async () => (await swatch()) === "rgb(150, 182, 158)", "the dark swatch", 3000);
+      await page.emulateMedia({ colorScheme: "light" });
+      await until(async () => (await swatch()) === "rgb(94, 118, 101)", "the light swatch again", 3000);
+    });
+    await ctx.close();
+  }
+  // A failed save puts Linker's colour back.
+  {
+    const { ctx, page, problems } = await accentPage(browser, base, "light", 860, {});
+    await page.route("**/v1/settings", (r) => (r.request().method() === "PATCH" ? r.fulfill({ status: 400, contentType: "application/json", body: JSON.stringify({ error: "bad_request", message: "refused for the test" }) }) : r.continue()));
+    const before = (await api("GET", "/v1/status")).accent;
+    await step(page, problems, shots, "accent: a failed save shows Linker's colour again", async () => {
+      problems.push = () => 0; // the refused request is expected here
+      await page.locator('main [data-accent-choice="clay"]').click();
+      await until(async () => (await accentVar(page)) === ACCENTS[before].light, `back to ${before}`, 3000);
+      if ((await page.locator(`main [data-accent-choice="${before}"]`).getAttribute("aria-checked")) !== "true") throw new Error("swatch not back");
+    });
+    await ctx.close();
+  }
+  // The new hint in three languages.
+  const hints = { en: "Linker keeps it, so its web page uses it too.", zh: "由 Linker 保存，它的网页也用同一个。", "zh-TW": "由 Linker 保存，它的網頁也用同一個。" };
+  for (const [lang, text] of Object.entries(hints)) {
+    const { ctx, page, problems } = await accentPage(browser, base, "light", 860, {}, lang);
+    await step(page, problems, shots, `accent hint in ${lang}`, async () => {
+      await page.getByText(text).waitFor({ timeout: 4000 });
+      const sideways = await overflow(page);
+      if (sideways.length) throw new Error(sideways.join("; "));
+    });
+    await ctx.close();
+  }
+  await api("PATCH", "/v1/settings", { accent: "mist" });
 }
 
 // routeSite adds ui-smoke.test on the Sites page with the page's own form.

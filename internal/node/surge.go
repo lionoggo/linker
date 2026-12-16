@@ -1,6 +1,8 @@
 package node
 
 import (
+	"encoding/base64"
+	"encoding/hex"
 	"fmt"
 	"slices"
 	"strconv"
@@ -39,6 +41,7 @@ func FromSurge(name, value string) (*Node, string, []string, error) {
 	take := func(k string) string { v := p[k]; delete(p, k); return v }
 	via := take("underlying-proxy")
 	typ := strings.ToLower(f[0])
+	var realityKey string
 	switch typ {
 	case "ss":
 		n.Type = TypeShadowsocks
@@ -54,6 +57,14 @@ func FromSurge(name, value string) (*Node, string, []string, error) {
 		if v := take("vmess-aead"); v != "true" {
 			return nil, "", nil, fmt.Errorf("legacy VMess is unsupported; set vmess-aead=true")
 		}
+	case "vless":
+		n.Type = TypeVLESS
+		n.UUID = take("username")
+		n.Flow = take("flow")
+		if key, present := p["reality-public-key"]; present && key == "" {
+			return nil, "", nil, fmt.Errorf("invalid reality-public-key")
+		}
+		realityKey = take("reality-public-key")
 	case "trojan":
 		n.Type = TypeTrojan
 		n.Password = take("password")
@@ -130,13 +141,20 @@ func FromSurge(name, value string) (*Node, string, []string, error) {
 		return nil, "", nil, err
 	}
 	sni, alpn := take("sni"), take("alpn")
-	if tls || typ == "https" || typ == "socks5-tls" || n.Type == TypeTrojan || n.Type == TypeHysteria2 || n.Type == TypeTUIC {
+	if tls || realityKey != "" || typ == "https" || typ == "socks5-tls" || n.Type == TypeTrojan || n.Type == TypeHysteria2 || n.Type == TypeTUIC {
 		n.TLS = &TLS{Enabled: true, SNI: sni, Insecure: insecure}
 		if alpn != "" {
 			n.TLS.ALPN = strings.FieldsFunc(alpn, func(r rune) bool { return r == ',' || r == ';' })
 		}
 	} else if insecure || sni != "" || alpn != "" {
 		return nil, "", nil, fmt.Errorf("TLS parameters require TLS")
+	}
+	if n.Type == TypeVLESS {
+		notes, err := applySurgeVLESS(n, realityKey, take)
+		if err != nil {
+			return nil, "", nil, err
+		}
+		warns = append(warns, notes...)
 	}
 	ws, err := boolval("ws")
 	if err != nil {
@@ -185,6 +203,72 @@ func FromSurge(name, value string) (*Node, string, []string, error) {
 		return nil, "", nil, fmt.Errorf("proxy has invalid or missing required fields")
 	}
 	return n, via, warns, nil
+}
+
+func applySurgeVLESS(n *Node, realityKey string, take func(string) string) ([]string, error) {
+	var notes []string
+	if encryption := take("encryption"); encryption != "" && encryption != "none" {
+		return nil, fmt.Errorf("VLESS encryption is unsupported")
+	}
+	if n.Flow == "xtls-rprx-vision-udp443" {
+		n.Flow = "xtls-rprx-vision"
+	}
+	if n.Flow != "" && n.Flow != "xtls-rprx-vision" {
+		return nil, fmt.Errorf("unsupported VLESS flow")
+	}
+	if n.Flow != "" && n.TLS == nil {
+		return nil, fmt.Errorf("VLESS Vision requires TLS or REALITY")
+	}
+	shortID := take("reality-short-id")
+	if realityKey != "" {
+		// Surge accepts both alphabets and optional padding. The core needs raw base64url.
+		realityKey = strings.NewReplacer("+", "-", "/", "_").Replace(strings.TrimSuffix(realityKey, "="))
+		key, err := base64.RawURLEncoding.DecodeString(realityKey)
+		if err != nil || len(key) != 32 {
+			return nil, fmt.Errorf("invalid reality-public-key")
+		}
+		if _, err := hex.DecodeString(shortID); err != nil || len(shortID) > 16 {
+			return nil, fmt.Errorf("invalid reality-short-id")
+		}
+		n.TLS.Reality = &Reality{PublicKey: base64.RawURLEncoding.EncodeToString(key), ShortID: shortID}
+		if n.TLS.Insecure {
+			n.TLS.Insecure = false
+			notes = append(notes, "skip-cert-verify is not applied to REALITY")
+		}
+	} else if shortID != "" {
+		return nil, fmt.Errorf("reality-short-id requires reality-public-key")
+	}
+
+	fp := take("client-fingerprint")
+	if fp == "" || fp == "none" {
+		if realityKey != "" {
+			n.TLS.Fingerprint = "chrome" // REALITY requires uTLS.
+		}
+		return notes, nil
+	}
+	if n.TLS == nil {
+		return nil, fmt.Errorf("client-fingerprint requires TLS or REALITY")
+	}
+	if slices.Contains(Fingerprints, fp) {
+		n.TLS.Fingerprint = fp
+		return notes, nil
+	}
+	if fp == "auto" {
+		n.TLS.Fingerprint = "safari"
+		return append(notes, "automatic client-fingerprint imported as safari"), nil
+	}
+	family, version, versioned := strings.Cut(fp, "-")
+	if number, err := strconv.Atoi(version); versioned && err == nil && number > 0 {
+		switch family {
+		case "chromium":
+			n.TLS.Fingerprint = "chrome"
+			return append(notes, "versioned Chromium fingerprint imported as chrome"), nil
+		case "apple":
+			n.TLS.Fingerprint = "safari"
+			return append(notes, "versioned Apple fingerprint imported as safari"), nil
+		}
+	}
+	return nil, fmt.Errorf("unsupported VLESS client-fingerprint")
 }
 
 func parseSurgeProxies(body []byte) (*ImportResult, error) {

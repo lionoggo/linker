@@ -133,12 +133,27 @@ func Checksum(sums []byte, name string) (string, error) {
 			return strings.ToLower(f[0]), nil
 		}
 	}
-	return "", fmt.Errorf("%s is not in SHA256SUMS", name)
+	return "", fmt.Errorf("%s is not in SHA256SUMS: %w", name, ErrChecksum)
 }
+
+// ErrChecksum: a downloaded file does not match SHA256SUMS (or is not in
+// it).
+var ErrChecksum = errors.New("checksum mismatch")
+
+// HTTPError is a download the server answered with an error status.
+type HTTPError struct{ Status string }
+
+func (e *HTTPError) Error() string { return "download: HTTP " + e.Status }
 
 // Download saves url to dir/name, checking its SHA-256 against want; a
 // file that does not match is removed. It returns the file's path.
 func Download(ctx context.Context, client *http.Client, url, dir, name, want string) (string, error) {
+	return DownloadProgress(ctx, client, url, dir, name, want, nil)
+}
+
+// DownloadProgress is Download telling progress how many bytes it has and
+// how many there are (0 when the server does not say) as it goes.
+func DownloadProgress(ctx context.Context, client *http.Client, url, dir, name, want string, progress func(done, total int64)) (string, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err
 	}
@@ -152,7 +167,7 @@ func Download(ctx context.Context, client *http.Client, url, dir, name, want str
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("download: HTTP %s", resp.Status)
+		return "", &HTTPError{Status: resp.Status}
 	}
 	path := filepath.Join(dir, name)
 	tmp := path + ".part"
@@ -161,7 +176,13 @@ func Download(ctx context.Context, client *http.Client, url, dir, name, want str
 		return "", err
 	}
 	h := sha256.New()
-	_, err = io.Copy(io.MultiWriter(f, h), io.LimitReader(resp.Body, 512<<20))
+	var w io.Writer = io.MultiWriter(f, h)
+	if progress != nil {
+		total := max(resp.ContentLength, 0)
+		progress(0, total)
+		w = &counter{w: w, total: total, report: progress}
+	}
+	_, err = io.Copy(w, io.LimitReader(resp.Body, 512<<20))
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}
@@ -171,7 +192,21 @@ func Download(ctx context.Context, client *http.Client, url, dir, name, want str
 	}
 	if got := hex.EncodeToString(h.Sum(nil)); got != want {
 		os.Remove(tmp)
-		return "", fmt.Errorf("%s: checksum %s does not match SHA256SUMS (%s)", name, got[:12], want[:12])
+		return "", fmt.Errorf("%s: checksum %s does not match SHA256SUMS (%s): %w", name, got[:12], want[:12], ErrChecksum)
 	}
 	return path, os.Rename(tmp, path)
+}
+
+// counter reports the bytes written through it.
+type counter struct {
+	w           io.Writer
+	done, total int64
+	report      func(done, total int64)
+}
+
+func (c *counter) Write(p []byte) (int, error) {
+	n, err := c.w.Write(p)
+	c.done += int64(n)
+	c.report(c.done, c.total)
+	return n, err
 }

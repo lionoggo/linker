@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -30,6 +31,7 @@ func (s *Service) SetTUN(req api.TUNRequest) (api.Change, error) {
 	defer s.mu.Unlock()
 	prev := s.prof
 	wasRunning := s.core.Running()
+	recoverHeldDNS := !req.Enabled && !req.DryRun && s.dnsReloadSuspended
 	p := s.prof.Clone()
 	p.TUN = req.Enabled
 	sm := sum(api.SumTUNOff, "enhanced mode off: back to the system proxy")
@@ -37,8 +39,46 @@ func (s *Service) SetTUN(req api.TUNRequest) (api.Change, error) {
 		sm = sum(api.SumTUNOn, "enhanced mode on: every app's traffic goes through Linker")
 	}
 	ch, err := s.apply(p, req.DryRun, sm)
+	if recoverHeldDNS && ch.Applied && !ch.Reloaded {
+		// A failed reload deliberately kept DNS pointed at Linker even
+		// after its listeners stopped. Explicitly turning enhanced mode
+		// off must release that takeover without starting a new core.
+		sw, _ := s.core.(switcher)
+		var recoveryErr error
+		if sw != nil && sw.Remoted() {
+			recoveryErr = sw.UseRemote(false) // stops the Helper, including DNS recovery
+		} else if s.st.HelperCore {
+			recoveryErr = s.stopHandedOffHelper()
+		} else {
+			recoveryErr = s.core.Stop()
+		}
+		if recoveryErr != nil {
+			err = s.savedDNSReloadError(ch, errors.Join(err, recoveryErr))
+			s.lastErr = err.Error()
+		} else {
+			s.st.HelperCore, s.st.Running = false, false
+			s.runNamedDNS, s.dnsReloadSuspended = false, false
+			s.runDNSRevision = ""
+			s.runDNSGeneration++
+			s.lastErr = ""
+			s.saveState()
+		}
+	}
 	if prev.TUN && !req.Enabled && !req.DryRun && ch.Applied {
 		s.recordNetworkRecovery()
+	}
+	if err != nil && req.Enabled && !req.DryRun && ch.Applied && len(p.DNS.Servers) > 0 {
+		// Do not turn off DNS capture as an implicit recovery action.
+		// applyConfig usually returns this error already; wrap only others.
+		var e *api.Error
+		if saved, ok := err.(*api.Error); ok && saved.AppliedRevision == ch.Revision && ch.Revision != "" {
+			copied := *saved
+			e = &copied
+		} else {
+			e = s.savedDNSReloadError(ch, err)
+		}
+		e.Suggestion = "fix the cause and run `linker core start`, or turn enhanced mode off explicitly"
+		return ch, e
 	}
 	if err != nil && req.Enabled && !req.DryRun && ch.Applied {
 		// Saved, but the core would not start in the helper: go back to
@@ -47,7 +87,7 @@ func (s *Service) SetTUN(req api.TUNRequest) (api.Change, error) {
 		back.TUN = false
 		if _, rerr := s.apply(back, false, sum(api.SumTUNFallback, "enhanced mode could not start; back to normal mode")); rerr == nil && wasRunning && !s.core.Running() {
 			if _, _, cfg, berr := s.build(back); berr == nil && s.pickCore(back) == nil {
-				_ = s.core.Start(cfg)
+				_ = s.startCore(cfg)
 				s.reselect()
 			}
 		}
@@ -88,7 +128,7 @@ func (s *Service) InstallHelper() error {
 		}
 		time.Sleep(300 * time.Millisecond)
 	}
-	return errorf(api.CodeUnavailable, "check `linker helper status`; reinstalling may help", "the Linker Helper was installed but does not answer")
+	return actFirst(errorf(api.CodeUnavailable, "check `linker helper status`; reinstalling may help", "the Linker Helper was installed but does not answer"))
 }
 
 // dnsPortBusy: enhanced mode failed because its DNS listener's port 53 is

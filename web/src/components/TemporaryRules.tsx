@@ -7,7 +7,7 @@ import { usePoll, useToast } from "./ui";
 
 // leftText is how long until iso: minutes, hours and minutes, or days and
 // hours.
-function leftText(iso: string, t: T): string {
+export function leftText(iso: string, t: T): string {
   const m = Math.max(0, Math.round((new Date(iso).getTime() - Date.now()) / 60e3));
   if (m < 60) return t("temp.minutes", { n: m });
   const h = Math.floor(m / 60);

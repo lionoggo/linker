@@ -3,6 +3,7 @@ package export
 import (
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"reflect"
 	"strings"
 	"testing"
@@ -130,5 +131,13 @@ func TestSingBoxExportShape(t *testing.T) {
 	}
 	if _, err := Export(nil, "nope", false); err == nil {
 		t.Fatal("unknown format accepted")
+	}
+}
+
+// A node restored without credentials has no share link.
+func TestShareRefusesMissingCredentials(t *testing.T) {
+	n := node.Node{Name: "R", Type: node.TypeTrojan, Server: "192.0.2.1", Port: 443, MissingCredentials: true, MissingFields: []string{"password"}}
+	if _, _, err := Share(n, false); !errors.Is(err, ErrMissingCredentials) {
+		t.Fatalf("share: %v", err)
 	}
 }

@@ -202,7 +202,7 @@ func prepareConfig(config []byte, home, dir string, owner int) (result preparedC
 			_ = os.RemoveAll(generation)
 		}
 	}()
-	result.data, err = sanitizeConfig(config, dir, func(path string) (string, error) {
+	result.data, err = sanitizeConfig(config, dir, owner, func(path string) (string, error) {
 		if path == "" {
 			return path, nil
 		}

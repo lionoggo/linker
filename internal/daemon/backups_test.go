@@ -56,6 +56,52 @@ func restorePreviewOf(t *testing.T, s *Service, data string) api.RestorePreview 
 	}
 	return v
 }
+
+// A backup made by an older Linker may hold a DNS policy server with
+// mihomo's ignored "#outbound" suffix. It restores as on start: the suffix
+// is removed, the policy still resolves directly, and the preview says so
+// without showing the address, its path or the suffix.
+func TestRestoreLegacyDNSFragmentBackup(t *testing.T) {
+	const legacy, direct = "https://1.1.1.1/fixture-legacy-doh-path#Proxy", "https://1.1.1.1/fixture-legacy-doh-path"
+	s, _ := newBackupService(t)
+	p := s.prof.Clone()
+	p.DNS.Policy = []profile.DNSPolicy{{Match: "openai.com", Server: legacy}}
+	d, err := backup.Export(p, nil, nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := backup.Encode(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prev := restorePreviewOf(t, s, string(data))
+	if !prev.CanApply || len(prev.Issues) != 0 {
+		t.Fatalf("legacy backup refused: %v", prev.Issues)
+	}
+	warned := false
+	for _, w := range prev.Warnings {
+		warned = warned || w == legacyDNSFragmentWarning
+	}
+	if !warned {
+		t.Fatalf("no warning about the removed suffix: %q", prev.Warnings)
+	}
+	shown, _ := json.Marshal(prev)
+	for _, secret := range []string{"fixture-legacy-doh-path", "#Proxy"} {
+		if strings.Contains(string(shown), secret) {
+			t.Fatalf("preview shows %q", secret)
+		}
+	}
+	if _, err := s.RestoreBackup(api.RestoreRequest{PreviewID: prev.PreviewID}); err != nil {
+		t.Fatal(err)
+	}
+	if len(s.prof.DNS.Policy) != 1 || s.prof.DNS.Policy[0].Server != direct || s.prof.DNS.Policy[0].Resolver != "" {
+		t.Fatalf("restored policy %+v", s.prof.DNS.Policy)
+	}
+	if saved, _ := os.ReadFile(s.profilePath()); strings.Contains(string(saved), "#Proxy") || !strings.Contains(string(saved), direct) {
+		t.Fatal("the restored profile still has the suffix, or lost the server")
+	}
+}
+
 func points(t *testing.T, s *Service) api.BackupList {
 	t.Helper()
 	v, err := s.ListBackups()
@@ -404,5 +450,83 @@ func TestSingleRuleEditsDoNotConsumeRecoveryHistory(t *testing.T) {
 	})
 	if err != nil || len(points(t, s).Backups) != 2 {
 		t.Fatal("explicit batch lacked recovery point", err)
+	}
+}
+
+// A backup whose saved choices name the Auto group (from when it was a
+// speed-picked select group, or written next to the smart one) previews
+// and restores: the choice is dropped, not refused. An older backup's
+// Auto group comes back as a smart group, as on start.
+func TestRestorePreviewWithAutoGroup(t *testing.T) {
+	for _, shape := range []string{
+		"{name: Auto, type: select, include_all: true, pick: speed}", // an older Linker's
+		"{name: Auto, type: url-test, include_all: true}",            // older still
+		"{name: Auto, type: smart, include_all: true}",               // this Linker's
+	} {
+		t.Run(shape, func(t *testing.T) {
+			s, _ := newBackupService(t)
+			p, err := profile.Parse([]byte(`mode: rule
+proxies:
+  - {name: Tokyo, type: socks, server: 10.0.0.1, port: 1080}
+  - {name: Osaka, type: socks, server: 10.0.0.2, port: 1080}
+groups:
+  - {name: Proxy, type: select, proxies: [Auto, Tokyo, Osaka]}
+  - ` + shape + `
+rules:
+  - MATCH,Proxy
+`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			d, err := backup.Export(p, map[string]string{"Proxy": "Auto", "Auto": "Osaka"}, nil, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			b, err := backup.Encode(d)
+			if err != nil {
+				t.Fatal(err)
+			}
+			v := restorePreviewOf(t, s, string(b))
+			if !v.CanApply {
+				t.Fatalf("preview: issues %v, warnings %v", v.Issues, v.Warnings)
+			}
+			if _, err := s.RestoreBackup(api.RestoreRequest{PreviewID: v.PreviewID}); err != nil {
+				t.Fatal(err)
+			}
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			for _, g := range s.prof.Groups {
+				if g.Name == "Auto" && g.Type != profile.GroupSmart {
+					t.Fatalf("Auto restored as %+v", g)
+				}
+			}
+			if _, ok := s.st.Selected["Auto"]; ok || s.st.Selected["Proxy"] != "Auto" {
+				t.Fatalf("selections: %v", s.st.Selected)
+			}
+			// Exporting again leaves the choice out.
+			if sel := s.personalSelectionsLocked(); sel["Auto"] != "" {
+				t.Fatalf("exported %v", sel)
+			}
+		})
+	}
+}
+
+// A choice saved for Auto before it became a smart group is dropped when
+// Linker starts.
+func TestStartDropsChoicesForAutoGroups(t *testing.T) {
+	home := t.TempDir()
+	if err := os.WriteFile(home+"/profile.yaml", []byte("mode: rule\nproxies:\n  - {name: Tokyo, type: socks, server: 10.0.0.1, port: 1080}\ngroups:\n  - {name: Proxy, type: select, proxies: [Auto, Tokyo]}\n  - {name: Auto, type: select, include_all: true, pick: speed}\nrules:\n  - MATCH,Proxy\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(home+"/state.json", []byte(`{"selected": {"Proxy": "Auto", "Auto": "Tokyo"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	on := false
+	s, err := New(Config{Home: home, Core: fakeCore{on: &on}, SystemProxy: nopProxy{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := s.st.Selected["Auto"]; ok || s.st.Selected["Proxy"] != "Auto" {
+		t.Fatalf("selections: %v", s.st.Selected)
 	}
 }

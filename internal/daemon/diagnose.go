@@ -27,6 +27,16 @@ const (
 // Diagnose checks the local network and, when Linker is on, the node in
 // use, and says which one is the problem.
 func (s *Service) Diagnose(ctx context.Context) (api.Diagnosis, error) {
+	d, err := s.diagnose(ctx)
+	if err == nil {
+		s.mu.Lock()
+		s.lastDiagnosis = &d
+		s.mu.Unlock()
+	}
+	return d, err
+}
+
+func (s *Service) diagnose(ctx context.Context) (api.Diagnosis, error) {
 	d := api.Diagnosis{CheckedAt: time.Now().UTC()}
 	d.Local = s.probeLocal(ctx)
 	if d.Local.Samples > 0 && d.Local.Lost == d.Local.Samples {

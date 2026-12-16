@@ -38,6 +38,16 @@ func TestQuickLinksTrusted(t *testing.T) {
 	if s.QuickLinkTrusted("mode") || !s.QuickLinkTrusted("select") {
 		t.Fatal("revoking did not stick")
 	}
+	// Settings can take trust back, never give it: only the person, in
+	// the app's confirmation, does that.
+	grant := []string{"select", "route"}
+	if _, err := s.PatchSettings(api.SettingsPatch{QuickLinksTrusted: &grant}); err == nil || s.QuickLinkTrusted("route") {
+		t.Fatalf("settings granted trust: %v", err)
+	}
+	none := []string{}
+	if _, err := s.PatchSettings(api.SettingsPatch{QuickLinksTrusted: &none, DryRun: true}); err != nil || !s.QuickLinkTrusted("select") {
+		t.Fatalf("revoke all, dry run: %v", err)
+	}
 	bad := []string{"shell"}
 	if _, err := s.PatchSettings(api.SettingsPatch{QuickLinksTrusted: &bad}); err == nil {
 		t.Fatal("unknown kind accepted")

@@ -226,3 +226,38 @@ func TestChinese(t *testing.T) {
 		}
 	}
 }
+
+// The current subscription: a submenu naming the source in use, with
+// every source to pick; hidden when there is nothing to choose.
+func TestLinesFromSubmenu(t *testing.T) {
+	st := status()
+	if _, ok := find(Build(in(st)).Items, "Subscription"); ok {
+		t.Fatal("submenu without subscriptions")
+	}
+	st.Sources = []api.LineSource{{ID: "subscription:tapnow", Name: "tapnow", Lines: 12}}
+	if _, ok := find(Build(in(st)).Items, "Subscription"); ok {
+		t.Fatal("submenu with a single source")
+	}
+	st.Sources = []api.LineSource{{ID: "profile", Lines: 2}, {ID: "subscription:tapnow", Name: "tapnow", Lines: 12}, {ID: "subscription:other", Name: "other", Lines: 3}}
+	st.LinesFrom = "subscription:tapnow"
+	sub, ok := find(Build(in(st)).Items, "Subscription")
+	if !ok || sub.Label != "Subscription: tapnow" || sub.Kind != Submenu || len(sub.Items) != 4 {
+		t.Fatalf("submenu: %+v", sub)
+	}
+	want := []struct {
+		label, source string
+		on            bool
+	}{{"All", "", false}, {"Added by hand (2)", "profile", false}, {"tapnow (12)", "subscription:tapnow", true}, {"other (3)", "subscription:other", false}}
+	for i, w := range want {
+		it := sub.Items[i]
+		if it.Label != w.label || it.Action.Kind != ActLinesFrom || it.Action.Source != w.source || it.Checked != w.on {
+			t.Errorf("item %d: %+v, want %+v", i, it, w)
+		}
+	}
+	st.LinesFrom = ""
+	in := in(st)
+	in.Lang = i18n.Zh
+	if sub, _ := find(Build(in).Items, "订阅"); sub.Label != "订阅：全部" || !sub.Items[0].Checked {
+		t.Fatalf("zh: %+v", sub)
+	}
+}

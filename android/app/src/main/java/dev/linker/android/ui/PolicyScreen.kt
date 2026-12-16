@@ -14,21 +14,17 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -40,11 +36,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.linker.android.Delay
@@ -124,15 +118,28 @@ fun GroupScreen(
     BackHandler(onBack = onBack)
     var query by rememberSaveable(name) { mutableStateOf("") }
     var byLatency by rememberSaveable(name) { mutableStateOf(false) }
+    var searching by rememberSaveable(name) { mutableStateOf(false) }
     var detail by rememberSaveable(name) { mutableStateOf<String?>(null) }
     val g = status?.groups?.firstOrNull { it.name == name }
-    val focus = LocalFocusManager.current
 
     LazyColumn(contentPadding = PaddingValues(bottom = 24.dp)) {
         item {
             Row(Modifier.padding(start = 4.dp, end = 20.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.close)) }
                 Text(name, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                SearchButton(stringResource(R.string.pol_search_group, name)) { searching = true }
+                FilterMenu(
+                    listOf(
+                        MenuSection(
+                            stringResource(R.string.sort),
+                            listOf(
+                                MenuChoice(stringResource(R.string.lines_sort_default), !byLatency) { byLatency = false },
+                                MenuChoice(stringResource(R.string.pol_sort), byLatency) { byLatency = true },
+                            ),
+                        ),
+                    ),
+                    filtered = false,
+                )
                 OutlinedButton(onClick = { onTest(name) }, enabled = !testing && g != null && g.members.isNotEmpty()) {
                     if (testing) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
                     else Text(stringResource(R.string.pol_test))
@@ -143,19 +150,16 @@ fun GroupScreen(
             item { Text(stringResource(R.string.pol_empty), Modifier.padding(20.dp)) }
             return@LazyColumn
         }
-        item { Summary(g) }
-        item {
-            Column(Modifier.padding(horizontal = 20.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(
-                    value = query, onValueChange = { query = it }, singleLine = true,
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                    keyboardActions = KeyboardActions(onSearch = { focus.clearFocus() }),
-                    placeholder = { Text(stringResource(R.string.pol_search_group, name)) },
-                    modifier = Modifier.fillMaxWidth(),
+        if (searching || query.isNotEmpty()) {
+            item {
+                SearchField(
+                    query, { query = it }, stringResource(R.string.pol_search_group, name),
+                    onClose = { query = ""; searching = false },
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
                 )
-                FilterChip(selected = byLatency, onClick = { byLatency = !byLatency }, label = { Text(stringResource(R.string.pol_sort)) })
             }
         }
+        item { Summary(g) }
         val members = shownMembers(g, query, byLatency, delays)
         // A load balancer has no one choice: each connection picks.
         val current = if (g.type == "load-balance") null else g.selected
@@ -279,7 +283,7 @@ private fun ScoreBadge(sc: MemberScore?) {
 }
 
 @Composable
-private fun Tag(text: String, tone: Color) {
+internal fun Tag(text: String, tone: Color) {
     Text(
         text,
         style = MaterialTheme.typography.labelSmall,

@@ -25,8 +25,17 @@ func TestDeviceSource(t *testing.T) {
 		{"198.51.100.1", "mixed", ""}, {"127.0.0.2", "mixed", ""}, {"::1", "mixed", ""},
 		{"198.51.100.2", "tun", ""}, {"", "mixed", ""}, {"224.0.0.1", "mixed", ""}, {"fe80::2%en0", "mixed", ""},
 	} {
-		if got := sourceDeviceIP(core.Connection{SourceIP: tc.source, Inbound: tc.inbound}, locals); got != tc.want {
+		if got := sourceDeviceIP(core.Connection{SourceIP: tc.source, Inbound: tc.inbound}, locals, false); got != tc.want {
 			t.Errorf("%+v: %s", tc, got)
+		}
+	}
+	// Router mode: LAN devices arrive through the TUN inbound; the router's
+	// own addresses still do not count.
+	for _, tc := range []struct{ source, inbound, want string }{
+		{"192.168.1.20", "tun/tun-in", "192.168.1.20"}, {"198.51.100.1", "tun", ""}, {"192.168.1.21", "mixed", "192.168.1.21"},
+	} {
+		if got := sourceDeviceIP(core.Connection{SourceIP: tc.source, Inbound: tc.inbound}, locals, true); got != tc.want {
+			t.Errorf("gateway %+v: %s", tc, got)
 		}
 	}
 }

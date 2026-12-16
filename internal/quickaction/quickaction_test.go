@@ -138,6 +138,10 @@ func (f *fakeRunner) RouteSite(r api.SiteRouteRequest) (api.Change, error) {
 	f.calls = append(f.calls, "route "+r.Domain+" via "+r.Via+" until "+r.Until)
 	return api.Change{Applied: true}, nil
 }
+func (f *fakeRunner) InstallSubscription(r api.SubscriptionInstall) (api.Change, error) {
+	f.calls = append(f.calls, "install "+r.Name+" "+r.URL)
+	return api.Change{Applied: true}, nil
+}
 func (f *fakeRunner) Select(r api.SelectRequest) (api.Change, error) {
 	f.calls = append(f.calls, "select "+r.Group+"="+r.Member)
 	return api.Change{Applied: true}, nil

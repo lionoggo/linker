@@ -10,9 +10,10 @@ import (
 // summary is what a change did: the English text that CLI and MCP show,
 // and the code and values an app translates (api.Summaries).
 type summary struct {
-	code string
-	text string
-	args map[string]string
+	code     string
+	text     string
+	args     map[string]string
+	warnings []string
 }
 
 // sum makes a summary from its code, the English format and the values
@@ -49,14 +50,36 @@ func note(code, text string, kv ...any) summary {
 	return m
 }
 
+// warn returns the summary with warnings the change shows as well (next
+// to the compiler's own).
+func (m summary) warn(warnings ...string) summary {
+	out := append([]string(nil), m.warnings...)
+	for _, w := range warnings {
+		if w != "" {
+			out = append(out, w)
+		}
+	}
+	m.warnings = out
+	return m
+}
+
 // set writes the summary into ch.
 func (m summary) set(ch *api.Change) {
 	ch.Summary, ch.SummaryCode, ch.SummaryArgs = m.text, m.code, m.args
+	ch.Warnings = append(ch.Warnings, m.warnings...)
 }
 
-// change is a Change carrying the summary.
+// change is a Change carrying the summary. It changes something unless
+// the caller says otherwise (ch.Changed = false where nothing is to do).
 func (m summary) change(ch api.Change) api.Change {
 	m.set(&ch)
+	ch.Changed = true
+	return ch
+}
+
+// unchanged marks ch as a change with nothing to do.
+func unchanged(ch api.Change) api.Change {
+	ch.Changed = false
 	return ch
 }
 

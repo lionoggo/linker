@@ -10,7 +10,7 @@ func TestSurgeFixtures(t *testing.T) {
 	for _, tc := range []struct {
 		name                 string
 		nodes, groups, rules int
-	}{{"complete", 12, 4, 6}, {"unsupported", 1, 0, 1}, {"external", 0, 1, 2}} {
+	}{{"complete", 14, 4, 6}, {"unsupported", 1, 0, 1}, {"external", 0, 1, 2}} {
 		t.Run(tc.name, func(t *testing.T) {
 			b, err := os.ReadFile("testdata/surge/" + tc.name + ".conf")
 			if err != nil {
@@ -61,5 +61,23 @@ func TestSurgeSubscriptionIntervalBeforePath(t *testing.T) {
 	p, _, err := FromSurge([]byte("[Proxy Group]\nRemote = select, update-interval=3600, policy-path=https://example.invalid/list\n[Rule]\nFINAL,Remote\n"))
 	if err != nil || len(p.Subscriptions) != 1 || p.Subscriptions[0].Interval != "1h0m0s" {
 		t.Fatal("subscription interval depends on parameter order")
+	}
+}
+
+func TestSurgeIncludeAllProxies(t *testing.T) {
+	for _, tc := range []struct {
+		value      string
+		includeAll bool
+	}{{"0", false}, {"1", true}, {"false", false}, {"true", true}} {
+		t.Run(tc.value, func(t *testing.T) {
+			p, warnings, err := FromSurge([]byte("[Proxy]\nExample = http, example.invalid, 8080\n" +
+				"[Proxy Group]\nRoute = select, DIRECT, include-all-proxies=" + tc.value + "\n[Rule]\nFINAL,Route\n"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(warnings) != 0 || len(p.Groups) != 1 || p.Groups[0].IncludeAll != tc.includeAll {
+				t.Fatalf("wanted include-all-proxies=%t, got groups %+v, warnings %+v", tc.includeAll, p.Groups, warnings)
+			}
+		})
 	}
 }

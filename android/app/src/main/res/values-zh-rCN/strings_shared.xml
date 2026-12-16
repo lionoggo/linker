@@ -37,6 +37,38 @@
     <string name="lines_search">搜索名称、地区或 IP</string>
     <string name="lines_sort_default">默认</string>
     <string name="lines_sort_speed">按速度</string>
+    <string name="sort">排序</string>
+    <string name="loc_direct_now">还没有使用任何线路：现在是直连</string>
+    <string name="loc_direct_now_hint">点下面任意一条线路（或「最快」）就会经过它上网。</string>
+    <string name="loc_filter_source">来源</string>
+    <string name="loc_more_regions">更多 %1$s 个</string>
+    <string name="loc_fewer">收起</string>
+    <string name="loc_locate_current">定位当前线路：%1$s</string>
+    <string name="loc_view">显示方式</string>
+    <string name="loc_view_list">列表</string>
+    <string name="loc_view_cards">卡片</string>
+    <string name="loc_group">分组</string>
+    <string name="loc_no_group">不分组</string>
+    <string name="loc_by_place">按地区</string>
+    <string name="loc_by_sub">按订阅</string>
+    <string name="clear_search">清除搜索</string>
+    <string name="filters">筛选</string>
+    <string name="onb_title">三步开始使用</string>
+    <string name="onb_skip">跳过</string>
+    <string name="onb_step1">导入线路</string>
+    <string name="onb_step2">选线路</string>
+    <string name="onb_step3">开启</string>
+    <string name="onb_import_body">线路就是 Linker 转发流量用的服务器。可以从其他软件迁移，也可以用服务商给的订阅地址或分享链接。</string>
+    <string name="onb_recommended">推荐</string>
+    <string name="onb_sub_body">服务商给的订阅地址，Linker 会自动更新线路。</string>
+    <string name="onb_paste">粘贴分享链接或配置文件</string>
+    <string name="onb_paste_body">ss://、vmess://、trojan:// 链接，或 Clash、Surge 配置。</string>
+    <string name="onb_chosen">已经为你选好</string>
+    <string name="onb_turned_on">Linker 已开启</string>
+    <string name="onb_finish">完成</string>
+    <string name="onb_reopen">新手引导</string>
+    <string name="onb_reopen_hint">重新走一遍导入线路、选线路和开启。</string>
+    <string name="onb_reopen_button">重新打开</string>
     <string name="lines_manual">手动添加</string>
     <string name="lines_current">当前</string>
     <string name="lines_auto_using">自动正在用</string>
@@ -141,6 +173,67 @@
     <string name="pol_switch_better">%1$s 的分数明显高于 %2$s</string>
     <string name="pol_switch_down_check">%1$s 不可用：测速失败</string>
     <string name="pol_switch_down">%1$s 不可用</string>
+    <string name="rules_title">规则</string>
+    <string name="rules_everything_else">其他所有流量</string>
+    <string name="rules_unreadable">无法读取</string>
+    <string name="rules_src_device">设备</string>
+    <string name="rules_src_app">应用</string>
+    <string name="rules_src_browser">浏览器</string>
+    <string name="rules_src_site">网站</string>
+    <string name="rules_src_category">分类</string>
+    <string name="rules_src_list">规则列表</string>
+    <string name="mod_title">模块</string>
+    <string name="mod_hint">整体开关的一组规则，比如 Surge 的 .sgmodule。排在你自己的规则前面，上面的先生效。</string>
+    <string name="mod_none">还没有模块。可以从地址添加，或粘贴模块内容。</string>
+    <string name="mod_never_run">Linker 不会运行脚本，也不解密 HTTPS。</string>
+    <string name="mod_pasted">粘贴</string>
+    <string name="mod_update_available">有更新</string>
+    <string name="mod_via">规则里不认识的策略走</string>
+    <string name="mod_via_proxy">跟首页</string>
+    <string name="mod_via_auto">最快</string>
+    <string name="mod_via_direct">直连</string>
+    <string name="mod_show_rules">展开「%1$s」的规则</string>
+    <string name="mod_skipped">已跳过</string>
+    <string name="mod_skip_line">[%1$s] 第 %2$s 行</string>
+    <string name="mod_reason_mitm">MITM 要安装信任的根证书；Linker 不解密 HTTPS</string>
+    <string name="mod_reason_script">脚本一律不运行</string>
+    <string name="mod_reason_rewrite">改写需要 MITM，Linker 不做</string>
+    <string name="mod_reason_panel">面板要运行脚本，脚本一律不运行</string>
+    <string name="mod_reason_proxy">模块不添加线路，请用订阅</string>
+    <string name="mod_reason_proxy_group">模块不添加策略组</string>
+    <string name="mod_reason_section">不支持这个段落</string>
+    <string name="mod_reason_general_dns">%1$s 会改变所有域名的解析，请在设置里改 DNS</string>
+    <string name="mod_reason_general">不从模块读取 %1$s</string>
+    <string name="mod_reason_needs_mitm">需要 MITM，Linker 不做</string>
+    <string name="mod_reason_remote_list">引用了远程规则列表：请单独订阅这个列表</string>
+    <string name="mod_reason_invalid_rule">规则不支持或写法有误</string>
+    <string name="mod_reason_final">模块不能设置最终规则</string>
+    <string name="mod_reason_host_value">写法有误</string>
+    <string name="mod_reason_host_mapping">不支持 %1$s 的映射</string>
+    <string name="mod_reason_dns_server">不支持 %1$s 的 DNS 服务器</string>
+    <string name="ovr_link">覆写</string>
+    <string name="ovr_all_title">所有订阅的覆写</string>
+    <string name="ovr_sub_title">%1$s 的覆写</string>
+    <string name="ovr_scope_all">所有订阅</string>
+    <string name="ovr_has_warnings">有警告</string>
+    <string name="ovr_on">开启</string>
+    <string name="ovr_off">关闭</string>
+    <string name="ovr_off_hint">已关闭：保留但不生效</string>
+    <string name="ovr_inactive">等待它的订阅</string>
+    <string name="ovr_orphan">这个订阅已不存在；这些覆写会等它回来再生效。</string>
+    <string name="ovr_empty">还没有覆写。</string>
+    <string name="ovr_phone_read_only">此处只读。覆写请在电脑上的 Linker 中编辑。</string>
+    <string name="ovr_ops_none">还没有内容</string>
+    <string name="ovr_warn_no_match">目前没有匹配项</string>
+    <string name="ovr_warn_scope_missing">它的订阅已不存在</string>
+    <string name="ovr_warn_field_unsupported">该节点的协议不使用这个字段</string>
+    <string name="ovr_warn_insecure">证书校验已关闭</string>
+    <string name="ovr_warn_name_taken">订阅里已有同名节点</string>
+    <string name="ovr_warn_header_skipped">请求头不会发给该节点的服务器</string>
+    <string name="ovr_warn_via_plaintext">链路经过未加密的节点</string>
+    <string name="ovr_warn_no_diff">无法与已保存的配置文件比较</string>
+    <string name="ovr_mark_from">来自覆写「%1$s」</string>
+    <string name="ovr_mark_removed">被覆写「%1$s」移除</string>
     <plurals name="imp_done">
         <item quantity="other">已添加 %1$d 条线路</item>
     </plurals>
@@ -149,6 +242,9 @@
     </plurals>
     <plurals name="sub_line">
         <item quantity="other">%1$d 条线路 · %2$s更新</item>
+    </plurals>
+    <plurals name="loc_test_n">
+        <item quantity="other">测速 · %1$d 条</item>
     </plurals>
     <plurals name="pol_members">
         <item quantity="other">%1$d 个成员</item>
@@ -168,4 +264,26 @@
     <plurals name="pol_switch_down_failures">
         <item quantity="other">%2$s 不可用：连续 %1$d 次连接失败</item>
     </plurals>
+    <plurals name="mod_left_out">
+        <item quantity="other">%1$d 条规则暂未使用</item>
+    </plurals>
+    <plurals name="mod_skip_lines">
+        <item quantity="other">[%2$s] %1$d 行</item>
+    </plurals>
+    <plurals name="ovr_count">
+        <item quantity="other">%1$d 个覆写</item>
+    </plurals>
+    <plurals name="ovr_count_off">
+        <item quantity="other">%1$d 个覆写，%2$s 个已关闭</item>
+    </plurals>
+    <plurals name="ovr_ops_rules">
+        <item quantity="other">%1$d 条规则</item>
+    </plurals>
+    <plurals name="ovr_ops_nodes">
+        <item quantity="other">%1$d 处节点修改</item>
+    </plurals>
+    <plurals name="ovr_ops_groups">
+        <item quantity="other">%1$d 处策略组修改</item>
+    </plurals>
+    <string name="mod_counts" formatted="false">{rules} 条规则 · {hosts} 条 hosts · {dns} 个 DNS 服务器</string>
 </resources>

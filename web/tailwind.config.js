@@ -13,6 +13,7 @@ export default {
         muted: v("muted"),
         accent: v("accent"),
         accent2: v("accent2"),
+        "accent-ink": v("accent-ink"),
         soft: v("soft"),
         good: v("good"),
         warn: v("warn"),

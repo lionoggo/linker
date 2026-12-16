@@ -37,7 +37,33 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
         </activity>
+
+        <!-- The launcher's shortcuts: run an action, no screen. Not exported:
+             the launcher starts shortcuts as Linker, and no other app may
+             turn the VPN on or off through it. -->
+        <activity
+            android:name=".ShortcutActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
+        <!-- The home screen widget (Glance). -->
+        <receiver
+            android:name=".widget.LinkerWidgetReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/linker_widget" />
+        </receiver>
 
         <!-- The VPN runs in its own process: only the core and its control
              socket (docs/android-plan.md §3). The app's process runs the

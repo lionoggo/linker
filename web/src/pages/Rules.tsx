@@ -1,13 +1,15 @@
 import { changeText } from "../errors";
 import { useEffect, useRef, useState } from "react";
-import { AlertCircle, ArrowRight, ChevronDown, ChevronUp, FlaskConical, GripVertical, Loader2, Lock, Pencil, Plus, Trash2, X } from "lucide-react";
-import { api, type Explanation, type Rule, type RuleSource, type RuleTypes } from "../api";
+import { AlertCircle, ArrowRight, ChevronDown, ChevronUp, FlaskConical, GripVertical, Layers, Loader2, Lock, Pencil, Plus, Trash2, X } from "lucide-react";
+import { api, type Explanation, type OverrideRule, type Rule, type RuleSource, type RuleTypes } from "../api";
 import { useApp } from "../state";
 import { useT, type T } from "../i18n";
 import { PageHeader, PageLoad, usePoll, useToast } from "../components/ui";
 import { RuleEditor } from "../components/RuleEditor";
 import { TemporaryRules } from "../components/TemporaryRules";
 import { Modules } from "../components/Modules";
+import { RuleSets } from "../components/RuleSets";
+import { EditOverride, OverrideMark } from "../components/Overrides";
 
 // Rule types read as quiet pills; a small dot tells the families apart.
 const dot: Record<string, string> = {
@@ -95,9 +97,11 @@ function RuleTest({ onResult }: { onResult: (ex?: Explanation) => void }) {
                       ? t("rules.test.hit", { n: ex.rule_index })
                       : ex.layer?.startsWith("module:")
                         ? t("rules.test.module", { name: ex.layer.slice("module:".length) })
-                        : ex.layer
-                          ? t("rules.test.temporary")
-                          : t("rules.test.mode", { mode: ex.mode })}
+                        : ex.layer?.startsWith("override:")
+                          ? t("ovr.mark.testHit", { name: ex.layer.slice("override:".length) })
+                          : ex.layer
+                            ? t("rules.test.temporary")
+                            : t("rules.test.mode", { mode: ex.mode })}
                   </span>
                   {ex.rule && <span className="selectable break-all font-mono text-[11.5px]">{ex.rule}</span>}
                 </div>
@@ -136,9 +140,16 @@ export default function Rules() {
   const [drag, setDrag] = useState<number>();
   const [over, setOver] = useState<number>();
   const [hit, setHit] = useState<number>();
-  const rowRefs = useRef<Record<number, HTMLTableRowElement | null>>({});
+  // An override's rule the test matched (its index in overrides).
+  const [ovrHit, setOvrHit] = useState<number>();
+  const [override, setOverride] = useState<string>();
+  const rowRefs = useRef<Record<string, HTMLTableRowElement | null>>({});
 
   const rules = data?.rules ?? [];
+  // Rules overrides add are shown in their place, read only: they are
+  // edited in their override (Subscriptions › Overrides).
+  const ovr = data?.overrides ?? [];
+  const ovrBefore = (i: number) => ovr.map((r, k) => [r, k] as const).filter(([r]) => r.before === i);
   const devices = (() => {
     let n = 0;
     while (n < rules.length && rules[n].source === "device") n++;
@@ -160,6 +171,65 @@ export default function Rules() {
   useEffect(() => {
     if (hit !== undefined) rowRefs.current[hit]?.scrollIntoView({ block: "nearest", behavior: "smooth" });
   }, [hit]);
+  useEffect(() => {
+    if (ovrHit !== undefined) rowRefs.current[`o${ovrHit}`]?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  }, [ovrHit]);
+  const onTest = (ex?: Explanation) => {
+    setHit(ex?.rule_index);
+    const name = ex?.layer?.startsWith("override:") ? ex.layer.slice("override:".length) : undefined;
+    const k = name === undefined ? -1 : ovr.findIndex((r) => r.override === name && r.line === ex?.rule);
+    setOvrHit(k >= 0 ? k : undefined);
+  };
+
+  const typePill = (r: Rule) =>
+    r.error ? (
+      <span className="inline-flex items-center gap-1 text-[11px] font-medium text-bad">
+        <AlertCircle size={12} /> {t("rules.unreadable")}
+      </span>
+    ) : (
+      <span className="inline-flex items-center gap-1.5 rounded-md bg-fg/[0.05] px-1.5 py-0.5 font-mono text-[10.5px] font-medium tracking-tight text-fg/75">
+        <span className={`h-1.5 w-1.5 rounded-full ${dot[r.type] ?? "bg-accent"}`} />
+        {r.type}
+      </span>
+    );
+
+  // An override's rule: no number (the endpoints count only your rules),
+  // no drag, edit or remove; Edit opens its override.
+  const overrideRow = (r: OverrideRule, k: number) => (
+    <tr
+      key={`o${k}-${r.line}`}
+      ref={(el) => (rowRefs.current[`o${k}`] = el)}
+      data-override-rule={r.override}
+      className={`border-b border-line/60 last:border-0 ${ovrHit === k ? "bg-accent/[0.12] shadow-[inset_3px_0_0_rgb(var(--accent))]" : "bg-fg/[0.015]"}`}
+    >
+      <td className="w-12 px-4 py-1.5 text-muted">
+        <Layers size={11} className="text-muted/60" aria-label={t("ovr.mark.readOnly", { name: r.override })} />
+      </td>
+      <td className="whitespace-nowrap px-2 py-1.5">{typePill(r)}</td>
+      <td className="max-w-0 px-2 py-1.5">
+        <div className="flex min-w-0 items-center gap-2">
+          <span className="selectable max-w-[60%] shrink-0 truncate font-mono text-[12px]" title={r.error ? `${r.line}\n${r.error}` : (r.value ?? r.line)}>
+            {r.error ? r.line : (r.value ?? "")}
+          </span>
+          {r.no_resolve && <span className="shrink-0 text-[10px] text-muted">no-resolve</span>}
+          <OverrideMark text={t("ovr.mark.from", { name: r.override })} title={t("ovr.mark.readOnly", { name: r.override })} />
+        </div>
+      </td>
+      <td className="truncate whitespace-nowrap px-2 py-1.5 font-medium" title={r.policy}>{r.policy}</td>
+      <td className="whitespace-nowrap px-2 py-1.5 text-right">
+        <button
+          className="rounded px-1.5 py-0.5 text-[12px] text-accent2 hover:underline"
+          aria-label={t("ovr.mark.open", { name: r.override })}
+          title={t("ovr.mark.open", { name: r.override })}
+          onClick={() => setOverride(r.override)}
+          data-override-edit
+        >
+          {t("ovr.mark.edit")}
+        </button>
+      </td>
+    </tr>
+  );
+  const withOverrides = (r: Rule, i: number) => [...ovrBefore(i).map(([o, k]) => overrideRow(o, k)), row(r, i)];
 
   const move = async (from: number, to: number) => {
     const [lo, hi] = range(from);
@@ -212,6 +282,7 @@ export default function Rules() {
           setOver(undefined);
         }}
         onDoubleClick={() => openEditor({ rule: r, index: i })}
+        data-removed-by={r.removed_by}
         className={`group border-b border-line/60 last:border-0 ${hit === i ? "bg-accent/[0.12] shadow-[inset_3px_0_0_rgb(var(--accent))]" : r.error ? "bg-bad/[0.06]" : "hover:bg-fg/[0.02]"} ${
           drag === i ? "opacity-40" : ""
         } ${over === i && drag !== i ? (drag !== undefined && drag > i ? "shadow-[inset_0_2px_0_rgb(var(--accent))]" : "shadow-[inset_0_-2px_0_rgb(var(--accent))]") : ""}`}
@@ -222,29 +293,23 @@ export default function Rules() {
             {i}
           </span>
         </td>
-        <td className="whitespace-nowrap px-2 py-1.5">
-          {r.error ? (
-            <span className="inline-flex items-center gap-1 text-[11px] font-medium text-bad">
-              <AlertCircle size={12} /> {t("rules.unreadable")}
-            </span>
-          ) : (
-            <span className="inline-flex items-center gap-1.5 rounded-md bg-fg/[0.05] px-1.5 py-0.5 font-mono text-[10.5px] font-medium tracking-tight text-fg/75">
-              <span className={`h-1.5 w-1.5 rounded-full ${dot[r.type] ?? "bg-accent"}`} />
-              {r.type}
-            </span>
-          )}
-        </td>
+        <td className={`whitespace-nowrap px-2 py-1.5 ${r.removed_by ? "opacity-50" : ""}`}>{typePill(r)}</td>
         <td className="max-w-0 px-2 py-1.5">
           <div className="flex min-w-0 items-center">
-            <span className="selectable truncate font-mono text-[12px]" title={r.error ? `${r.line}\n${r.error}` : (r.value ?? r.line)}>
+            <span className={`selectable truncate font-mono text-[12px] ${r.removed_by ? "max-w-[60%] shrink-0" : ""} ${r.removed_by ? "text-muted line-through" : ""}`} title={r.error ? `${r.line}\n${r.error}` : (r.value ?? r.line)}>
               {r.error ? r.line : fixed ? <span className="font-sans text-muted">{t("rules.everythingElse")}</span> : (r.value ?? "")}
             </span>
             {r.no_resolve && <span className="ml-1.5 shrink-0 text-[10px] text-muted">no-resolve</span>}
             <SourceTag source={r.source} t={t} />
+            {r.removed_by && (
+              <span className="ml-2 inline-flex min-w-[3.5rem] shrink-[4]">
+                <OverrideMark text={t("ovr.mark.removed", { name: r.removed_by })} title={t("ovr.mark.open", { name: r.removed_by })} onOpen={() => setOverride(r.removed_by)} />
+              </span>
+            )}
           </div>
           {r.error && <div className="truncate text-[11px] text-bad">{r.error}</div>}
         </td>
-        <td className="truncate whitespace-nowrap px-2 py-1.5 font-medium" title={r.policy}>{r.policy}</td>
+        <td className={`truncate whitespace-nowrap px-2 py-1.5 font-medium ${r.removed_by ? "text-muted line-through" : ""}`} title={r.policy}>{r.policy}</td>
         <td className="whitespace-nowrap px-2 py-1.5 text-right">
           <button className="btn-icon opacity-0 focus:opacity-100 group-hover:opacity-100" aria-label={`${t("rules.editBtn")} ${i}`} title={t("rules.editBtn")} onClick={() => openEditor({ rule: r, index: i })}>
             <Pencil size={12} />
@@ -284,7 +349,7 @@ export default function Rules() {
         </button>
       </PageHeader>
       <div className="flex-1 overflow-y-auto px-10 pb-10">
-        <RuleTest onResult={(ex) => setHit(ex?.rule_index)} />
+        <RuleTest onResult={onTest} />
         <TemporaryRules onChanged={reload} />
         <Modules onChanged={reload} />
 
@@ -311,15 +376,18 @@ export default function Rules() {
               </thead>
               <tbody>
                 {devices > 0 && section(t("rules.sec.devices"), t("rules.sec.devicesHint"))}
-                {rules.slice(0, devices).map((r, i) => row(r, i))}
-                {devices > 0 && rules.length > devices && section(t("rules.sec.rules"), t("rules.sec.rulesHint"))}
-                {rules.slice(devices).map((r, i) => row(r, i + devices))}
+                {rules.slice(0, devices).map((r, i) => withOverrides(r, i))}
+                {devices > 0 && (rules.length > devices || ovr.some((o) => o.before >= devices)) && section(t("rules.sec.rules"), t("rules.sec.rulesHint"))}
+                {rules.slice(devices).map((r, i) => withOverrides(r, i + devices))}
+                {ovrBefore(rules.length).map(([o, k]) => overrideRow(o, k))}
               </tbody>
             </table>
           </div>
         )}
         <p className="mt-3 text-[12px] text-muted">{t("rules.footHint")}</p>
+        <RuleSets onChanged={reload} />
       </div>
+      {override && <EditOverride name={override} onClose={() => setOverride(undefined)} onSaved={() => (reload(), refresh())} />}
       {editing && types && (
         <RuleEditor
           rule={editing.rule}

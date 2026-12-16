@@ -37,6 +37,38 @@
     <string name="lines_search">Search names, places or IPs</string>
     <string name="lines_sort_default">As listed</string>
     <string name="lines_sort_speed">By speed</string>
+    <string name="sort">Sort</string>
+    <string name="loc_direct_now">No line is in use yet: you are connecting directly</string>
+    <string name="loc_direct_now_hint">Click a line below (or Fastest) to go through it.</string>
+    <string name="loc_filter_source">Source</string>
+    <string name="loc_more_regions">%1$s more</string>
+    <string name="loc_fewer">Fewer</string>
+    <string name="loc_locate_current">Show the current line: %1$s</string>
+    <string name="loc_view">View</string>
+    <string name="loc_view_list">List</string>
+    <string name="loc_view_cards">Cards</string>
+    <string name="loc_group">Group</string>
+    <string name="loc_no_group">None</string>
+    <string name="loc_by_place">By country</string>
+    <string name="loc_by_sub">By subscription</string>
+    <string name="clear_search">Clear search</string>
+    <string name="filters">Filters</string>
+    <string name="onb_title">Get started in three steps</string>
+    <string name="onb_skip">Skip</string>
+    <string name="onb_step1">Add lines</string>
+    <string name="onb_step2">Pick a line</string>
+    <string name="onb_step3">Turn on</string>
+    <string name="onb_import_body">Lines are the servers Linker sends traffic through. Bring them from another app, your provider\'s subscription, or a share link.</string>
+    <string name="onb_recommended">Recommended</string>
+    <string name="onb_sub_body">The subscription address from your provider. Linker keeps the lines up to date.</string>
+    <string name="onb_paste">Paste a share link or config file</string>
+    <string name="onb_paste_body">ss://, vmess://, trojan:// links, or a Clash or Surge config.</string>
+    <string name="onb_chosen">Linker chose</string>
+    <string name="onb_turned_on">Linker is on</string>
+    <string name="onb_finish">Done</string>
+    <string name="onb_reopen">Getting started guide</string>
+    <string name="onb_reopen_hint">Walk through adding lines, picking one and turning Linker on again.</string>
+    <string name="onb_reopen_button">Open guide</string>
     <string name="lines_manual">Added by hand</string>
     <string name="lines_current">Current</string>
     <string name="lines_auto_using">Auto is using</string>
@@ -141,6 +173,67 @@
     <string name="pol_switch_better">%1$s scored clearly better than %2$s</string>
     <string name="pol_switch_down_check">%1$s was down: its health check failed</string>
     <string name="pol_switch_down">%1$s was down</string>
+    <string name="rules_title">Rules</string>
+    <string name="rules_everything_else">Everything else</string>
+    <string name="rules_unreadable">Unreadable</string>
+    <string name="rules_src_device">Devices</string>
+    <string name="rules_src_app">Apps</string>
+    <string name="rules_src_browser">Browser</string>
+    <string name="rules_src_site">Sites</string>
+    <string name="rules_src_category">Category</string>
+    <string name="rules_src_list">Rule list</string>
+    <string name="mod_title">Modules</string>
+    <string name="mod_hint">Sets of rules you turn on and off as a whole, such as a Surge .sgmodule. They apply before your own rules, top first.</string>
+    <string name="mod_none">No modules. Add one from an address or paste its text.</string>
+    <string name="mod_never_run">Linker never runs scripts or decrypts HTTPS.</string>
+    <string name="mod_pasted">pasted</string>
+    <string name="mod_update_available">Update</string>
+    <string name="mod_via">Rules naming a policy you don\'t have go</string>
+    <string name="mod_via_proxy">Like the home page</string>
+    <string name="mod_via_auto">Fastest</string>
+    <string name="mod_via_direct">Direct</string>
+    <string name="mod_show_rules">Show the rules of %1$s</string>
+    <string name="mod_skipped">Skipped</string>
+    <string name="mod_skip_line">[%1$s] line %2$s</string>
+    <string name="mod_reason_mitm">MITM needs a trusted root certificate; Linker does not decrypt HTTPS</string>
+    <string name="mod_reason_script">scripts are never run</string>
+    <string name="mod_reason_rewrite">rewriting needs MITM, which Linker does not do</string>
+    <string name="mod_reason_panel">panels run scripts, which are never run</string>
+    <string name="mod_reason_proxy">a module does not add lines; use a subscription</string>
+    <string name="mod_reason_proxy_group">a module does not add policy groups</string>
+    <string name="mod_reason_section">section is not supported</string>
+    <string name="mod_reason_general_dns">%1$s changes every lookup; set DNS in Settings instead</string>
+    <string name="mod_reason_general">%1$s is not taken from modules</string>
+    <string name="mod_reason_needs_mitm">needs MITM, which Linker does not do</string>
+    <string name="mod_reason_remote_list">names a remote rule list: subscribe to it as a rule list instead</string>
+    <string name="mod_reason_invalid_rule">unsupported or invalid rule</string>
+    <string name="mod_reason_final">a module cannot set the final rule</string>
+    <string name="mod_reason_host_value">invalid value</string>
+    <string name="mod_reason_host_mapping">unsupported mapping for %1$s</string>
+    <string name="mod_reason_dns_server">unsupported DNS server for %1$s</string>
+    <string name="ovr_link">Overrides</string>
+    <string name="ovr_all_title">Overrides for all subscriptions</string>
+    <string name="ovr_sub_title">Overrides for %1$s</string>
+    <string name="ovr_scope_all">All subscriptions</string>
+    <string name="ovr_has_warnings">Has warnings</string>
+    <string name="ovr_on">On</string>
+    <string name="ovr_off">Off</string>
+    <string name="ovr_off_hint">Off: kept, without effect</string>
+    <string name="ovr_inactive">Waits for its subscription</string>
+    <string name="ovr_orphan">This subscription is gone; these overrides wait until it is back.</string>
+    <string name="ovr_empty">No overrides yet.</string>
+    <string name="ovr_phone_read_only">Read only here. Overrides are edited in Linker on a computer.</string>
+    <string name="ovr_ops_none">Nothing yet</string>
+    <string name="ovr_warn_no_match">Matches nothing now</string>
+    <string name="ovr_warn_scope_missing">Its subscription is gone</string>
+    <string name="ovr_warn_field_unsupported">A field this node\'s protocol does not use</string>
+    <string name="ovr_warn_insecure">Certificate checks off</string>
+    <string name="ovr_warn_name_taken">A subscription node now has this name</string>
+    <string name="ovr_warn_header_skipped">Headers not sent to this node\'s server</string>
+    <string name="ovr_warn_via_plaintext">Chain through an unencrypted node</string>
+    <string name="ovr_warn_no_diff">Cannot compare with the saved profile</string>
+    <string name="ovr_mark_from">From override %1$s</string>
+    <string name="ovr_mark_removed">Removed by override %1$s</string>
     <plurals name="imp_done">
         <item quantity="one">Added %1$d line</item>
         <item quantity="other">Added %1$d lines</item>
@@ -152,6 +245,10 @@
     <plurals name="sub_line">
         <item quantity="one">%1$d line · updated %2$s</item>
         <item quantity="other">%1$d lines · updated %2$s</item>
+    </plurals>
+    <plurals name="loc_test_n">
+        <item quantity="one">Test %1$d line</item>
+        <item quantity="other">Test %1$d lines</item>
     </plurals>
     <plurals name="pol_members">
         <item quantity="one">%1$d member</item>
@@ -177,4 +274,33 @@
         <item quantity="one">%2$s was down: %1$d connection failed</item>
         <item quantity="other">%2$s was down: %1$d connections in a row failed</item>
     </plurals>
+    <plurals name="mod_left_out">
+        <item quantity="one">%1$d rule not used now</item>
+        <item quantity="other">%1$d rules not used now</item>
+    </plurals>
+    <plurals name="mod_skip_lines">
+        <item quantity="one">[%2$s] %1$d line</item>
+        <item quantity="other">[%2$s] %1$d lines</item>
+    </plurals>
+    <plurals name="ovr_count">
+        <item quantity="one">%1$d override</item>
+        <item quantity="other">%1$d overrides</item>
+    </plurals>
+    <plurals name="ovr_count_off">
+        <item quantity="one">%1$d override, %2$s off</item>
+        <item quantity="other">%1$d overrides, %2$s off</item>
+    </plurals>
+    <plurals name="ovr_ops_rules">
+        <item quantity="one">%1$d rule</item>
+        <item quantity="other">%1$d rules</item>
+    </plurals>
+    <plurals name="ovr_ops_nodes">
+        <item quantity="one">%1$d node change</item>
+        <item quantity="other">%1$d node changes</item>
+    </plurals>
+    <plurals name="ovr_ops_groups">
+        <item quantity="one">%1$d group change</item>
+        <item quantity="other">%1$d group changes</item>
+    </plurals>
+    <string name="mod_counts" formatted="false">{rules, plural, one {# rule} other {# rules}} · {hosts, plural, one {# host} other {# hosts}} · {dns, plural, one {# DNS server} other {# DNS servers}}</string>
 </resources>

@@ -16,10 +16,25 @@ final class LinkerClient {
         return e
     }()
 
+    private static let lock = NSLock()
+    private static var opened: LinkerClient?
+
+    /// The process's one Linker, opened on first use. The app's screens and
+    /// its Shortcuts actions share it: two would be two daemons on the
+    /// same files.
+    static func shared() throws -> LinkerClient {
+        lock.lock()
+        defer { lock.unlock() }
+        if let opened { return opened }
+        let client = try open()
+        opened = client
+        return client
+    }
+
     /// Opens Linker in the shared directory. In the Simulator, which runs no
     /// Network Extensions, the core runs in the app with a local proxy on
     /// 127.0.0.1 (Shared.simulatorProxyPort) instead of the VPN.
-    static func open() throws -> LinkerClient {
+    private static func open() throws -> LinkerClient {
         var error: NSError?
         let dir = Shared.directory.path
         #if targetEnvironment(simulator)
@@ -130,6 +145,8 @@ struct Status: Decodable {
     var groups: [GroupState]?
     var lastError: String?
     var warnings: [String]?
+    /// Names people gave lines, by line.
+    var nicknames: [String: String]?
 }
 
 struct GroupState: Decodable, Identifiable {
@@ -181,6 +198,8 @@ struct NodeList: Decodable {
 struct NodeBrief: Decodable {
     var name: String
     var type: String
+    /// "profile" or "subscription:<name>".
+    var source: String?
     var transport: Transport?
     var tls: TLS?
 
@@ -262,6 +281,8 @@ struct Delay: Decodable {
     var name: String
     var ms: Int?
     var error: String?
+    /// When it was measured (ISO 8601); older than a day is shown greyed.
+    var at: String?
     /// What kind of failure error is (delay.timeout, ...).
     var errorCode: String?
 }
@@ -276,7 +297,32 @@ struct ModeRequest: Encodable {
 }
 
 struct TestRequest: Encodable {
-    var group: String
+    var group: String?
+    var names: [String]?
+}
+
+/// GET /v1/delays: the last test of each line, kept across restarts.
+struct DelayCache: Decodable {
+    var delays: [String: Cached]
+
+    struct Cached: Decodable {
+        var ms: Int?
+        var error: String?
+        var errorCode: String?
+        var at: String?
+    }
+}
+
+/// GET /v1/regions: where each line's real exit is.
+struct RegionInfo: Decodable {
+    var country: String?
+    var city: String?
+    var ip: String?
+}
+
+struct NicknameRequest: Encodable {
+    var name: String
+    var nickname: String
 }
 
 struct ImportRequest: Encodable {
@@ -349,6 +395,72 @@ struct Empty: Encodable {}
 /// GET /v1/rules: the rules in the order they are checked.
 struct RuleList: Decodable {
     var rules: [RuleInfo]
+    /// Rules overrides add, each with the index in rules it goes before
+    /// (rules.count: at the end). Absent when there are none.
+    var overrides: [OverrideRuleInfo]?
+}
+
+/// A rule an override adds: read only, edited in its override.
+struct OverrideRuleInfo: Decodable {
+    var type: String
+    var value: String?
+    var policy: String
+    var line: String
+    var conditions: [Ignored]?
+    var override: String
+    var before: Int
+    /// Why the rule cannot be read, when it cannot.
+    var error: String?
+}
+
+/// GET /v1/overrides: the profile's overrides in the order they apply.
+/// Read only on the phone (edited in Linker on a computer); never asked
+/// with secrets=true.
+struct OverrideList: Decodable {
+    var overrides: [OverrideInfo]
+}
+
+struct OverrideInfo: Decodable, Identifiable {
+    var name: String
+    /// "all" or "subscription:<name>".
+    var scope: String
+    /// Absent means on.
+    var enabled: Bool?
+    /// On, and its subscription (for a subscription scope) exists.
+    var active: Bool?
+    var rules: Rules?
+    var nodes: Nodes?
+    var groups: Groups?
+    var warnings: [OverrideWarning]?
+
+    var id: String { name }
+    var on: Bool { enabled != false }
+
+    struct Rules: Decodable {
+        var prepend: [String]?
+        var append: [String]?
+        var delete: [String]?
+    }
+
+    struct Nodes: Decodable {
+        var remove: [String]?
+        var patch: [Ignored]?
+        var add: [Ignored]?
+    }
+
+    struct Groups: Decodable {
+        var prepend: [Ignored]?
+        var append: [Ignored]?
+        var delete: [String]?
+        var members: [String: Ignored]?
+    }
+}
+
+struct OverrideWarning: Decodable {
+    /// override.no_match, ...
+    var code: String
+    var text: String
+    var node: String?
 }
 
 struct RuleInfo: Decodable {
@@ -360,6 +472,8 @@ struct RuleInfo: Decodable {
     /// Where it comes from: manual, final, module, device, temporary, ...
     var source: String?
     var error: String?
+    /// The override that takes this rule out of the rules in force.
+    var removedBy: String?
 }
 
 /// GET /v1/modules.

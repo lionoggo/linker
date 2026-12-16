@@ -50,6 +50,9 @@ const (
 	SkipNoLink      = "no-link"
 	SkipNoClash     = "no-clash"
 	SkipUnsupported = "unsupported"
+	// SkipMissingCredentials: restored without its credentials; it has
+	// nothing to export until they are given.
+	SkipMissingCredentials = "missing-credentials"
 )
 
 // FromSubscription is an exported node that came from a subscription.
@@ -81,6 +84,15 @@ func SubscriptionNote(sub string) string {
 // placeholder (node.Placeholder*).
 func Export(items []Item, format string, secrets bool) (*Result, error) {
 	res := &Result{Format: format, Secrets: secrets, Nodes: []string{}}
+	kept := items[:0:0]
+	for _, it := range items {
+		if it.Node.MissingCredentials {
+			res.Skipped = append(res.Skipped, Skipped{Name: it.Node.Name, Reason: "it has no password, UUID or key yet", Code: SkipMissingCredentials})
+			continue
+		}
+		kept = append(kept, it)
+	}
+	items = kept
 	nodes := make([]node.Node, len(items))
 	for i, it := range items {
 		nodes[i] = it.Node
@@ -174,8 +186,16 @@ func Export(items []Item, format string, secrets bool) (*Result, error) {
 	return res, nil
 }
 
+// ErrMissingCredentials: the node was restored without its credentials
+// and has no link until they are given.
+var ErrMissingCredentials = errors.New("this node was restored without its password, UUID or key; give them first (import its link again)")
+
 // Share returns one node's share link (placeholders unless secrets).
 func Share(n node.Node, secrets bool) (string, []string, error) {
+	if n.MissingCredentials {
+		// A link with empty credentials would look usable and isn't.
+		return "", nil, ErrMissingCredentials
+	}
 	if !secrets {
 		n = n.WithPlaceholders()
 	}

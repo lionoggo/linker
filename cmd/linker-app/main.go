@@ -25,6 +25,7 @@ import (
 	"github.com/chenhg5/linker/internal/client"
 	"github.com/chenhg5/linker/internal/core/singbox"
 	"github.com/chenhg5/linker/internal/daemon"
+	"github.com/chenhg5/linker/internal/jumplist"
 	"github.com/chenhg5/linker/internal/webui"
 )
 
@@ -74,7 +75,10 @@ func run() error {
 	// exits inside application.New, before anything below reads the daemon
 	// file, binds a port or touches the system proxy. Requests wait for
 	// the daemon's handler, set once it runs.
-	links := &linkHandler{scheme: linkScheme()}
+	links := &linkHandler{scheme: linkScheme(), clash: newClashLinks(home)}
+	jumps := &jumpRunner{}
+	// Before any window: the preview app's own taskbar identity (Windows).
+	setAppUserModelID()
 	var handler atomic.Pointer[http.Handler]
 	assets := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if h := handler.Load(); h != nil {
@@ -92,10 +96,14 @@ func run() error {
 		Description:    "Agent-friendly proxy client",
 		Icon:           appIcon,
 		Assets:         application.AssetOptions{Handler: assets},
-		SingleInstance: singleInstance(home, links),
+		SingleInstance: singleInstance(home, links, jumps),
 		// The GTK and Wayland app id: matches dev.linker.app.desktop, so
 		// docks show Linker's name and icon for the window.
-		Linux: application.LinuxOptions{ApplicationID: autostart.Label},
+		// The window may close and be built again later (lightweight mode),
+		// or not exist yet (started silently): the app keeps running with
+		// no window. Without a tray, closing the window quits (window.go).
+		Linux:   application.LinuxOptions{ApplicationID: autostart.Label, DisableQuitOnLastWindowClosed: true},
+		Windows: application.WindowsOptions{DisableQuitOnLastWindowClosed: true},
 		Mac: application.MacOptions{
 			ActivationPolicy: application.ActivationPolicyRegular,
 			ApplicationShouldTerminateAfterLastWindowClosed: false,
@@ -109,6 +117,21 @@ func run() error {
 			}
 		},
 	})
+	// This is the first launch. Started from a jump list task (Windows
+	// taskbar) while Linker was not running: Quit has nothing to quit, so
+	// stop here, before the daemon, a port or the system proxy; Open is a
+	// normal start (the window shows); a mode is a normal start too, and
+	// the mode is switched once the daemon and the tray are up.
+	if a, ok := jumplist.Parse(os.Args[1:]); ok {
+		switch a.Kind {
+		case jumplist.KindQuit:
+			log.Printf("jump list: quit, but Linker was not running")
+			return nil
+		case jumplist.KindMode:
+			jumps.handle(a)
+		}
+	}
+
 	// macOS delivers opened links as an event (also at launch); Windows
 	// and Linux pass them as an argument, which Wails reports the same way.
 	app.Event.OnApplicationEvent(events.Common.ApplicationLaunchedWithUrl, func(e *application.ApplicationEvent) {
@@ -138,6 +161,11 @@ func run() error {
 		InstallHelper: installHelper, InstallUpdate: updateInstaller(), NoUpdates: noUpdates})
 	if err != nil {
 		return err
+	}
+	// Its own log lines go to app.log and to the Logs page.
+	daemon.CaptureLog(svc)
+	if err := daemon.KeepCrashOutput(home); err != nil {
+		log.Printf("linker: crash log: %v", err)
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -171,7 +199,7 @@ func run() error {
 		app.Quit()
 	}
 
-	window := app.Window.NewWithOptions(application.WebviewWindowOptions{
+	win := &mainWindow{app: app, svc: svc, opts: application.WebviewWindowOptions{
 		Name:             "main",
 		Title:            appName(),
 		Width:            1120,
@@ -185,30 +213,35 @@ func run() error {
 			InvisibleTitleBarHeight: 44,
 			Backdrop:                application.MacBackdropTranslucent,
 		},
-	})
-	// Closing the window keeps Linker running in the menu bar. A Linux
-	// desktop that shows no tray icons (plain GNOME) would leave no way back
-	// to the window, and none to quit: there, closing the window quits.
-	window.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
-		if !trayShown() {
-			return
-		}
-		window.Hide()
-		e.Cancel()
-	})
-	// show brings the window up, on page (a page id such as "policies")
-	// when given; the UI switches pages on a "linker-go" event.
-	show := func(page string) {
-		window.Show()
-		window.Focus()
-		if page != "" {
-			window.ExecJS(fmt.Sprintf(`window.dispatchEvent(new CustomEvent("linker-go", {detail: %q}))`, page))
-		}
+	}}
+	// Opened at login, Linker starts silently in the tray (menu bar) unless
+	// the person chose to see the window. A silent start in lightweight
+	// mode builds no window at all until it is opened.
+	hidden := startHidden(os.Args[1:]) && svc.LaunchSilently()
+	if !hidden || !svc.LightweightWindow() {
+		win.ensure(hidden, "")
 	}
+	if hidden && !trayShown() {
+		// The panel's tray (KDE, Xfce) often comes up after the apps that
+		// start at login: wait for it a moment, and if none comes, show
+		// the window, the only way in then.
+		go func() {
+			if !waitForTray(trayWait) {
+				log.Printf("no tray after %s: showing the window", trayWait)
+				win.show("")
+			}
+		}()
+	}
+	if err := svc.RefreshLoginItem(); err != nil {
+		log.Printf("launch at login: %v", err)
+	}
+	show := win.show
 	app.Event.OnApplicationEvent(events.Mac.ApplicationShouldHandleReopen, func(*application.ApplicationEvent) { show("") })
 
 	links.ready(svc, show)
-	newTray(app, svc, show)
-	appNotifier = newNotifier(ns, svc, window, show)
+	tm := newTray(app, svc, show)
+	jumps.ready(tm.run)
+	go setJumpList(tm.lang)
+	appNotifier = newNotifier(ns, svc, win.inFront, show)
 	return app.Run()
 }

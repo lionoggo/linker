@@ -2,6 +2,7 @@
 
     python3 ui.py tap TEXT [TEXT...]     tap the first node showing one of the texts
     python3 ui.py has TEXT [TEXT...]     exit 0 if one of the texts is on screen
+    python3 ui.py hold TEXT [TEXT...]    long-press it (a launcher icon's menu)
 """
 import re
 import subprocess
@@ -35,9 +36,18 @@ def find(root, texts):
     return None
 
 
-def tap(node):
+def center(node):
     x1, y1, x2, y2 = map(int, re.findall(r"\d+", node.get("bounds")))
-    subprocess.run(["adb", "shell", "input", "tap", str((x1 + x2) // 2), str((y1 + y2) // 2)], check=True)
+    return str((x1 + x2) // 2), str((y1 + y2) // 2)
+
+
+def tap(node):
+    subprocess.run(["adb", "shell", "input", "tap", *center(node)], check=True)
+
+
+def hold(node):
+    x, y = center(node)
+    subprocess.run(["adb", "shell", "input", "swipe", x, y, x, y, "1200"], check=True)
 
 
 def screen():
@@ -63,6 +73,8 @@ def main():
         sys.exit(1)
     if cmd == "tap":
         tap(node)
+    elif cmd == "hold":
+        hold(node)
 
 
 if __name__ == "__main__":

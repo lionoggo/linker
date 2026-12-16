@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Long-press Linker's icon: switch the mode. Connect / Disconnect is a
+     dynamic shortcut, labelled by the VPN's state (QuickActions). -->
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="mode-rule"
+        android:icon="@drawable/ic_linker"
+        android:shortcutShortLabel="@string/shortcut_mode_rule">
+        <intent
+            android:action="dev.linker.android.SHORTCUT"
+            android:targetPackage="dev.linker.android"
+            android:targetClass="dev.linker.android.ShortcutActivity">
+            <extra android:name="do" android:value="mode:rule" />
+        </intent>
+    </shortcut>
+    <shortcut
+        android:shortcutId="mode-global"
+        android:icon="@drawable/ic_linker"
+        android:shortcutShortLabel="@string/shortcut_mode_global">
+        <intent
+            android:action="dev.linker.android.SHORTCUT"
+            android:targetPackage="dev.linker.android"
+            android:targetClass="dev.linker.android.ShortcutActivity">
+            <extra android:name="do" android:value="mode:global" />
+        </intent>
+    </shortcut>
+    <shortcut
+        android:shortcutId="mode-direct"
+        android:icon="@drawable/ic_linker"
+        android:shortcutShortLabel="@string/shortcut_mode_direct">
+        <intent
+            android:action="dev.linker.android.SHORTCUT"
+            android:targetPackage="dev.linker.android"
+            android:targetClass="dev.linker.android.ShortcutActivity">
+            <extra android:name="do" android:value="mode:direct" />
+        </intent>
+    </shortcut>
+</shortcuts>

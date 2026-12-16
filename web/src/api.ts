@@ -29,6 +29,14 @@ export interface GroupState {
   // Smart groups: each member's score (numbers only) and the latest switch.
   scores?: Record<string, MemberScore>;
   last_switch?: GroupSwitch;
+  // Smart groups: how many sites moved to a line faster for them in the
+  // last hour (a count; never which sites).
+  site_moves?: number;
+  // From the profile: the country of a group of every line exiting there,
+  // and whether its members are listed by hand. Absent from older Linkers.
+  country?: string;
+  picked?: boolean;
+  proxies?: string[]; // a picked group's members as the profile lists them
 }
 
 export interface MemberScore {
@@ -80,7 +88,29 @@ export interface Status {
   helper_setup?: { command: string; mode: "install" | "run" };
   start_issue?: StartIssue; // why the last start failed, when there is a fix
   network_policy?: string; // the network policy in force (it may set mode)
-  features?: { network_audit: boolean }; // optional parts this platform offers
+  // Optional parts this platform offers: unlock (service checks) is false
+  // in the phone apps and absent from Linkers that do not have it.
+  features?: { network_audit: boolean; platform?: string; auto_backup?: boolean; unlock?: boolean };
+  // The current subscription: the one source the main group takes lines
+  // from ("profile", "subscription:<name>"); absent otherwise. Several
+  // sources in use show as sources[].enabled.
+  lines_from?: string;
+  sources?: LineSource[];
+  // The UI's accent colour, kept by Linker for the app and the LAN web UI
+  // alike; accent_chosen is false while it is the default nobody picked.
+  // Absent from Linkers older than the setting.
+  accent?: string;
+  accent_chosen?: boolean;
+}
+
+// LineSource is the lines added by hand (id "profile") or a subscription
+// (id "subscription:<name>"); enabled says whether its lines are in use
+// (absent from older Linkers, where lines_from alone says).
+export interface LineSource {
+  id: string;
+  name?: string;
+  lines: number;
+  enabled?: boolean;
 }
 
 // Notification is something Linker tells people about (GET /v1/notifications).
@@ -109,11 +139,13 @@ export interface Change {
   summary_args?: Record<string, string>;
   warnings?: string[];
   selected?: { group: string; member: string }; // a line the change picked on its own
+  backup_id?: string; // the recovery point saved just before the change: what Undo restores
+  backup_at?: string;
 }
 
 export interface StartIssue {
   reason: "port_in_use" | string;
-  setting: "listen" | "browser_listen" | "";
+  setting: "listen" | "browser_listen" | "socks_listen" | "http_listen" | "";
   listen: string;
   free_listen?: string;
 }
@@ -126,8 +158,12 @@ export interface NodeInfo {
   port: number;
   source: string;
   via?: string;
+  missing_credentials?: boolean; // restored without its password or key: refuses connections until given
   tls?: { enabled: boolean; sni?: string; reality?: unknown };
   transport?: { type: string };
+  // Overrides that added or changed the node (field names only).
+  added_by?: string;
+  changed_by?: { override: string; fields: string[] }[];
 }
 
 export interface Delay {
@@ -147,6 +183,15 @@ export interface Rule {
   conditions?: Rule[]; // AND, OR, NOT: their parts (rules without policy)
   source?: RuleSource; // which page wrote it
   error?: string; // set when Linker cannot read the line
+  removed_by?: string; // an override deletes it from the rules in force
+}
+
+// OverrideRule is a rule an override adds (GET /v1/rules overrides): it
+// goes before rules[before] (rules.length: at the end), and is edited in
+// its override.
+export interface OverrideRule extends Rule {
+  override: string;
+  before: number;
 }
 
 export type RuleSource = "device" | "app" | "browser" | "site" | "category" | "list" | "final" | "manual";
@@ -284,6 +329,9 @@ export interface Request extends Connection {
   app?: string;
   via?: "direct" | "proxy" | "reject";
   active?: boolean;
+  // Where the matched rule comes from: override:<name>, module:<name>
+  // or a temporary rule's id; none for the person's own rules.
+  layer?: string;
   // Why the connection failed: the node and the kind of failure in
   // English, and the kind as a code (reason.conn.*).
   error?: string;
@@ -385,6 +433,8 @@ export interface LAN {
   listen: string;
   port: number;
   addresses: { ip: string; interface: string }[];
+  // Router mode (a Linux router running Linker as root).
+  gateway?: { supported: boolean; enabled: boolean; interfaces: string[]; dns_listen: string; lan_dns: boolean };
 }
 export interface Device {
   ip: string;
@@ -396,6 +446,32 @@ export interface Device {
   recent: Request[];
   route: string;
   policy?: string;
+  mac?: string; // from the router's DHCP leases
+  // "lan" (the default an older daemon leaves out) or "tailnet": a peer of
+  // the built-in tailnet, listed whether or not it ever used this computer.
+  source?: "lan" | "tailnet";
+  tailnet?: { online: boolean; uses_this_machine: boolean; addresses: string[] };
+}
+// One line of Linker's own or the core's log, already masked.
+export interface LogEntry {
+  id: number;
+  time: string;
+  level: "trace" | "debug" | "info" | "warn" | "error";
+  source: "core" | "linker";
+  text: string;
+}
+export interface LogQuery {
+  since?: number;
+  level?: string;
+  source?: string;
+  q?: string;
+  limit?: number;
+}
+export interface LogList {
+  logs: LogEntry[];
+  next: number;
+  level: string; // what is being kept
+  boot?: string; // new when the daemon restarted: read again from since=0
 }
 export interface RequestQuery {
   app?: string;
@@ -407,20 +483,34 @@ export interface RequestQuery {
 }
 
 export interface Settings {
+  profile_revision?: string;
   tun_preserve_tailscale?: boolean;
   listen: string;
   allow_lan: boolean;
   browser_listen: string;
+  socks_listen?: string; // extra SOCKS-only port, "" = off
+  http_listen?: string; // extra HTTP-only port, "" = off
+  ipv6?: boolean; // false: IPv4 only, IPv6 connections refused
+  tun_stack?: "system" | "gvisor" | "mixed" | string; // enhanced mode's stack
+  tun_mtu?: number; // enhanced mode's MTU, 1280-9000; 0 = the core's default
+  tun_strict_route?: boolean; // enhanced mode keeps traffic from going around it
+  fake_ip_filter?: string[]; // names that keep real answers while Fake IP is on (Clash syntax)
   test_url: string;
   dns_remote: string[];
   dns_direct: string[];
-  // dns.hosts and dns.policy; leaving one out of a PUT keeps it.
+  // Leaving a DNS collection out of a PUT keeps it.
   dns_hosts?: Record<string, string[]>;
+  dns_servers?: DNSServer[];
   dns_policy?: DNSPolicy[];
   launch_at_login?: boolean;
+  log_level?: string; // trace, debug, info, warn, error: what the log keeps
   launch_at_login_supported: boolean;
   menu_bar_speed?: boolean; // only in the app: speed next to the menu-bar icon
+  launch_silently?: boolean; // only in the app: opened at login, start in the tray without the window
+  lightweight_window?: boolean; // only in the app: closing the window frees it
   quick_links_trusted?: string[]; // only in the app: linker:// kinds that run without asking
+  accent?: string; // the UI's accent colour (mist, sage, mint, clay, mono)
+  accent_chosen?: boolean;
 }
 
 export interface NodeShare {
@@ -444,7 +534,14 @@ export interface NodeExport {
 
 export interface DNSPolicy {
   match: string;
-  server: string;
+  server?: string;
+  resolver?: string;
+}
+
+export interface DNSServer {
+  name: string;
+  url: string;
+  via: string;
 }
 
 export interface DNSQueryResult {
@@ -454,6 +551,7 @@ export interface DNSQueryResult {
   server: string;
   address?: string;
   via?: string;
+  resolver?: string;
   match?: string;
   reason: string; // English, for agents; the app translates reason_code
   reason_code: string;
@@ -512,6 +610,28 @@ export interface SiteRule extends SiteRoute {
   exact?: boolean;
 }
 
+// A downloaded rule set (GET /v1/rulesets): a rule list, IP-ASN data, or
+// GeoIP / GeoSite data. source has anything that may be a token masked.
+export interface RuleSetInfo {
+  name: string;
+  kind: "list" | "asn" | "geoip" | "geosite";
+  source: string;
+  loaded: "local" | "core" | "waiting";
+  format?: string;
+  updated_at?: string;
+  tried_at?: string;
+  bytes?: number;
+  rules?: number;
+  error?: string;
+  interval?: string;
+}
+export interface RuleSetUpdateResult {
+  results: { name: string; changed?: boolean; bytes?: number; rules?: number; error?: string }[];
+  reload: "none" | "reloaded" | "would_reload";
+  reload_reason?: string;
+  reload_for?: string[]; // the sets whose first copy is the reason
+  dry_run?: boolean;
+}
 export interface RuleListInfo extends SiteRoute {
   name: string;
   url: string;
@@ -636,6 +756,12 @@ export interface UpdateInfo {
   error?: string;
   downloaded?: boolean;
   can_install?: boolean;
+  // While a download runs: how far (bytes; total 0 when unknown).
+  downloading?: boolean;
+  progress?: { done: number; total: number };
+  // Why the last download failed, and its reason code (reason.update.*).
+  download_error?: string;
+  download_error_code?: string;
 }
 
 export interface AppInfo {
@@ -645,7 +771,7 @@ export interface AppInfo {
   matches?: string[];
   route?: string; // follow, auto, proxy, direct, a country code, or custom
   background?: boolean;
-  routes?: { via: string; count: number; hosts: string[] }[]; // open connections by where they go // a command-line tool or system service, not an app people open
+  routes?: { via: string; count: number; hosts: string[] | null }[]; // open connections by where they go
   last_seen: string;
   last_host?: string;
   via?: string;
@@ -660,6 +786,43 @@ export interface Region {
   ip?: string;
   checked_at: string;
   error?: string;
+}
+
+// Service checks (docs/api.md, GET /v1/unlock): which services work
+// through which line. A result never carries an address.
+export type UnlockStatus = "available" | "partial" | "blocked" | "unknown" | "error";
+export interface UnlockResult {
+  status: UnlockStatus | string;
+  region?: string; // ISO 3166 code, when the service says which
+  checked_at: string;
+  error?: "rate_limited" | "timeout" | "failed" | "canceled" | string;
+}
+export interface UnlockTarget {
+  id: string;
+  name: string;
+  category: "streaming" | "ai" | "other" | string;
+}
+export interface UnlockState {
+  targets: UnlockTarget[];
+  list: { source: string; updated?: string };
+  results: Record<string, Record<string, UnlockResult>>; // line -> service -> result
+  running?: boolean;
+}
+export interface UnlockCheckRequest {
+  nodes?: string[];
+  group?: string;
+  targets?: string[];
+  force?: boolean;
+  dry_run?: boolean;
+}
+export interface UnlockCheck {
+  results: Record<string, Record<string, UnlockResult>>;
+  checked: number;
+  skipped?: Record<string, string[]>;
+  rate_limited?: string[];
+  canceled?: boolean;
+  dry_run?: boolean;
+  pending?: Record<string, string[]>; // dry run: what would be asked
 }
 
 // timeoutMs, when set, gives up on a request that gets no answer (a stuck
@@ -689,6 +852,8 @@ async function call<T>(method: string, path: string, body?: unknown, timeoutMs?:
   }
   if (!res.ok) {
     const e = data as ApiError | undefined;
+    // The LAN web UI (a router): the session ended, so sign in again.
+    if (res.status === 401 && e?.reason_code === "web.signed_out") location.assign("/login");
     throw new LinkerError(e?.error ? e : { error: "internal", message: `HTTP ${res.status}`, retryable: res.status >= 500 });
   }
   return data as T;
@@ -713,12 +878,21 @@ export interface NetworkAuditReport {
 
 export const api = {
   exportBackup: (include_secrets = false, backup_id?: string) => call<{data: string; filename: string; includes_secrets: boolean}>("POST", "/v1/profile/backup", {include_secrets, backup_id}),
-  listBackups: () => call<{backups: ProfileBackup[]}>("GET", "/v1/profile/backups"),
-  previewRestore: (req: {data?: string; backup_id?: string}) => call<RestorePreview>("POST", "/v1/profile/restore/preview", req),
+  webdav: () => call<WebDAVSettings>("GET", "/v1/backups/webdav"),
+  setWebDAV: (p: WebDAVPatch) => call<WebDAVSettings>("PATCH", "/v1/backups/webdav", p),
+  webdavFiles: () => call<{ files: WebDAVFile[] }>("GET", "/v1/backups/webdav/files"),
+  testWebDAV: () => call<{ ok: boolean; files: number }>("POST", "/v1/backups/webdav/test", {}),
+  uploadWebDAV: () => call<WebDAVUpload>("POST", "/v1/backups/webdav/upload", {}),
+  autoBackup: () => call<AutoBackup>("GET", "/v1/backups/schedule"),
+  setAutoBackup: (p: AutoBackupPatch) => call<AutoBackup>("PATCH", "/v1/backups/schedule", p),
+  runAutoBackup: () => call<{ saved: boolean; backup?: ProfileBackup }>("POST", "/v1/backups/run", {}),
+  listBackups: () => call<{backups: ProfileBackup[]; unreadable?: string[]}>("GET", "/v1/profile/backups"),
+  previewRestore: (req: RestoreSource) => call<RestorePreview>("POST", "/v1/profile/restore/preview", req),
   restoreBackup: (preview_id: string) => call<Change & {backup_id?: string; warning_details: BackupMessage[]; reload_error?: string}>("POST", "/v1/profile/restore", {preview_id}),
   devices: () => call<{ devices: Device[]; days: number }>("GET", "/v1/devices"),
   lan: () => call<LAN>("GET", "/v1/lan"),
   routeDevice: (ip: string, via: string) => call<Change>("POST", "/v1/devices/route", { ip, via }),
+  setGateway: (enabled: boolean) => call<Change>("POST", "/v1/gateway", { enabled }),
   networkAudit: (targets: string[] = [], redact = true) => {
     const q = new URLSearchParams({redact: String(redact)});
     targets.forEach(t => q.append("target", t));
@@ -726,7 +900,13 @@ export const api = {
   },
   status: () => call<Status>("GET", "/v1/status", undefined, 5000),
   // The desktop app answers these itself (not the daemon): null outside it.
-  appInfo: () => call<{ app: boolean; restart: boolean; notifications?: boolean }>("GET", "/v1/app", undefined, 3000).catch(() => null),
+  // web: the LAN web UI of `linker daemon run --web-addr` (a router).
+  appInfo: () => call<{ app: boolean; restart: boolean; notifications?: boolean; web?: boolean; server?: boolean }>("GET", "/v1/app", undefined, 3000).catch(() => null),
+  webLogout: () => call<{ signed_in: boolean }>("POST", "/v1/web/logout"),
+  // The desktop app only (null elsewhere): whether clash:// links (providers'
+  // one-click import) open Linker; docs/links.md.
+  clashLinks: () => call<{ supported: boolean; on: boolean }>("GET", "/v1/app/clash-links", undefined, 3000).catch(() => null),
+  setClashLinks: (on: boolean) => call<{ supported: boolean; on: boolean }>("PUT", "/v1/app/clash-links", { on }),
   // Notifications (docs/api.md): switches by kind, and the recent ones after since.
   notifications: (since = 0) => call<Notifications>("GET", `/v1/notifications?since=${since}`),
   setNotifications: (settings: Record<string, boolean>) => call<Notifications>("PATCH", "/v1/notifications", { settings }),
@@ -758,6 +938,8 @@ export const api = {
   routeSite: (req: SiteRouteRequest) => call<Change>("POST", "/v1/sites/route", req),
   addRuleList: (url: string, via = "proxy", name?: string) => call<Change>("POST", "/v1/rulelists", { url, via, name }),
   removeRuleList: (name: string) => call<Change>("POST", "/v1/rulelists/remove", { names: [name] }),
+  ruleSets: () => call<{ rule_sets: RuleSetInfo[] }>("GET", "/v1/rulesets"),
+  updateRuleSets: (names?: string[], dry_run?: boolean) => call<RuleSetUpdateResult>("POST", "/v1/rulesets/update", { names, dry_run }),
   updateRuleLists: (names?: string[]) => call<{ name: string; rules?: number; error?: string }[]>("POST", "/v1/rulelists/update", { names }),
   regions: () => call<Record<string, Region>>("GET", "/v1/regions"),
   locate: (force = false) => call<Record<string, Region>>("POST", "/v1/regions/locate", { force }),
@@ -779,6 +961,25 @@ export const api = {
     const qs = p.toString();
     return call<{ requests: Request[]; total: number }>("GET", "/v1/requests" + (qs ? "?" + qs : ""));
   },
+  logs: (q: LogQuery = {}) => {
+    const p = new URLSearchParams();
+    for (const [k, v] of Object.entries(q)) if (v !== undefined && v !== "") p.set(k, String(v));
+    const qs = p.toString();
+    return call<LogList>("GET", "/v1/logs" + (qs ? "?" + qs : ""));
+  },
+  // diagnosticsZip is the support report as a zip (diagnostics.json and
+  // logs.txt), with the file name the daemon suggests.
+  diagnosticsZip: async (): Promise<{ blob: Blob; filename: string }> => {
+    const res = await fetch("/v1/diagnostics?format=zip");
+    if (!res.ok) {
+      const e = (await res.json().catch(() => undefined)) as ApiError | undefined;
+      // The LAN web UI: the session ended, so sign in again (as call does).
+      if (res.status === 401 && e?.reason_code === "web.signed_out") location.assign("/login");
+      throw new LinkerError(e?.error ? e : { error: "internal", message: `HTTP ${res.status}`, retryable: res.status >= 500 });
+    }
+    const name = /filename="([^"]+)"/.exec(res.headers.get("Content-Disposition") ?? "")?.[1] ?? "linker-diagnostics.zip";
+    return { blob: await res.blob(), filename: name };
+  },
   closeConnection: (id?: string) => call<Change>("POST", "/v1/connections/close", id ? { id } : { all: true }),
   start: (systemProxy: boolean) => call<Change>("POST", "/v1/core/start", { system_proxy: systemProxy }),
   stop: () => call<Change>("POST", "/v1/core/stop"),
@@ -786,9 +987,16 @@ export const api = {
   setTUN: (enabled: boolean) => call<Change>("POST", "/v1/tun", { enabled }),
   update: (force = false) => call<UpdateInfo>("GET", force ? "/v1/update?force=1" : "/v1/update"),
   installUpdate: () => call<UpdateInfo>("POST", "/v1/update/install", {}),
+  downloadUpdate: () => call<UpdateInfo>("POST", "/v1/update/download", {}),
+  cancelUpdate: () => call<UpdateInfo>("POST", "/v1/update/cancel", {}),
   systemProxy: (enabled: boolean) => call<Change>("POST", "/v1/system-proxy", { enabled }),
   groups: () => call<GroupState[]>("GET", "/v1/groups"),
   select: (group: string, member: string) => call<Change>("POST", "/v1/groups/select", { group, member }),
+  linesFrom: (source: string) => call<Change>("POST", "/v1/lines/from", { source }),
+  // sourceOn turns one source's lines on or off, keeping the others.
+  sourceOn: (source: string, enabled: boolean) => call<Change>("POST", "/v1/lines/from", { source, enabled }),
+  setGroup: (group: GroupDef) => call<Change>("POST", "/v1/groups/set", { group }),
+  removeGroup: (name: string) => call<Change>("POST", "/v1/groups/remove", { name }),
   // The last latency per node or group from the daemon (ten minutes), so
   // tests made elsewhere (the menu bar, the CLI, an agent) show here too.
   // maxAge in seconds; 0 returns every result the daemon keeps (across restarts).
@@ -796,6 +1004,11 @@ export const api = {
   test: (req: { names?: string[]; group?: string; timeout_ms?: number }) =>
     call<{ url: string; results: Delay[] }>("POST", "/v1/test", req),
   nodes: () => call<{ nodes: NodeInfo[] }>("GET", "/v1/nodes"),
+  // Service checks: the last results (asks nothing), a check (runs until
+  // done; GET /v1/unlock shows its results as they come), and stop.
+  unlock: () => call<UnlockState>("GET", "/v1/unlock", undefined, 10000),
+  checkUnlock: (req: UnlockCheckRequest) => call<UnlockCheck>("POST", "/v1/unlock/check", req),
+  cancelUnlock: () => call<{ canceled: boolean }>("POST", "/v1/unlock/cancel", {}),
   importSurge: (conf: string, dry_run = false, override?: string[]) => call<ProfileImportResult>("POST", "/v1/profile/import-surge", {conf, dry_run, override}),
 	 detectProfiles: () => call<{profiles:MigrationCandidate[]}>("GET", "/v1/profile/detect"),
 	 migrateProfile: (id:string,dry_run:boolean,preview_id?:string,override?:string[]) => call<ProfileMigrationResult>("POST","/v1/profile/migrate",{id,dry_run,preview_id,override}),
@@ -806,7 +1019,7 @@ export const api = {
     call<NodeShare>("GET", `/v1/nodes/share?name=${encodeURIComponent(name)}${secrets ? "&secrets=true" : ""}`),
   exportNodes: (format: string, secrets = false, names?: string[]) =>
     call<NodeExport>("POST", `/v1/nodes/export${secrets ? "?secrets=true" : ""}`, { format, names }),
-  rules: () => call<{ rules: Rule[] }>("GET", "/v1/rules"),
+  rules: () => call<{ rules: Rule[]; overrides?: OverrideRule[] }>("GET", "/v1/rules"),
   addRule: (rule: string, position = 0, tmp: Temporary = {}) => call<Change>("POST", "/v1/rules/add", { rule, position, ...tmp }),
   ruleTypes: () => call<RuleTypes>("GET", "/v1/rules/types"),
   checkRule: (rule: string, index?: number) => call<RuleCheckResult>("POST", "/v1/rules/check", { rule, index }),
@@ -825,7 +1038,133 @@ export const api = {
   profile: (secrets = false) => call<{ yaml: string; revision: string; secrets_hidden?: boolean }>("GET", `/v1/profile${secrets ? "?secrets=true" : ""}`),
   putProfile: (yaml: string, revision: string, dryRun = false) =>
     call<Change>("PUT", "/v1/profile", { yaml, revision, dry_run: dryRun }),
+  // Overrides (docs/profile.md, "Overrides"). Listed without secrets (***);
+  // saving the placeholders back keeps the saved values. Every change
+  // answers with its diff; dry_run only previews it.
+  overrides: () => call<OverrideList>("GET", "/v1/overrides"),
+  // expect_revision: the revision a dry run reported; the change is refused
+  // (conflict) if the profile changed since, so what is applied is what
+  // was previewed.
+  setOverride: (override: Override, dry_run = false, expect_revision?: string) => call<OverrideChange>("POST", "/v1/overrides/set", { override, dry_run, expect_revision }),
+  // The override as YAML, read and checked by the daemon; the result has it as read.
+  setOverrideYAML: (yaml: string, dry_run = false, expect_revision?: string) => call<OverrideChange>("POST", "/v1/overrides/set", { yaml, dry_run, expect_revision }),
+  enableOverride: (name: string, enabled: boolean, dry_run = false, expect_revision?: string) => call<OverrideChange>("POST", "/v1/overrides/enable", { name, enabled, dry_run, expect_revision }),
+  moveOverride: (name: string, to: number, dry_run = false) => call<OverrideChange>("POST", "/v1/overrides/move", { name, to, dry_run }),
+  removeOverride: (name: string, dry_run = false, expect_revision?: string) => call<OverrideChange>("POST", "/v1/overrides/remove", { name, dry_run, expect_revision }),
+  importCVR: (req: { yaml: string; kind?: CVRKind; name?: string; scope?: string; dry_run?: boolean; expect_revision?: string }) => call<OverrideCVRResult>("POST", "/v1/overrides/import-cvr", req),
 };
+
+// Override is one set of the person's own changes kept apart from what
+// subscriptions and imports bring (internal/profile/overrides.go).
+export interface Override {
+  name: string;
+  scope: string; // "all" or "subscription:<name>"
+  enabled?: boolean; // absent: on
+  nodes?: OverrideNodes;
+  groups?: OverrideGroups;
+  rules?: OverrideRules;
+}
+
+export interface OverrideNodes {
+  remove?: string[]; // regular expressions on node names
+  patch?: NodePatch[];
+  add?: ProxyEntry[];
+  via?: Record<string, string>; // chains for the nodes add adds
+}
+
+export interface NodePatch {
+  match: string;
+  set?: Record<string, unknown>;
+  via?: string;
+  servers?: string[]; // set by Linker: where transport.headers values go
+}
+
+// ProxyEntry is a share link ({uri, name?}) or a node's fields.
+export interface ProxyEntry {
+  uri?: string;
+  name?: string;
+  type?: string;
+  server?: string;
+  port?: number;
+  [field: string]: unknown;
+}
+
+export interface GroupDef {
+  name: string;
+  type: string;
+  proxies?: string[];
+  use?: string[];
+  filter?: string;
+  [field: string]: unknown;
+}
+
+export interface MemberOps {
+  prepend?: string[];
+  append?: string[];
+  delete?: string[];
+}
+
+export interface OverrideGroups {
+  prepend?: GroupDef[];
+  append?: GroupDef[];
+  delete?: string[];
+  members?: Record<string, MemberOps>;
+}
+
+export interface OverrideRules {
+  prepend?: string[];
+  append?: string[];
+  delete?: string[];
+}
+
+export interface OverrideWarning {
+  override: string;
+  code: string; // override.no_match, scope_missing, field_unsupported, insecure, name_taken, header_skipped, via_plaintext, no_diff
+  text: string; // English
+  node?: string;
+}
+
+export interface OverrideInfo extends Override {
+  active: boolean; // on, and its subscription exists
+  warnings?: OverrideWarning[];
+}
+
+export interface OverrideList {
+  overrides: OverrideInfo[];
+  patch_fields: string[];
+}
+
+export interface OverrideDiff {
+  nodes: { added?: string[]; removed?: string[]; changed?: { name: string; field: string; from?: string; to?: string }[] };
+  groups: { added?: string[]; removed?: string[]; members?: { group: string; added?: string[]; removed?: string[]; order_from?: string[]; order_to?: string[] }[] };
+  rules: { added?: { line: string; at: number }[]; removed?: string[]; moved?: { line: string; from: number; to: number }[] };
+  insecure?: string[]; // nodes whose certificate checks the change turns off
+  warnings?: OverrideWarning[];
+}
+
+export interface OverrideChange extends Change {
+  changed?: boolean;
+  diff: OverrideDiff;
+  override?: Override; // set from YAML: the override as read (secrets ***)
+}
+
+export type CVRKind = "" | "rules" | "proxies" | "groups" | "merge";
+
+export interface OverrideCVRResult extends OverrideChange {
+  override: Override;
+  rule_sets?: { name: string }[];
+  skipped?: { item: string; reason: string }[];
+}
+
+// KeptOverride is an override a Clash or Surge import keeps; switched_off:
+// it no longer fits the imported routing, so the import turned it off.
+export interface KeptOverride {
+  name: string;
+  scope: string;
+  enabled: boolean;
+  switched_off?: boolean;
+  warnings?: string[];
+}
 
 export interface ProfileBackup {
  id: string;
@@ -833,7 +1172,59 @@ export interface ProfileBackup {
  reason: string;
  includes_secrets: boolean;
  size: number;
+ kind?: "auto"; // a scheduled backup
 }
+export interface AutoBackup {
+  supported: boolean;
+  enabled: boolean;
+  interval: "6h" | "12h" | "24h" | "7d" | string;
+  keep: number;
+  only_when_changed: boolean;
+  last_run?: string;
+  last_check?: string;
+  next_run?: string;
+  last_error?: string;
+  failures?: number;
+  backups: number;
+}
+export interface WebDAVSettings {
+  supported: boolean;
+  enabled: boolean;
+  url?: string;
+  username?: string;
+  plain_http?: boolean;
+  password_set: boolean;
+  include_secrets: boolean;
+  passphrase_set: boolean;
+  keep: number;
+  via_proxy: boolean;
+  device: string;
+  secret_store: { kind: "keychain" | "dpapi" | "file" | string; note?: string; note_code?: "root" | "no_tool" | "no_keychain" | string };
+  last_upload?: string;
+  last_file?: string;
+  last_error?: string;
+  failures?: number;
+}
+export interface WebDAVPatch {
+  enabled?: boolean;
+  url?: string;
+  username?: string;
+  password?: string;
+  clear_password?: boolean;
+  include_secrets?: boolean;
+  passphrase?: string;
+  clear_passphrase?: boolean;
+  keep?: number;
+  via_proxy?: boolean;
+  device?: string;
+}
+// A backup to preview: a file's text, a recovery point or scheduled
+// backup, or a file in the WebDAV folder (passphrase: for an encrypted
+// one, when none is saved).
+export interface RestoreSource { data?: string; backup_id?: string; expect_revision?: string; webdav_file?: string; passphrase?: string }
+export interface WebDAVFile { name: string; device: string; created_at: string; size: number; encrypted: boolean; this_device: boolean }
+export interface WebDAVUpload { file: string; size: number; encrypted: boolean; removed: string[] }
+export type AutoBackupPatch = Partial<Pick<AutoBackup, "enabled" | "interval" | "keep" | "only_when_changed">> & { dry_run?: boolean };
 export interface BackupMessage { code: string; params?: Record<string, string> }
 export interface BackupDifference {
  line?: number;
@@ -870,10 +1261,11 @@ export interface ProfileImportResult extends Change {
   // Settings of this computer the config sets differently: kept unless
   // named in the request's override. dns.hosts and dns.policy are counts.
   settings?: ImportSetting[];
+  overrides?: KeptOverride[]; // the profile's overrides, kept and applied to the imported routing
 }
 
 export interface ImportSetting {
-  key: "mode" | "test_url" | "dns.direct" | "dns.hosts" | "dns.policy";
+  key: "mode" | "test_url" | "dns.direct" | "dns.hosts" | "dns.policy" | "fake_ip_filter";
   current: string;
   imported: string;
   overridden: boolean;
@@ -883,7 +1275,22 @@ export interface ImportSetting {
 export interface PendingLink {
   id: string;
   expires: string;
-  action: { kind: "mode" | "select" | "route"; mode?: string; group?: string; member?: string; site?: string; via?: string; for?: string; until?: string };
+  action: {
+    kind: "mode" | "select" | "route" | "install-config";
+    mode?: string;
+    group?: string;
+    member?: string;
+    site?: string;
+    via?: string;
+    for?: string;
+    until?: string;
+    // install-config: the subscription's name and scheme://host/… (never the
+    // whole address, which carries the provider's token).
+    sub_name?: string;
+    sub_host?: string;
+    insecure?: boolean;
+    existing?: string;
+  };
 }
 
 export interface MigrationCandidate {

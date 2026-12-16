@@ -1,517 +1,58 @@
-import { delayFailure } from "../errors";
-import { useMemo, useRef, useState } from "react";
-import { Check, ChevronDown, ClipboardPaste, Crosshair, Layers, Loader2, Pencil, RefreshCw, Rss, Sparkles } from "lucide-react";
-import { api } from "../api";
-import { useApp } from "../state";
+import { useEffect, useRef } from "react";
 import { useT } from "../i18n";
-import { countryName, placeOf, qualityOf, type Quality } from "../region";
-import { autoMember, exitPath, mainGroup } from "../simple";
-import { delayStale, PageHeader, Segmented, usePoll, useToast } from "../components/ui";
-import { count, CurrentTag, currentBar, currentTint, DelayCell, FilterChips, FilterSummary, SearchField, useDebounced, useStored } from "../components/filters";
-import { Flag } from "../components/Flag";
-import { AddSubscriptionDialog, ImportDialog } from "../components/dialogs";
+import { useStored } from "../components/filters";
+import NodesTab from "./lines/NodesTab";
+import GroupsTab from "./lines/GroupsTab";
 
-function Bars({ q, stale }: { q: Quality; stale?: boolean }) {
-  const n = { great: 3, ok: 2, slow: 1, down: 0, unknown: 0 }[q];
-  const tone = stale ? "bg-fg/30" : { great: "bg-good", ok: "bg-warn", slow: "bg-bad", down: "bg-bad", unknown: "bg-fg/20" }[q];
-  return (
-    <span className="flex items-end gap-[3px]" aria-hidden>
-      {[1, 2, 3].map((i) => (
-        <span key={i} className={`w-[4px] rounded-full ${i <= n ? tone : "bg-fg/15"}`} style={{ height: 5 + i * 4 }} />
-      ))}
-    </span>
-  );
+export type LinesTab = "nodes" | "groups";
+export const TAB_KEY = "linker.loc.tab";
+
+// The Lines page: "Nodes" (sources and their lines; pick the line) and
+// "Line groups" (policy groups). It took in the former Subscriptions and
+// Policy groups pages; their old addresses open the matching tab.
+export default function Locations() {
+  const [tabS, setTab] = useStored(TAB_KEY, "nodes", (v) => v === "nodes" || v === "groups");
+  const tab = tabS as LinesTab;
+  useEffect(() => {
+    const f = (e: Event) => setTab((e as CustomEvent<LinesTab>).detail);
+    window.addEventListener("linker-lines-tab", f);
+    return () => window.removeEventListener("linker-lines-tab", f);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  const tabs = <Tabs value={tab} onChange={setTab} />;
+  return tab === "groups" ? <GroupsTab tabs={tabs} /> : <NodesTab tabs={tabs} />;
 }
 
-type Row = {
-  name: string;
-  nick?: string;
-  code: string;
-  place: string;
-  label: string;
-  measured: boolean;
-  region: string;
-  regionLabel: string;
-  source: string;
-  sourceLabel: string;
-  text: string;
-};
-
-const MANUAL = "manual";
-const UNKNOWN = "?";
-
-export default function Locations() {
-  const { status, refresh, delays, runTest, testing, regions } = useApp();
-  const { t, lang } = useT();
-  const toast = useToast();
-  const [dialog, setDialog] = useState<"import" | "sub">();
-  const [subURL, setSubURL] = useState("");
-  const group = mainGroup(status);
-  const auto = autoMember(status);
-  // Nested groups other than Auto are choices of their own, above the list;
-  // the list, its filters and counts are the lines.
-  const groupNames = useMemo(() => new Set((status?.groups ?? []).map((g) => g.name)), [status?.groups]);
-  const choices = (group?.members ?? []).filter((m) => m !== auto && m !== "DIRECT" && m !== "REJECT");
-  const subGroups = choices.filter((m) => groupNames.has(m));
-  const members = useMemo(() => choices.filter((m) => !groupNames.has(m)), [choices.join("\n"), groupNames]); // eslint-disable-line react-hooks/exhaustive-deps
-  const nicks = status?.nicknames ?? {};
-  const [editing, setEditing] = useState<string>();
-  const [draft, setDraft] = useState("");
-
-  // Filters, grouping, sorting and folded groups.
-  const [src, pickSrc] = useStored("linker.loc.src", "all");
-  const [region, pickRegion] = useStored("linker.loc.region", "all");
-  const [q, setQ] = useStored("linker.loc.q", "");
-  const qd = useDebounced(q);
-  const [byS, setBy] = useStored("linker.loc.by", "place", (v) => ["place", "sub", "none"].includes(v));
-  const [sortS, setSort] = useStored("linker.loc.sort", "default", (v) => ["default", "speed"].includes(v));
-  const by = byS as "place" | "sub" | "none";
-  const sort = sortS as "default" | "speed";
-  const pickBy = (v: "place" | "sub" | "none") => setBy(v);
-  const pickSort = (v: "default" | "speed") => setSort(v);
-  const [foldedS, setFoldedS] = useStored("linker.loc.folded", "[]");
-  const folded = useMemo(() => {
-    try {
-      return new Set(JSON.parse(foldedS) as string[]);
-    } catch {
-      return new Set<string>();
-    }
-  }, [foldedS]);
-  const [flash, setFlash] = useState<string>();
-  const fold = (key: string, on: boolean) => {
-    const next = new Set(folded);
-    if (on) next.add(key);
-    else next.delete(key);
-    setFoldedS(JSON.stringify([...next]));
-  };
-  const clear = () => (pickSrc("all"), pickRegion("all"), setQ(""));
-
-  // Every line once, with what the filters need.
-  const sources = usePoll(api.nodes, 30000).data?.nodes;
-  const sourceMap = useMemo(() => new Map((sources ?? []).map((n) => [n.name, n.source])), [sources]);
-  const all = useMemo<Row[]>(
-    () =>
-      members.map((m) => {
-        const p = placeOf(m, lang, regions[m]?.country, regions[m]?.city);
-        const s = sourceMap.get(m) ?? "profile";
-        const sub = s.startsWith("subscription:") ? s.slice("subscription:".length) : "";
-        const nick = nicks[m];
-        return {
-          name: m,
-          nick,
-          ...p,
-          region: p.code || UNKNOWN,
-          regionLabel: p.code ? countryName(p.code, lang) : p.place,
-          source: sub ? `sub:${sub}` : MANUAL,
-          sourceLabel: sub || t("loc.manual"),
-          text: `${m} ${nick ?? ""} ${p.place} ${p.label} ${regions[m]?.ip ?? ""}`.toLowerCase(),
-        };
-      }),
-    // nicks is a new object each poll; its content is what matters.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [members, lang, regions, sourceMap, JSON.stringify(nicks), t],
-  );
-  const needle = qd.trim().toLowerCase();
-  const bySearch = useMemo(() => (needle ? all.filter((r) => r.text.includes(needle)) : all), [all, needle]);
-  // Each facet counts the lines the other filters leave.
-  const srcCounts = useMemo(
-    () =>
-      count(
-        bySearch.filter((r) => region === "all" || r.region === region),
-        (r) => r.source,
-      ),
-    [bySearch, region],
-  );
-  const regionCounts = useMemo(
-    () =>
-      count(
-        bySearch.filter((r) => src === "all" || r.source === src),
-        (r) => r.region,
-      ),
-    [bySearch, src],
-  );
-  const srcOptions = useMemo(() => {
-    const subs = [...new Map(all.filter((r) => r.source !== MANUAL).map((r) => [r.source, r.sourceLabel])).entries()].sort((a, b) => a[1].localeCompare(b[1]));
-    return [...(all.some((r) => r.source === MANUAL) ? [[MANUAL, t("loc.manual")] as [string, string]] : []), ...subs];
-  }, [all, t]);
-  const regionOptions = useMemo(
-    () =>
-      [...new Map(all.map((r) => [r.region, r.regionLabel])).entries()].sort(
-        (a, b) =>
-          // Lines of unknown region last; the rest by how many lines.
-          (a[0] === UNKNOWN ? 1 : 0) - (b[0] === UNKNOWN ? 1 : 0) || (regionCounts.get(b[0]) ?? 0) - (regionCounts.get(a[0]) ?? 0) || a[1].localeCompare(b[1]),
-      ),
-    [all, regionCounts],
-  );
-  // A remembered filter whose subscription or region is gone shows everything.
-  const srcOn = src !== "all" && srcOptions.some(([k]) => k === src) ? src : "all";
-  const regionOn = region !== "all" && regionOptions.some(([k]) => k === region) ? region : "all";
-  const rows = useMemo(() => {
-    const out = bySearch.filter((r) => (srcOn === "all" || r.source === srcOn) && (regionOn === "all" || r.region === regionOn));
-    if (sort === "speed") {
-      const speedOf = (name: string) => {
-        const d = delays[name];
-        return d?.error ? 1e9 : (d?.ms ?? 1e8);
-      };
-      out.sort((a, b) => speedOf(a.name) - speedOf(b.name));
-    }
-    return out;
-  }, [bySearch, srcOn, regionOn, sort, delays]);
-  const filtered = rows.length !== all.length;
-  const sections = useMemo(() => {
-    const m = new Map<string, { label: string; code?: string; rows: Row[] }>();
-    for (const r of rows) {
-      const key = by === "sub" ? r.source : by === "place" ? r.region : "";
-      const s = m.get(key) ?? {
-        label: by === "sub" ? r.sourceLabel : by === "place" ? r.regionLabel : "",
-        code: by === "place" ? r.code : undefined,
-        rows: [],
-      };
-      s.rows.push(r);
-      m.set(key, s);
-    }
-    const list = [...m.entries()];
-    if (by === "sub" && sort === "default") list.sort((a, b) => (a[0] === MANUAL ? 1 : b[0] === MANUAL ? -1 : a[1].label.localeCompare(b[1].label)));
-    return list;
-  }, [rows, by, sort]);
-
-  // What traffic uses now.
-  const { path, exit } = exitPath(status);
-  const selected = group?.selected;
-  const viaGroup = path.length > 1; // the main group's choice is itself a group
-  const current = exit && exit !== "DIRECT" && exit !== "REJECT" ? exit : undefined;
-  const tagFor = (name: string) =>
-    name !== current ? undefined : selected === name ? t("loc.current") : selected === auto ? t("loc.autoUsing") : t("loc.exitNow");
-
-  const saveNick = async (name: string, label: string) => {
-    setEditing(undefined);
-    const v = draft.trim();
-    const next = v === "" || v === label || v === name ? "" : v;
-    if (next === (nicks[name] ?? "")) return;
-    try {
-      await api.setNickname(name, next);
-      refresh();
-    } catch (e) {
-      toast.fail(e);
-    }
-  };
-  const choose = async (m: string) => {
-    if (!group || group.selected === m) return;
-    try {
-      await api.select(group.name, m);
-      refresh();
-      toast.ok(t("loc.switched", { place: m === auto ? t("home.auto") : placeOf(m, lang, regions[m]?.country, regions[m]?.city).place }));
-    } catch (e) {
-      toast.fail(e);
-    }
-  };
-
-  // Show the current line: clear filters that hide it, open its group,
-  // scroll to it and highlight it for a moment.
-  const listRef = useRef<HTMLDivElement>(null);
-  const locate = () => {
-    if (!current) return;
-    const r = all.find((x) => x.name === current);
-    if (!r) return;
-    if (!rows.some((x) => x.name === current)) clear();
-    const key = by === "sub" ? r.source : by === "place" ? r.region : "";
-    if (folded.has(`${by}:${key}`)) fold(`${by}:${key}`, false);
-    setFlash(current);
-    setTimeout(() => {
-      listRef.current?.querySelector(`[data-line="${CSS.escape(current)}"]`)?.scrollIntoView({ block: "center", behavior: "smooth" });
-    }, 60);
-    setTimeout(() => setFlash(undefined), 1800);
-  };
-
-  const testNames = rows.map((r) => r.name);
-  const cur = current ? all.find((r) => r.name === current) : undefined;
-  const curPlace = current ? (cur ?? { ...placeOf(current, lang, regions[current]?.country, regions[current]?.city), nick: nicks[current] }) : undefined;
-  const curDelay = current ? delays[current] : undefined;
-
-  // A plain function, not a component: an inner component would remount on
-  // every render and the nickname field would lose focus while typing.
-  const row = ({ name, nick, code, place, label, measured, sourceLabel }: Row) => {
-    const d = delays[name];
-    const stale = delayStale(d?.at);
-    const qu = qualityOf(d?.ms, d?.error);
-    const fail = delayFailure(d, t);
-    const tag = tagFor(name);
-    const ip = measured ? regions[name]?.ip : undefined;
-    return (
-      <div
-        key={name}
-        data-line={name}
-        role="button"
-        tabIndex={0}
-        aria-current={tag ? "true" : undefined}
-        onClick={() => editing !== name && choose(name)}
-        onKeyDown={(e) => e.key === "Enter" && editing !== name && choose(name)}
-        className={`group relative flex w-full cursor-pointer items-center gap-4 px-5 py-3.5 text-left transition-colors ${
-          flash === name ? "bg-accent/20" : tag ? currentTint : "hover:bg-fg/[0.03]"
-        }`}
-      >
-        {tag && currentBar}
-        <Flag code={code} size={26} />
-        <div className="min-w-0 flex-1">
-          {editing === name ? (
-            <input
-              autoFocus
-              onFocus={(e) => e.currentTarget.setSelectionRange(e.currentTarget.value.length, e.currentTarget.value.length)}
-              className="field h-7 w-full max-w-sm px-2 text-[14px]"
-              value={draft}
-              maxLength={40}
-              placeholder={label}
-              aria-label={t("loc.nickname")}
-              onClick={(e) => e.stopPropagation()}
-              onChange={(e) => setDraft(e.target.value)}
-              onBlur={() => saveNick(name, label)}
-              onKeyDown={(e) => {
-                e.stopPropagation();
-                if (e.key === "Enter") saveNick(name, label);
-                if (e.key === "Escape") setEditing(undefined);
-              }}
-            />
-          ) : (
-            <div className="flex min-w-0 items-center gap-1.5">
-              <span className="truncate text-[14px] font-medium" title={nick ? label : undefined}>
-                {nick || label}
-              </span>
-              {tag && <CurrentTag>{tag}</CurrentTag>}
-              <button
-                className="shrink-0 rounded p-0.5 text-muted opacity-0 transition-opacity hover:text-fg focus:opacity-100 group-hover:opacity-100"
-                aria-label={t("loc.nickname")}
-                title={t("loc.nickname")}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setDraft(nick || label);
-                  setEditing(name);
-                }}
-              >
-                <Pencil size={12} />
-              </button>
-            </div>
-          )}
-          <div className="truncate text-[12px] text-muted">
-            {place}
-            {ip && <span className="font-mono"> · {ip}</span>} · {measured ? t("loc.measured") : t("loc.guessed")}
-            {by !== "sub" && <span> · {sourceLabel}</span>}
-            {nick && <span> · {label}</span>}
-            {fail?.cause && <span className={stale ? "" : "text-bad"}> · {fail.cause}</span>}
-          </div>
-        </div>
-        {testing.has(name) ? <Loader2 size={14} className="animate-spin text-muted" /> : <Bars q={qu} stale={stale} />}
-        <DelayCell d={d} className="w-20 shrink-0" />
-        <span className={`flex h-5 w-5 items-center justify-center rounded-full ${selected === name ? "bg-accent text-bg" : ""}`}>
-          {selected === name && <Check size={12} strokeWidth={3} />}
-        </span>
-      </div>
-    );
-  };
-
+function Tabs({ value, onChange }: { value: LinesTab; onChange: (v: LinesTab) => void }) {
+  const { t } = useT();
+  const refs = useRef<(HTMLButtonElement | null)[]>([]);
+  const items: [LinesTab, string][] = [
+    ["nodes", t("ln.tabNodes")],
+    ["groups", t("ln.tabGroups")],
+  ];
   return (
-    <>
-      <PageHeader title={t("loc.title")} subtitle={t("loc.subtitle")}>
-        <button className="btn-ghost" disabled={!status?.running || testNames.length === 0} onClick={() => runTest(testNames).catch(toast.fail)}>
-          <RefreshCw size={13} /> {filtered ? t("loc.testN", { n: testNames.length }) : t("loc.test")}
+    <div className="inline-flex rounded-lg bg-fg/[0.06] p-0.5" role="tablist" aria-label={t("ln.tabsLabel")}>
+      {items.map(([v, label], i) => (
+        <button
+          key={v}
+          ref={(el) => (refs.current[i] = el)}
+          type="button"
+          role="tab"
+          aria-selected={value === v}
+          tabIndex={value === v ? 0 : -1}
+          data-lines-tab={v}
+          onClick={() => onChange(v)}
+          onKeyDown={(e) => {
+            if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+            e.preventDefault();
+            const next = items[(i + 1) % items.length][0];
+            onChange(next);
+            refs.current[(i + 1) % items.length]?.focus();
+          }}
+          className={`h-8 whitespace-nowrap rounded-md px-5 text-[13.5px] font-medium transition-all ${value === v ? "bg-panel text-fg shadow-sm" : "text-muted hover:text-fg"}`}
+        >
+          {label}
         </button>
-        <button className="btn-ghost" onClick={() => setDialog("import")}>
-          <ClipboardPaste size={13} /> {t("loc.add")}
-        </button>
-      </PageHeader>
-      <div ref={listRef} className="flex-1 space-y-5 overflow-y-auto px-10 pb-10">
-        {selected === "DIRECT" && members.length > 0 && (
-          <div className="card flex items-center gap-3 border-l-[3px] border-accent p-4 text-[13px]" role="status">
-            <div className="min-w-0 flex-1">
-              <div className="font-medium">{t("loc.directNow")}</div>
-              <div className="mt-0.5 text-[12px] text-muted">{t("loc.directNowHint")}</div>
-            </div>
-          </div>
-        )}
-        {current && curPlace && (
-          <div className="card flex flex-wrap items-center gap-x-4 gap-y-2 border-l-[3px] border-accent px-5 py-4" data-current-card>
-            <CurrentTag>{t("loc.current")}</CurrentTag>
-            <Flag code={curPlace.code} size={24} />
-            <div className="min-w-0 flex-1">
-              <div className="truncate text-[14px] font-semibold">
-                {curPlace.place} · {curPlace.nick || curPlace.label}
-              </div>
-              {viaGroup && <div className="truncate text-[12px] text-muted">{t("loc.currentVia", { chain: [...path, current].join(" → ") })}</div>}
-            </div>
-            <DelayCell d={curDelay} className="shrink-0 text-[12.5px]" empty={<span className="text-muted">{t("loc.notTested")}</span>} />
-            {cur && (
-              <button className="btn-ghost h-8 shrink-0 px-2.5 text-[12.5px]" onClick={locate}>
-                <Crosshair size={13} /> {t("loc.locate")}
-              </button>
-            )}
-          </div>
-        )}
-        {auto && (
-          <button
-            onClick={() => choose(auto)}
-            className={`card flex w-full items-center gap-4 p-5 text-left transition-all ${selected === auto ? "shadow-[0_0_0_1.5px_rgb(var(--accent))]" : "hover:shadow-[0_0_0_1px_rgb(var(--accent2)/0.4)]"}`}
-          >
-            <span className="flex h-10 w-10 items-center justify-center rounded-full bg-soft/30 text-accent">
-              <Sparkles size={18} />
-            </span>
-            <div className="min-w-0 flex-1">
-              <div className="text-[15px] font-semibold">{t("home.auto")}</div>
-              <div className="text-[12px] text-muted">{t("loc.autoBody")}</div>
-            </div>
-            {selected === auto && (
-              <span className="flex h-5 w-5 items-center justify-center rounded-full bg-accent text-bg">
-                <Check size={12} strokeWidth={3} />
-              </span>
-            )}
-          </button>
-        )}
-        {subGroups.map((name) => {
-          const g = status?.groups?.find((x) => x.name === name);
-          const using = g?.now || g?.selected;
-          const on = selected === name;
-          return (
-            <button
-              key={name}
-              data-group-choice={name}
-              onClick={() => choose(name)}
-              className={`card flex w-full items-center gap-4 px-5 py-3.5 text-left transition-all ${on ? "shadow-[0_0_0_1.5px_rgb(var(--accent))]" : "hover:shadow-[0_0_0_1px_rgb(var(--accent2)/0.4)]"}`}
-            >
-              <span className="flex h-8 w-8 items-center justify-center rounded-full bg-fg/[0.06] text-muted">
-                <Layers size={15} />
-              </span>
-              <div className="min-w-0 flex-1">
-                <div className="truncate text-[14px] font-medium">{name}</div>
-                <div className="truncate text-[12px] text-muted">
-                  {t("loc.groupChoice")}
-                  {using && ` · ${t("loc.groupUsing", { name: nicks[using] || using })}`}
-                </div>
-              </div>
-              {on && (
-                <span className="flex h-5 w-5 items-center justify-center rounded-full bg-accent text-bg">
-                  <Check size={12} strokeWidth={3} />
-                </span>
-              )}
-            </button>
-          );
-        })}
-        {members.length > 0 && (
-          <div className="space-y-2.5" data-filters>
-            <SearchField value={q} onChange={setQ} placeholder={t("loc.search")} />
-            {srcOptions.length > 1 && (
-              <FilterChips
-                label={t("loc.filterSource")}
-                value={srcOn}
-                onChange={pickSrc}
-                options={srcOptions.map(([k, label]) => ({ key: k, label, count: srcCounts.get(k) ?? 0 }))}
-              />
-            )}
-            {regionOptions.length > 1 && (
-              <FilterChips
-                label={t("loc.filterRegion")}
-                value={regionOn}
-                onChange={pickRegion}
-                options={regionOptions.map(([k, label]) => ({
-                  key: k,
-                  label: (
-                    <>
-                      {k !== UNKNOWN && <Flag code={k} size={14} />}
-                      {label}
-                    </>
-                  ),
-                  count: regionCounts.get(k) ?? 0,
-                }))}
-              />
-            )}
-            <div className="flex flex-wrap items-center gap-x-5 gap-y-2 pt-1">
-              <div className="flex items-center gap-2">
-                <span className="text-[12px] text-muted">{t("loc.group")}</span>
-                <Segmented
-                  value={by}
-                  options={[
-                    { value: "place" as const, label: t("loc.byPlace") },
-                    { value: "sub" as const, label: t("loc.bySub") },
-                    { value: "none" as const, label: t("loc.noGroup") },
-                  ]}
-                  onChange={pickBy}
-                />
-              </div>
-              <div className="flex items-center gap-2">
-                <span className="text-[12px] text-muted">{t("loc.sort")}</span>
-                <Segmented
-                  value={sort}
-                  options={[
-                    { value: "default" as const, label: t("loc.sortDefault") },
-                    { value: "speed" as const, label: t("loc.sortSpeed") },
-                  ]}
-                  onChange={pickSort}
-                />
-              </div>
-              <div className="ml-auto">
-                <FilterSummary shown={rows.length} total={all.length} onClear={clear} text={t("loc.shown", { n: rows.length, total: all.length })} />
-              </div>
-            </div>
-          </div>
-        )}
-        {members.length > 0 && rows.length === 0 && (
-          <div className="card flex flex-col items-center gap-2 p-8 text-center text-[13px]">
-            <p className="text-muted">{t("loc.noMatch")}</p>
-            <button className="btn-ghost" onClick={clear}>
-              {t("loc.clear")}
-            </button>
-          </div>
-        )}
-        {sections.map(([key, s]) => {
-          const id = `${by}:${key}`;
-          const closed = !!key && folded.has(id);
-          return (
-            // content-visibility: sections off screen are not laid out, so
-            // hundreds of lines scroll and filter smoothly.
-            <section key={id} style={{ contentVisibility: "auto", containIntrinsicSize: `auto ${closed ? 28 : 40 + s.rows.length * 64}px` }}>
-              {key && (
-                <h2 className="mb-2">
-                  <button
-                    className="flex items-center gap-2 text-[13px] font-medium text-muted hover:text-fg"
-                    aria-expanded={!closed}
-                    onClick={() => fold(id, !closed)}
-                  >
-                    <ChevronDown size={14} className={`transition-transform ${closed ? "-rotate-90" : ""}`} />
-                    {s.code && <Flag code={s.code} size={14} />}
-                    {s.label}
-                    <span className="text-[12px] font-normal tabular-nums">{s.rows.length}</span>
-                  </button>
-                </h2>
-              )}
-              {!closed && <div className="card divide-y divide-line/70 overflow-hidden">{s.rows.map((r) => row(r))}</div>}
-            </section>
-          );
-        })}
-        {members.length === 0 && subGroups.length === 0 && (
-          <div className="card flex flex-col items-center gap-3 p-10 text-center">
-            <p className="text-muted">{t("home.welcomeBody")}</p>
-            <div className="flex gap-2">
-              <button className="btn-primary" onClick={() => setDialog("import")}>
-                <ClipboardPaste size={13} /> {t("home.pasteLink")}
-              </button>
-              <button className="btn-ghost" onClick={() => setDialog("sub")}>
-                <Rss size={13} /> {t("home.addSub")}
-              </button>
-            </div>
-          </div>
-        )}
-      </div>
-      {dialog === "import" && (
-        <ImportDialog
-          onClose={() => setDialog(undefined)}
-          onDone={() => (setDialog(undefined), refresh())}
-          onSubscribe={(u) => (setSubURL(u), setDialog("sub"))}
-        />
-      )}
-      {dialog === "sub" && (
-        <AddSubscriptionDialog
-          initialURL={subURL}
-          onClose={() => (setDialog(undefined), setSubURL(""))}
-          onDone={() => (setDialog(undefined), setSubURL(""), refresh())}
-        />
-      )}
-    </>
+      ))}
+    </div>
   );
 }

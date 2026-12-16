@@ -34,6 +34,7 @@ const (
 	ActTUN         = "tun"          // SetTUN(On)
 	ActMode        = "mode"         // SetMode(Mode)
 	ActSelect      = "select"       // Select(Group, Member)
+	ActLinesFrom   = "lines-from"   // SetLinesFrom(Source)
 	ActTest        = "test"         // Test(Group)
 	ActCopy        = "copy"         // put Text on the clipboard
 	ActOpen        = "open"         // show the window, at Page if set
@@ -49,6 +50,7 @@ type Action struct {
 	Member string `json:"member,omitempty"`
 	Text   string `json:"text,omitempty"`
 	Page   string `json:"page,omitempty"`
+	Source string `json:"source,omitempty"` // ActLinesFrom: "", "profile" or "subscription:<name>"
 }
 
 // Item is one menu entry.
@@ -138,6 +140,10 @@ func Build(in Input) Model {
 		add(Item{Kind: Radio, Label: label, Checked: md.id == st.Mode, Action: Action{Kind: ActMode, Mode: md.id}})
 	}
 
+	if it, ok := linesFromItem(st, t); ok {
+		add(sep, it)
+	}
+
 	add(sep)
 	sysOn := st.SystemProxy != nil && st.SystemProxy.Enabled
 	add(Item{Kind: Check, Label: t.sysProxy, Checked: sysOn, Action: Action{Kind: ActSystemProxy, On: !sysOn}})
@@ -169,6 +175,52 @@ func Build(in Input) Model {
 		m.Tooltip = t.off
 	}
 	return m
+}
+
+// linesFromItem is the current subscription: which source the main group
+// takes lines from. Shown when there are subscriptions to choose from.
+func linesFromItem(st api.Status, t text) (Item, bool) {
+	subs := 0
+	for _, src := range st.Sources {
+		if src.Name != "" {
+			subs++
+		}
+	}
+	if subs == 0 || (subs == 1 && len(st.Sources) == 1) {
+		return Item{}, false
+	}
+	label := func(src api.LineSource) string {
+		if src.Name == "" {
+			return t.manual
+		}
+		return src.Name
+	}
+	// Some sources turned off on the Lines page (not one chosen here):
+	// "All" is not what is in use, and choosing it turns them all back on.
+	var in, out int
+	for _, src := range st.Sources {
+		if src.Enabled {
+			in++
+		} else {
+			out++
+		}
+	}
+	some := st.LinesFrom == "" && in > 0 && out > 0
+	current := t.allLines
+	if some {
+		current = t.someLines
+	}
+	sub := Item{Kind: Submenu}
+	sub.Items = append(sub.Items, Item{Kind: Radio, Label: t.allLines, Checked: st.LinesFrom == "" && !some, Action: Action{Kind: ActLinesFrom}})
+	for _, src := range st.Sources {
+		on := st.LinesFrom == src.ID
+		if on {
+			current = label(src)
+		}
+		sub.Items = append(sub.Items, Item{Kind: Radio, Label: fmt.Sprintf("%s (%d)", label(src), src.Lines), Checked: on, Action: Action{Kind: ActLinesFrom, Source: src.ID}})
+	}
+	sub.Label = t.linesFrom + current
+	return sub, true
 }
 
 // tunItem is the enhanced-mode switch: unavailable (greyed, with the
@@ -310,6 +362,20 @@ type text struct {
 	on, off, turnOn, turnOff, sysProxy, tun, tunUnavailable, tunInstall, tunUpgrade string
 	rule, global, direct, byPolicy, moreGroups, allMembers, test, timeout           string
 	copyProxy, open, quit                                                           string
+	linesFrom, allLines, someLines, manual                                          string
+}
+
+// Words is the menu's wording for the commands other menus offer too (the
+// Windows jump list), so the same command reads the same everywhere.
+type Words struct {
+	Rule, Global, Direct string // the modes' names
+	Open, Quit           string // "Open Linker", "Quit Linker"
+}
+
+// WordsFor returns Words in lang, for the app called name.
+func WordsFor(lang i18n.Lang, name string) Words {
+	t := texts(lang, name)
+	return Words{Rule: t.rule, Global: t.global, Direct: t.direct, Open: t.open, Quit: t.quit}
 }
 
 func texts(lang i18n.Lang, name string) text {
@@ -320,6 +386,7 @@ func texts(lang i18n.Lang, name string) text {
 			rule: "規則", global: "全域", direct: "直連", byPolicy: "（網路策略「%s」）",
 			moreGroups: "更多策略群組（%d 個）…", allMembers: "全部 %d 個…", test: "測速", timeout: "逾時",
 			copyProxy: "複製終端機代理指令", open: "開啟 " + name, quit: "結束 " + name,
+			linesFrom: "訂閱：", allLines: "全部", someLines: "部分", manual: "手動新增",
 		}
 	}
 	if lang == i18n.Zh {
@@ -329,6 +396,7 @@ func texts(lang i18n.Lang, name string) text {
 			rule: "规则", global: "全局", direct: "直连", byPolicy: "（网络策略「%s」）",
 			moreGroups: "更多策略组（%d 个）…", allMembers: "全部 %d 个…", test: "测速", timeout: "超时",
 			copyProxy: "复制终端代理命令", open: "打开 " + name, quit: "退出 " + name,
+			linesFrom: "订阅：", allLines: "全部", someLines: "部分", manual: "手动添加",
 		}
 	}
 	return text{
@@ -337,6 +405,7 @@ func texts(lang i18n.Lang, name string) text {
 		rule: "Rule", global: "Global", direct: "Direct", byPolicy: " (network policy “%s”)",
 		moreGroups: "More Policy Groups (%d)…", allMembers: "All %d…", test: "Test Latency", timeout: "timeout",
 		copyProxy: "Copy Terminal Proxy Command", open: "Open " + name, quit: "Quit " + name,
+		linesFrom: "Subscription: ", allLines: "All", someLines: "Some", manual: "Added by hand",
 	}
 }
 

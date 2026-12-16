@@ -10,6 +10,7 @@ import (
 
 	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-box/adapter/outbound"
+	"github.com/sagernet/sing-box/common/interrupt"
 	"github.com/sagernet/sing-box/common/urltest"
 	"github.com/sagernet/sing-box/log"
 	"github.com/sagernet/sing-box/protocol/group"
@@ -31,6 +32,8 @@ type fallbackOptions struct {
 	Interval  badoption.Duration `json:"interval,omitempty"`
 	// Timeout is how long one health check may take.
 	Timeout badoption.Duration `json:"timeout,omitempty"`
+	// Reset pooled internal connections when a DNS bound group moves.
+	InterruptDNSConnections bool `json:"interrupt_dns_connections,omitempty"`
 }
 
 const (
@@ -75,6 +78,8 @@ type fallback struct {
 	checking bool
 	wake     chan struct{}
 	cancel   context.CancelFunc
+	// One generation of pooled internal connections per network, under mu.
+	dnsConns map[string]*interrupt.Group
 }
 
 func newFallback(ctx context.Context, _ adapter.Router, logger log.ContextLogger, tag string, opt fallbackOptions) (adapter.Outbound, error) {
@@ -103,6 +108,11 @@ func newFallback(ctx context.Context, _ adapter.Router, logger log.ContextLogger
 	}
 	if f.timeout <= 0 {
 		f.timeout = fallbackDefaultTimeout
+	}
+	if opt.InterruptDNSConnections {
+		f.dnsConns = map[string]*interrupt.Group{
+			N.NetworkTCP: interrupt.NewGroup(), N.NetworkUDP: interrupt.NewGroup(),
+		}
 	}
 	return f, nil
 }
@@ -192,7 +202,8 @@ func (f *fallback) check(ctx context.Context) {
 			}
 			tag := group.RealTag(ob, "")
 			f.mu.Lock()
-			defer f.mu.Unlock()
+			before := f.dnsPicksLocked()
+			defer f.unlockDNSChange(before)
 			h := &f.health[i]
 			h.tested = true
 			if err != nil {
@@ -244,7 +255,31 @@ func (f *fallback) pickLocked(network string) int {
 
 func slicesContains(list []string, s string) bool { return slices.Contains(list, s) }
 
-func (f *fallback) use(network string) (int, adapter.Outbound) {
+// dnsPicksLocked and unlockDNSChange bracket a change in member health.
+func (f *fallback) dnsPicksLocked() [2]int {
+	if f.dnsConns == nil {
+		return [2]int{}
+	}
+	return [2]int{f.pickLocked(N.NetworkTCP), f.pickLocked(N.NetworkUDP)}
+}
+
+func (f *fallback) unlockDNSChange(before [2]int) {
+	var interrupted []*interrupt.Group
+	if f.dnsConns != nil {
+		for i, network := range []string{N.NetworkTCP, N.NetworkUDP} {
+			if before[i] != f.pickLocked(network) {
+				interrupted = append(interrupted, f.dnsConns[network])
+				f.dnsConns[network] = interrupt.NewGroup()
+			}
+		}
+	}
+	f.mu.Unlock()
+	for _, g := range interrupted {
+		g.Interrupt(false)
+	}
+}
+
+func (f *fallback) use(ctx context.Context, network string) (int, adapter.Outbound, *interrupt.Group) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	wasIdle := time.Since(f.lastUsed) >= f.idle()
@@ -254,15 +289,19 @@ func (f *fallback) use(network string) (int, adapter.Outbound) {
 	}
 	i := f.pickLocked(network)
 	if i < 0 {
-		return -1, nil
+		return -1, nil, nil
 	}
-	return i, f.members[i]
+	if interrupt.IsExternalConnectionFromContext(ctx) {
+		return i, f.members[i], nil
+	}
+	return i, f.members[i], f.dnsConns[network]
 }
 
 // result records the outcome of a connection through member i.
 func (f *fallback) result(ctx context.Context, i int, network string, err error) {
 	f.mu.Lock()
-	defer f.mu.Unlock()
+	before := f.dnsPicksLocked()
+	defer f.unlockDNSChange(before)
 	h := &f.health[i]
 	if err == nil {
 		h.failures = 0
@@ -334,22 +373,42 @@ func (f *fallback) URLTest(ctx context.Context) (map[string]uint16, error) {
 // DialContext implements adapter.Outbound.
 func (f *fallback) DialContext(ctx context.Context, network string, dest M.Socksaddr) (net.Conn, error) {
 	nw := N.NetworkName(network)
-	i, ob := f.use(nw)
+	i, ob, generation := f.use(ctx, nw)
 	if ob == nil {
 		return nil, E.New("missing supported outbound")
 	}
 	conn, err := ob.DialContext(ctx, network, dest)
 	f.result(ctx, i, nw, err)
+	if err == nil && generation != nil {
+		f.mu.Lock()
+		if generation != f.dnsConns[nw] {
+			f.mu.Unlock()
+			_ = conn.Close()
+			return nil, net.ErrClosed
+		}
+		conn = generation.NewConn(conn, false)
+		f.mu.Unlock()
+	}
 	return conn, err
 }
 
 // ListenPacket implements adapter.Outbound.
 func (f *fallback) ListenPacket(ctx context.Context, dest M.Socksaddr) (net.PacketConn, error) {
-	i, ob := f.use(N.NetworkUDP)
+	i, ob, generation := f.use(ctx, N.NetworkUDP)
 	if ob == nil {
 		return nil, E.New("missing supported outbound")
 	}
 	conn, err := ob.ListenPacket(ctx, dest)
 	f.result(ctx, i, N.NetworkUDP, err)
+	if err == nil && generation != nil {
+		f.mu.Lock()
+		if generation != f.dnsConns[N.NetworkUDP] {
+			f.mu.Unlock()
+			_ = conn.Close()
+			return nil, net.ErrClosed
+		}
+		conn = generation.NewPacketConn(conn, false)
+		f.mu.Unlock()
+	}
 	return conn, err
 }

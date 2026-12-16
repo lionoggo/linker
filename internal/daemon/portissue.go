@@ -24,12 +24,13 @@ func portIssue(msg string, p *profile.Profile) *api.StartIssue {
 		return nil
 	}
 	var setting string
-	switch addr {
-	case p.Listen:
-		setting = "listen"
-	case p.BrowserListen:
-		setting = "browser_listen"
-	default:
+	for _, l := range listenSettings(p) {
+		if l[1] != "" && l[1] == addr {
+			setting = l[0]
+			break
+		}
+	}
+	if setting == "" {
 		// Not one of Linker's own listen settings: still a busy port, but
 		// there is no setting to change here.
 		return &api.StartIssue{Reason: "port_in_use", Listen: addr}
@@ -50,7 +51,7 @@ func freeNear(addr string, p *profile.Profile) string {
 	}
 	for i := n + 1; i <= n+50 && i <= 65535; i++ {
 		cand := net.JoinHostPort(host, strconv.Itoa(i))
-		if cand == p.Listen || cand == p.BrowserListen {
+		if linkerPort(p, strconv.Itoa(i)) {
 			continue
 		}
 		ln, err := net.Listen("tcp", cand)
@@ -61,4 +62,14 @@ func freeNear(addr string, p *profile.Profile) string {
 		return cand
 	}
 	return ""
+}
+
+// linkerPort: one of Linker's own ports already uses this port number.
+func linkerPort(p *profile.Profile, port string) bool {
+	for _, l := range listenSettings(p) {
+		if _, lp, err := net.SplitHostPort(l[1]); err == nil && lp == port {
+			return true
+		}
+	}
+	return false
 }

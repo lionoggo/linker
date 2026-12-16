@@ -1,0 +1,14 @@
+/* Linker widgets: Simplified Chinese. Wording follows the app. */
+
+"Connected" = "已连接";
+"Not connected" = "未连接";
+"No line chosen" = "未选择线路";
+"Rule" = "规则";
+"Global" = "全局";
+"Direct" = "直连";
+"On" = "开";
+"Turn Linker On or Off" = "开启或关闭 Linker";
+"Whether Linker is on, and its line. Tap the switch to turn it on or off." = "Linker 是否开启、用的哪条线路。点开关即可开启或关闭。";
+"Turns Linker on or off." = "开启或关闭 Linker。";
+"Open Linker and turn it on once first: iOS asks there to allow its VPN." = "请先打开 Linker 开启一次：iOS 会在那里请你允许 VPN 配置。";
+"The Simulator runs no VPN: turn Linker on in the app." = "模拟器不运行 VPN：请在 App 里开启 Linker。";

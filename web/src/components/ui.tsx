@@ -192,10 +192,17 @@ interface Toast {
   text: string;
   hint?: string;
   raw?: string; // the daemon's own message, on hover, when it was reworded
+  action?: ToastAction;
+}
+// ToastAction is a button in a toast (Undo): the toast stays longer and
+// goes away once it is pressed.
+export interface ToastAction {
+  label: string;
+  run: () => void;
 }
 // info is a notification from Linker (a title and a line), shown a little
-// longer than ok.
-const ToastCtx = createContext<{ ok: (t: string) => void; fail: (e: unknown) => void; info: (title: string, body?: string) => void }>({
+// longer than ok. ok with an action (Undo) also says what it does (hint).
+const ToastCtx = createContext<{ ok: (t: string, more?: { hint?: string; action?: ToastAction }) => void; fail: (e: unknown) => void; info: (title: string, body?: string) => void }>({
   ok: () => {},
   fail: () => {},
   info: () => {},
@@ -207,10 +214,10 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   const push = useCallback((t: Omit<Toast, "id">) => {
     const id = ++seq.current;
     setItems((xs) => [...xs, { ...t, id }]);
-    setTimeout(() => setItems((xs) => xs.filter((x) => x.id !== id)), t.kind === "ok" ? 2500 : 6000);
+    setTimeout(() => setItems((xs) => xs.filter((x) => x.id !== id)), t.action ? 12000 : t.kind === "ok" ? 2500 : 6000);
   }, []);
   const { t } = useT();
-  const ok = useCallback((text: string) => push({ kind: "ok", text }), [push]);
+  const ok = useCallback((text: string, more?: { hint?: string; action?: ToastAction }) => push({ kind: "ok", text, ...more }), [push]);
   const info = useCallback((title: string, body?: string) => push({ kind: "info", text: title, hint: body }), [push]);
   const fail = useCallback(
     (e: unknown) => {
@@ -235,6 +242,17 @@ export function ToastProvider({ children }: { children: ReactNode }) {
           >
             <div className={t.kind === "error" ? "font-medium text-bad" : t.kind === "info" ? "font-medium" : ""}>{t.text}</div>
             {t.hint && <div className="mt-0.5 text-[12px] text-muted">{t.hint}</div>}
+            {t.action && (
+              <button
+                className="btn-ghost mt-2 h-7 px-2.5 text-[12px]"
+                onClick={() => {
+                  setItems((xs) => xs.filter((x) => x.id !== t.id));
+                  t.action?.run();
+                }}
+              >
+                {t.action.label}
+              </button>
+            )}
           </div>
         ))}
       </div>

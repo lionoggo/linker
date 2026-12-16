@@ -82,11 +82,11 @@ func (s *Service) MigrateProfile(req api.ProfileMigration) (api.ProfileMigration
 	defer s.migration.mu.Unlock()
 	p, ok := s.migration.previews[req.PreviewID]
 	if !ok || p.source != req.ID || time.Now().After(p.until) {
-		return api.ProfileMigrationResult{}, errorf(api.CodeConflict, "preview this configuration before importing", "migration preview is missing or expired")
+		return api.ProfileMigrationResult{}, actFirst(errorf(api.CodeConflict, "preview this configuration before importing", "migration preview is missing or expired"))
 	}
 	delete(s.migration.previews, req.PreviewID)
 	if p.fingerprint != fingerprint {
-		return api.ProfileMigrationResult{}, errorf(api.CodeConflict, "preview the updated source configuration again", "source configuration changed after preview")
+		return api.ProfileMigrationResult{}, actFirst(errorf(api.CodeConflict, "preview the updated source configuration again", "source configuration changed after preview"))
 	}
 	out, err := importSource(false)
 	if err != nil {

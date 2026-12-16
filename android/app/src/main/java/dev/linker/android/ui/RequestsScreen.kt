@@ -19,7 +19,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
@@ -35,10 +34,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
@@ -101,6 +96,7 @@ fun RequestsScreen(state: AppState, labels: AppLabels) {
     val scope = rememberCoroutineScope()
     var filter by rememberSaveable { mutableStateOf("all") } // all | active | failed
     var query by rememberSaveable { mutableStateOf("") }
+    var searching by rememberSaveable { mutableStateOf(false) }
     var list by remember { mutableStateOf<List<Request>?>(null) }
     var open by remember { mutableStateOf<Request?>(null) }
     val running = state.status?.running == true
@@ -120,6 +116,7 @@ fun RequestsScreen(state: AppState, labels: AppLabels) {
                         Text(stringResource(R.string.nav_requests), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
                         Text(stringResource(R.string.req_subtitle), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
+                    SearchButton(stringResource(R.string.req_filter)) { searching = true }
                     if (list.orEmpty().any { it.active }) {
                         TextButton(onClick = { scope.launch { state.act { closeConnection(null) } } }) { Text(stringResource(R.string.req_close_all)) }
                     }
@@ -132,15 +129,9 @@ fun RequestsScreen(state: AppState, labels: AppLabels) {
                         }
                     }
                 }
-                val focus = LocalFocusManager.current
-                OutlinedTextField(
-                    value = query, onValueChange = { query = it }, singleLine = true,
-                    // Search filters as people type; the key closes the keyboard.
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                    keyboardActions = KeyboardActions(onSearch = { focus.clearFocus() }),
-                    placeholder = { Text(stringResource(R.string.req_filter)) },
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                if (searching || query.isNotEmpty()) {
+                    SearchField(query, { query = it }, stringResource(R.string.req_filter), onClose = { query = ""; searching = false })
+                }
             }
         }
         val rows = list

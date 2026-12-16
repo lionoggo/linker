@@ -340,7 +340,7 @@ func TestTailscaleBypassIsExplicitAndTUNScoped(t *testing.T) {
 	for _, extra := range []string{"tun: true\n", "tun_preserve_tailscale: true\n"} {
 		m := build(t, base+extra, Options{})
 		b, _ := json.Marshal(m)
-		if strings.Contains(string(b), "100.64.0.0/10") || strings.Contains(string(b), "IPNExtension") {
+		if strings.Contains(string(b), "route_exclude_address") || strings.Contains(string(b), "IPNExtension") {
 			t.Fatal("bypass escaped explicit enhanced-mode opt-in")
 		}
 	}
@@ -418,5 +418,274 @@ rules:
 	o = obs(build(t, y, Options{NoLinkerGroups: true}))
 	if o["LB"]["type"] != "urltest" || o["LB"]["strategy"] != nil {
 		t.Fatalf("old helper: %v", o["LB"])
+	}
+}
+
+func TestGatewayInbounds(t *testing.T) {
+	m := build(t, base+`gateway: {enabled: true, interfaces: [br-lan, wlan0], exclude_mac: ["aa:bb:cc:dd:ee:ff"], dns_listen: "0.0.0.0:1053"}
+dns: {direct: [system], remote: ["https://1.1.1.1/dns-query"]}
+rules:
+  - MATCH,Proxy
+`, Options{})
+	var tun, dnsIn map[string]any
+	for _, in := range m["inbounds"].([]any) {
+		in := in.(map[string]any)
+		switch in["tag"] {
+		case TagTUNIn:
+			tun = in
+		case TagDNSIn:
+			dnsIn = in
+		}
+	}
+	if tun == nil || tun["auto_redirect"] != true || tun["stack"] != "system" || tun["strict_route"] != nil {
+		t.Fatalf("tun %v", tun)
+	}
+	if fmt.Sprint(tun["include_interface"]) != "[br-lan wlan0]" {
+		t.Fatalf("tun interfaces %v", tun)
+	}
+	if m["route"].(map[string]any)["find_neighbor"] != true {
+		t.Fatal("find_neighbor off")
+	}
+	if dnsIn == nil || dnsIn["listen"] != "0.0.0.0" || dnsIn["listen_port"] != float64(1053) {
+		t.Fatalf("dns inbound %v", dnsIn)
+	}
+	hijack, excluded := false, false
+	for _, r := range rules(m) {
+		if r["inbound"] == TagDNSIn && r["action"] == "hijack-dns" {
+			hijack = true
+		}
+		if fmt.Sprint(r["source_mac_address"]) == "[aa:bb:cc:dd:ee:ff]" && r["outbound"] == "DIRECT" {
+			excluded = true
+		}
+	}
+	if !excluded {
+		t.Fatal("exclude_mac is not a DIRECT rule")
+	}
+	if !hijack {
+		t.Fatal("no hijack-dns for the LAN DNS listener")
+	}
+	dns := m["dns"].(map[string]any)
+	servers := map[string]string{}
+	for _, s := range dns["servers"].([]any) {
+		s := s.(map[string]any)
+		servers[s["tag"].(string)] = s["type"].(string)
+	}
+	// The router's own resolver is dnsmasq, which forwards to Linker:
+	// asking "system" would loop.
+	if servers[TagDNSDirect] != "dhcp" || servers[TagDNSFake] != "fakeip" {
+		t.Fatalf("dns servers %v", servers)
+	}
+}
+
+// GeoIP / GeoSite rule sets come from Linker's copy when it has one (the
+// core reloads the file in place), else the core downloads them; either
+// way the result lists them so the daemon can keep copies.
+func TestGeoRuleSetsLocalCopy(t *testing.T) {
+	y := "mode: rule\nlisten: 127.0.0.1:7890\nrules:\n  - GEOIP,CN,DIRECT\n  - MATCH,DIRECT\n"
+	p, err := profile.Parse([]byte(y))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := p.Resolve(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := SingBox(r, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.GeoSets) == 0 || res.GeoSets[0].Tag != "geoip-cn" || !strings.HasSuffix(res.GeoSets[0].URL, "geoip-cn.srs") {
+		t.Fatalf("geo sets: %+v", res.GeoSets)
+	}
+	if js := string(res.JSON()); !strings.Contains(js, `"tag": "geoip-cn"`) || !strings.Contains(js, `"type": "remote"`) {
+		t.Fatalf("without a copy the core downloads it:\n%s", js)
+	}
+	res, err = SingBox(r, Options{RuleSetFiles: map[string]LocalRuleSet{profile.GeoRuleSetName("geoip-cn"): {Path: "/data/geoip-cn.srs", Format: "binary"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	js := string(res.JSON())
+	if !strings.Contains(js, `"path": "/data/geoip-cn.srs"`) || strings.Contains(js, "sing-geoip/rule-set/geoip-cn.srs") {
+		t.Fatalf("with a copy the core loads it:\n%s", js)
+	}
+	if len(res.GeoSets) == 0 || res.GeoSets[0].Tag != "geoip-cn" {
+		t.Fatalf("geo sets with a copy: %+v", res.GeoSets)
+	}
+}
+
+// Extra SOCKS-only and HTTP-only ports: their own inbounds, open to the
+// LAN with allow_lan like the main one; no two ports share a number.
+func TestExtraProxyPorts(t *testing.T) {
+	inbound := func(m map[string]any, tag string) map[string]any {
+		for _, in := range m["inbounds"].([]any) {
+			if in := in.(map[string]any); in["tag"] == tag {
+				return in
+			}
+		}
+		return nil
+	}
+	m := build(t, base+"socks_listen: 127.0.0.1:7892\nhttp_listen: 127.0.0.1:7893\nrules: [\"MATCH,Proxy\"]\n", Options{})
+	socks, h := inbound(m, TagSOCKSIn), inbound(m, TagHTTPIn)
+	if socks == nil || socks["type"] != "socks" || socks["listen"] != "127.0.0.1" || socks["listen_port"] != float64(7892) {
+		t.Fatalf("socks %v", socks)
+	}
+	if h == nil || h["type"] != "http" || h["listen_port"] != float64(7893) {
+		t.Fatalf("http %v", h)
+	}
+	m = build(t, base+"http_listen: \":7893\"\nrules: [\"MATCH,Proxy\"]\n", Options{})
+	if in := inbound(m, TagHTTPIn); in["listen"] != "127.0.0.1" {
+		t.Fatalf("empty host: %v", in)
+	}
+	m = build(t, base+"allow_lan: true\nsocks_listen: 0.0.0.0:7892\nrules: [\"MATCH,Proxy\"]\n", Options{})
+	if in := inbound(m, TagSOCKSIn); in["listen"] != "::" {
+		t.Fatalf("allow_lan: %v", in)
+	}
+	// A phone has no local ports.
+	m = build(t, base+"socks_listen: 127.0.0.1:7892\nhttp_listen: 127.0.0.1:7893\nrules: [\"MATCH,Proxy\"]\n", Options{Platform: PlatformIOS})
+	if inbound(m, TagSOCKSIn) != nil || inbound(m, TagHTTPIn) != nil {
+		t.Fatal("ports on a phone")
+	}
+	for _, y := range []string{
+		"listen: 127.0.0.1:7890\nsocks_listen: 0.0.0.0:7890\n",
+		"socks_listen: 127.0.0.1:7892\nhttp_listen: 127.0.0.1:7892\n",
+		"http_listen: 7893\n",
+		"socks_listen: 0.0.0.0:7892\n",
+		"http_listen: 192.168.1.5:7893\n",
+		"socks_listen: 127.0.0.1:7892\nbrowser_listen: 127.0.0.1:7892\nrules: [\"IN-USER,work,Proxy\", \"MATCH,Proxy\"]\n",
+	} {
+		p, err := profile.Parse([]byte(base + y))
+		if err != nil {
+			t.Fatal(err)
+		}
+		r, err := p.Resolve(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := SingBox(r, Options{}); err == nil {
+			t.Errorf("accepted:\n%s", y)
+		}
+	}
+}
+
+func tunInbound(t *testing.T, m map[string]any) map[string]any {
+	t.Helper()
+	for _, in := range m["inbounds"].([]any) {
+		if in := in.(map[string]any); in["tag"] == TagTUNIn {
+			return in
+		}
+	}
+	t.Fatal("no tun inbound")
+	return nil
+}
+
+// isIPv6Reject: the rule refusing public IPv6 (IPv6 off).
+func isIPv6Reject(r map[string]any) bool {
+	sub, _ := r["rules"].([]any)
+	return r["type"] == "logical" && r["mode"] == "and" && r["action"] == "reject" && len(sub) == 2 &&
+		sub[0].(map[string]any)["ip_version"] == float64(6) &&
+		sub[1].(map[string]any)["ip_is_private"] == true && sub[1].(map[string]any)["invert"] == true
+}
+
+// IPv6 off: names resolve to IPv4 only; connections to public IPv6 are
+// refused right after DNS hijacking (and the gateway's devices left
+// alone), ahead of every other rule: never sent direct. Private and ULA
+// IPv6 go by the rules. Enhanced mode keeps its IPv6 address so IPv6
+// cannot go around the interface; fake IPs have no IPv6 range. Phones
+// have no IPv6 switch: the setting does not apply there.
+func TestIPv6Off(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		y    string
+		opt  Options
+	}{
+		{"desktop", "", Options{}},
+		{"tun", "tun: true\n", Options{TUNDNS: "127.0.0.1:53"}},
+		{"gateway", "gateway: {enabled: true, interfaces: [br-lan], exclude_mac: [\"aa:bb:cc:dd:ee:ff\"]}\n", Options{}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			m := build(t, base+c.y+"ipv6: false\nrules: [\"DOMAIN-SUFFIX,cn,DIRECT\", \"MATCH,Proxy\"]\n", c.opt)
+			if s := m["dns"].(map[string]any)["strategy"]; s != "ipv4_only" {
+				t.Fatalf("strategy %v", s)
+			}
+			rs := rules(m)
+			at := -1
+			for i, r := range rs {
+				if r["ip_version"] != nil {
+					t.Fatalf("a plain ip_version rule refuses private IPv6 too: %v", r)
+				}
+				if isIPv6Reject(r) {
+					at = i
+					break
+				}
+			}
+			if at < 0 {
+				t.Fatal("no IPv6 reject rule")
+			}
+			for _, r := range rs[:at] {
+				if r["action"] != "sniff" && r["action"] != "hijack-dns" && r["source_mac_address"] == nil {
+					t.Fatalf("rule before the IPv6 reject: %v", r)
+				}
+			}
+			if c.name == "gateway" && rs[at-1]["source_mac_address"] == nil {
+				t.Fatalf("the devices left alone come after the IPv6 reject: %v", rs[:at+1])
+			}
+			if c.name != "desktop" {
+				tun := tunInbound(t, m)
+				if !strings.Contains(fmt.Sprint(tun["address"]), "fdfe:") && c.name == "tun" {
+					t.Fatalf("the TUN lost its IPv6 address: %v", tun["address"])
+				}
+				for _, s := range m["dns"].(map[string]any)["servers"].([]any) {
+					if s := s.(map[string]any); s["type"] == "fakeip" && s["inet6_range"] != nil {
+						t.Fatalf("fake IPv6 range: %v", s)
+					}
+				}
+			}
+		})
+	}
+	// ipv6: true as before; and on a phone ipv6: false does nothing.
+	for _, c := range []struct {
+		y   string
+		opt Options
+	}{{"ipv6: true\n", Options{}}, {"ipv6: false\n", Options{Platform: PlatformIOS}}, {"ipv6: false\n", Options{Platform: PlatformAndroid}}} {
+		m := build(t, base+c.y+"rules: [\"MATCH,Proxy\"]\n", c.opt)
+		if m["dns"].(map[string]any)["strategy"] != "prefer_ipv4" {
+			t.Fatalf("%q %s: strategy changed", c.y, c.opt.Platform)
+		}
+		for _, r := range rules(m) {
+			if isIPv6Reject(r) {
+				t.Fatalf("%q %s: IPv6 refused", c.y, c.opt.Platform)
+			}
+		}
+	}
+}
+
+// Enhanced mode's stack, MTU and strict route; phones and the gateway
+// keep their own; bad values are refused.
+func TestTUNOptions(t *testing.T) {
+	m := build(t, base+"tun: true\ntun_stack: gvisor\ntun_mtu: 1500\ntun_strict_route: false\nrules: [\"MATCH,Proxy\"]\n", Options{})
+	tun := tunInbound(t, m)
+	if tun["stack"] != "gvisor" || tun["mtu"] != float64(1500) || tun["strict_route"] != false {
+		t.Fatalf("tun %v", tun)
+	}
+	m = build(t, base+"tun_stack: system\ntun_mtu: 1500\nrules: [\"MATCH,Proxy\"]\n", Options{Platform: PlatformAndroid})
+	if tun := tunInbound(t, m); tun["stack"] != "mixed" || tun["mtu"] != nil {
+		t.Fatalf("phone tun %v", tun)
+	}
+	m = build(t, base+"tun_stack: gvisor\ntun_mtu: 1500\ngateway: {enabled: true, interfaces: [br-lan]}\nrules: [\"MATCH,Proxy\"]\n", Options{})
+	if tun := tunInbound(t, m); tun["stack"] != "system" || tun["mtu"] != nil {
+		t.Fatalf("gateway tun %v", tun)
+	}
+	for _, y := range []string{"tun_stack: lwip\n", "tun_mtu: 1000\n", "tun_mtu: 9001\n"} {
+		p, err := profile.Parse([]byte(base + "tun: true\n" + y))
+		if err != nil {
+			t.Fatal(err)
+		}
+		r, err := p.Resolve(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := SingBox(r, Options{}); err == nil {
+			t.Errorf("accepted %s", y)
+		}
 	}
 }

@@ -100,7 +100,7 @@ func TestLayOverOrder(t *testing.T) {
 		id  string
 		idx int
 	}{{"", 0}, {"b", -1}, {"a", -1}, {"a", -1}, {"", 1}, {"", 2}} {
-		if id, idx := v.layerOf(i); id != want.id || idx != want.idx {
+		if id, idx := v.layerOf(i, profile.OverrideOwner{}); id != want.id || idx != want.idx {
 			t.Fatalf("layerOf(%d) = %q %d", i, id, idx)
 		}
 	}
@@ -351,4 +351,21 @@ func TestTempLayerLeftOutWhenItStopsWorking(t *testing.T) {
 		t.Fatalf("noted %d times", n)
 	}
 	_ = ch
+}
+
+func TestNetworkAuditKeepsEndedLayers(t *testing.T) {
+	s, _, now := newTempService(t)
+	if _, err := s.AddRule(api.RuleAdd{Rule: "IP-CIDR,10.9.0.0/16,DIRECT", Temporary: api.Temporary{For: "30m"}}); err != nil {
+		t.Fatal(err)
+	}
+	// It ran out, and expireTemp has not run yet: an audit's build must
+	// leave it for expireTemp, which also reloads the core.
+	*now = now.Add(time.Hour)
+	s.tailnetInboundProtection(nil)
+	s.mu.Lock()
+	n := len(s.st.Layers)
+	s.mu.Unlock()
+	if n != 1 {
+		t.Fatalf("the audit pruned the ended layer: %d left", n)
+	}
 }

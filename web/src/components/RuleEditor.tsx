@@ -187,20 +187,31 @@ function PolicySelect({ value, types, onChange }: { value: string; types: RuleTy
 
 type Mode = "form" | "text";
 
-// RuleEditor adds a rule (index undefined) or edits the rule at index. The
-// daemon checks every change as it is typed; saving needs a valid rule.
-export function RuleEditor({
+// RuleCheck is the line a RuleForm holds and whether the daemon has found
+// it valid (undefined while it checks).
+export interface RuleCheck {
+  line: string;
+  ok?: boolean;
+}
+
+// RuleForm is the rule input of the Rules page: a form (conditions and
+// where traffic goes) or the line as text, checked by the daemon as it is
+// typed. onCheck hears the line and the verdict; onSubmit is Enter.
+// adding: a new rule (shows hints for new rules).
+export function RuleForm({
   rule,
   index,
   types,
-  onClose,
-  onSaved,
+  adding,
+  onCheck,
+  onSubmit,
 }: {
   rule?: Rule;
   index?: number;
   types: RuleTypes;
-  onClose: () => void;
-  onSaved: (summary: string) => void;
+  adding?: boolean;
+  onCheck: (c: RuleCheck) => void;
+  onSubmit: () => void;
 }) {
   const { t } = useT();
   const toast = useToast();
@@ -215,8 +226,6 @@ export function RuleEditor({
   const [text, setText] = useState(rule?.line ?? formLine);
   const line = mode === "text" ? text.trim() : formLine;
   const [check, setCheck] = useState<{ line: string; res: RuleCheckResult }>();
-  const [busy, setBusy] = useState(false);
-  const [where, setWhere] = useState<"top" | "bottom">("top");
 
   // Check as the user types (debounced): syntax, policy, rule sets.
   useEffect(() => {
@@ -242,11 +251,117 @@ export function RuleEditor({
   };
 
   const current = check?.line === line ? check.res : undefined;
+  const ok = current?.ok;
+  useEffect(() => onCheck({ line, ok }), [line, ok]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  return (
+    <form
+      className="space-y-4"
+      onSubmit={(e) => {
+        e.preventDefault();
+        onSubmit();
+      }}
+    >
+      {!isFinal && (
+        <Segmented
+          value={mode}
+          onChange={switchMode}
+          options={[
+            { value: "form", label: t("rules.modeForm") },
+            { value: "text", label: t("rules.modeText") },
+          ]}
+        />
+      )}
+      {mode === "text" ? (
+        <label className="block">
+          <span className="label">{t("rules.line")}</span>
+          <textarea
+            className="field mt-1.5 h-20 w-full resize-none py-2 font-mono text-[12px] leading-relaxed"
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+            spellCheck={false}
+            autoCapitalize="off"
+            autoFocus
+          />
+        </label>
+      ) : (
+        <>
+          {!isFinal && (
+            <div>
+              <span className="label">{t("rules.when")}</span>
+              <div className="mt-1.5">
+                <CondEditor cond={draft} types={types} depth={0} onChange={(c) => setDraft({ ...draft, ...c })} />
+              </div>
+              {info?.no_resolve && (
+                <label className="mt-2 flex items-center gap-2 text-[12.5px]">
+                  <input type="checkbox" checked={draft.noResolve} onChange={(e) => setDraft({ ...draft, noResolve: e.target.checked })} />
+                  <span>no-resolve</span>
+                  <span className="text-muted">{t("rules.noResolveHint")}</span>
+                </label>
+              )}
+            </div>
+          )}
+          <label className="block">
+            <span className="label">{isFinal ? t("rules.finalGoes") : t("rules.goes")}</span>
+            <div className="mt-1.5">
+              <PolicySelect value={draft.policy} types={types} onChange={(policy) => setDraft({ ...draft, policy })} />
+            </div>
+          </label>
+        </>
+      )}
+      <div className="rounded-lg bg-fg/[0.03] p-3">
+        <div className="selectable break-all font-mono text-[11.5px]">{line || "—"}</div>
+        <div className="mt-1.5 min-h-[18px] text-[12px]" aria-live="polite">
+          {!current ? (
+            <span className="inline-flex items-center gap-1 text-muted">
+              <Loader2 size={12} className="animate-spin" /> {t("rules.checking")}
+            </span>
+          ) : current.ok ? (
+            <span className="inline-flex items-center gap-1 text-good">
+              <CheckCircle2 size={12} /> {t("rules.valid")}
+            </span>
+          ) : (
+            <div className="text-bad">
+              <span className="inline-flex items-center gap-1 font-medium">
+                <AlertCircle size={12} /> {current.error}
+              </span>
+              {current.suggestion && <div className="mt-0.5 font-mono text-[11px] text-muted">{current.suggestion}</div>}
+            </div>
+          )}
+        </div>
+      </div>
+      {adding && draft.type === "SRC-IP-CIDR" && mode === "form" && <div className="text-[12px] text-muted">{t("rules.deviceHint")}</div>}
+    </form>
+  );
+}
+
+// RuleEditor adds a rule (index undefined) or edits the rule at index. The
+// daemon checks every change as it is typed; saving needs a valid rule.
+export function RuleEditor({
+  rule,
+  index,
+  types,
+  onClose,
+  onSaved,
+}: {
+  rule?: Rule;
+  index?: number;
+  types: RuleTypes;
+  onClose: () => void;
+  onSaved: (summary: string) => void;
+}) {
+  const { t } = useT();
+  const toast = useToast();
+  const isFinal = rule?.type === "MATCH";
+  const [check, setCheck] = useState<RuleCheck>({ line: "" });
+  const [busy, setBusy] = useState(false);
+  const [where, setWhere] = useState<"top" | "bottom">("top");
+
   const save = async () => {
-    if (!current?.ok) return;
+    if (!check.ok) return;
     setBusy(true);
     try {
-      const ch = index === undefined ? await api.addRule(line, where === "top" ? 0 : -1) : await api.updateRule(index, line);
+      const ch = index === undefined ? await api.addRule(check.line, where === "top" ? 0 : -1) : await api.updateRule(index, check.line);
       onSaved(changeText(ch, t));
     } catch (e) {
       toast.fail(e);
@@ -272,89 +387,13 @@ export function RuleEditor({
           <button className="btn-ghost" onClick={onClose}>
             {t("route.cancel")}
           </button>
-          <button className="btn-primary" disabled={busy || !current?.ok} onClick={save}>
+          <button className="btn-primary" disabled={busy || !check.ok} onClick={save}>
             {busy && <Loader2 size={13} className="animate-spin" />} {index === undefined ? t("rules.addBtn") : t("rules.save")}
           </button>
         </>
       }
     >
-      <form
-        className="space-y-4"
-        onSubmit={(e) => {
-          e.preventDefault();
-          save();
-        }}
-      >
-        {!isFinal && (
-          <Segmented
-            value={mode}
-            onChange={switchMode}
-            options={[
-              { value: "form", label: t("rules.modeForm") },
-              { value: "text", label: t("rules.modeText") },
-            ]}
-          />
-        )}
-        {mode === "text" ? (
-          <label className="block">
-            <span className="label">{t("rules.line")}</span>
-            <textarea
-              className="field mt-1.5 h-20 w-full resize-none py-2 font-mono text-[12px] leading-relaxed"
-              value={text}
-              onChange={(e) => setText(e.target.value)}
-              spellCheck={false}
-              autoCapitalize="off"
-              autoFocus
-            />
-          </label>
-        ) : (
-          <>
-            {!isFinal && (
-              <div>
-                <span className="label">{t("rules.when")}</span>
-                <div className="mt-1.5">
-                  <CondEditor cond={draft} types={types} depth={0} onChange={(c) => setDraft({ ...draft, ...c })} />
-                </div>
-                {info?.no_resolve && (
-                  <label className="mt-2 flex items-center gap-2 text-[12.5px]">
-                    <input type="checkbox" checked={draft.noResolve} onChange={(e) => setDraft({ ...draft, noResolve: e.target.checked })} />
-                    <span>no-resolve</span>
-                    <span className="text-muted">{t("rules.noResolveHint")}</span>
-                  </label>
-                )}
-              </div>
-            )}
-            <label className="block">
-              <span className="label">{isFinal ? t("rules.finalGoes") : t("rules.goes")}</span>
-              <div className="mt-1.5">
-                <PolicySelect value={draft.policy} types={types} onChange={(policy) => setDraft({ ...draft, policy })} />
-              </div>
-            </label>
-          </>
-        )}
-        <div className="rounded-lg bg-fg/[0.03] p-3">
-          <div className="selectable break-all font-mono text-[11.5px]">{line || "—"}</div>
-          <div className="mt-1.5 min-h-[18px] text-[12px]" aria-live="polite">
-            {!current ? (
-              <span className="inline-flex items-center gap-1 text-muted">
-                <Loader2 size={12} className="animate-spin" /> {t("rules.checking")}
-              </span>
-            ) : current.ok ? (
-              <span className="inline-flex items-center gap-1 text-good">
-                <CheckCircle2 size={12} /> {t("rules.valid")}
-              </span>
-            ) : (
-              <div className="text-bad">
-                <span className="inline-flex items-center gap-1 font-medium">
-                  <AlertCircle size={12} /> {current.error}
-                </span>
-                {current.suggestion && <div className="mt-0.5 font-mono text-[11px] text-muted">{current.suggestion}</div>}
-              </div>
-            )}
-          </div>
-        </div>
-        {index === undefined && draft.type === "SRC-IP-CIDR" && mode === "form" && <div className="text-[12px] text-muted">{t("rules.deviceHint")}</div>}
-      </form>
+      <RuleForm rule={rule} index={index} types={types} adding={index === undefined} onCheck={setCheck} onSubmit={save} />
     </Modal>
   );
 }

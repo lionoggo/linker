@@ -4,6 +4,7 @@ package helper
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -62,5 +63,41 @@ func TestSanitizeSymlinkedHome(t *testing.T) {
 	cfg := `{"route": {"rule_set": [{"type": "local", "tag": "a", "format": "source", "path": "` + f + `"}]}}`
 	if _, err := Sanitize([]byte(cfg), link, t.TempDir()); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// /logs answers the owner (and root) only, like every other helper call:
+// the core's lines can name sites and lines.
+func TestLogsRefuseOtherUsers(t *testing.T) {
+	if runtime.GOOS != "linux" || os.Getuid() != 0 {
+		t.Skip("needs root on Linux to connect as another user")
+	}
+	sock, _ := serve(t, 4242)
+	if err := os.Chmod(sock, 0o666); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(filepath.Dir(sock), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Exit 0: answered; 3: refused (closed, reset or no answer).
+	py := `import socket,sys
+try:
+    s=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM); s.settimeout(3); s.connect(sys.argv[1])
+    s.sendall(b"POST /logs HTTP/1.1\r\nHost: h\r\nContent-Length: 2\r\n\r\n{}")
+    d=s.recv(100)
+except OSError:
+    d=b""
+sys.exit(0 if d.startswith(b"HTTP/1.1 200") else 3)`
+	cmd := exec.Command("python3", "-c", py, sock)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: 65534, Gid: 65534}}
+	var exit *exec.ExitError
+	if err := cmd.Run(); err == nil {
+		t.Fatal("uid 65534 read the logs of a helper owned by uid 4242")
+	} else if !errors.As(err, &exit) || exit.ExitCode() != 3 {
+		t.Fatalf("uid 65534: %v, want refused (exit 3)", err)
+	}
+	// The owner's side (root here) reads them.
+	if _, _, _, err := remote.Dial(sock).Logs(context.Background(), 0, ""); err != nil {
+		t.Fatalf("root: %v", err)
 	}
 }

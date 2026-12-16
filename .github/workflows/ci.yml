@@ -73,9 +73,10 @@ jobs:
 
   ui-smoke:
     # The built UI against a real daemon in Chromium: every page in light
-    # and dark at 1100 and 860 px, plus key interactions. No internet.
+    # and dark at 1100 and 860 px, plus key interactions, as in the app and
+    # then as the LAN web UI behind its sign-in. No internet.
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -103,6 +104,20 @@ jobs:
             ${{ runner.temp }}/ui-smoke/screenshots
             ${{ runner.temp }}/ui-smoke/log.json
             ${{ runner.temp }}/ui-smoke/daemon.log
+          if-no-files-found: ignore
+      - name: The same pages as the LAN web UI (router), behind its sign-in
+        run: node scripts/ui-smoke/smoke.cjs
+        env:
+          UI_SMOKE_WEB: "1"
+          UI_SMOKE_DIR: ${{ runner.temp }}/ui-smoke-web
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ui-smoke-web
+          path: |
+            ${{ runner.temp }}/ui-smoke-web/screenshots
+            ${{ runner.temp }}/ui-smoke-web/log.json
+            ${{ runner.temp }}/ui-smoke-web/daemon.log
           if-no-files-found: ignore
 
   cross:
@@ -247,6 +262,75 @@ jobs:
             ${{ runner.temp }}/tun-e2e/reqs.json
           if-no-files-found: ignore
 
+  openwrt:
+    # OpenWrt packages: build them, then install one in the official OpenWrt
+    # image booted with procd and check the service (scripts/openwrt-package-test.sh).
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Build packages (arm64, armv7, amd64)
+        run: make openwrt
+      - name: Install and run in OpenWrt 24.10
+        run: |
+          OPENWRT_DEPENDS=libc sh scripts/openwrt-package.sh test amd64 bin/openwrt/linker-amd64
+          # The start of the arm64 binary: an ELF this container cannot run
+          # (even where an emulator is registered), packaged as for arm64.
+          head -c 65536 bin/openwrt/linker-arm64 > "$RUNNER_TEMP/linker-arm64-head" && chmod +x "$RUNNER_TEMP/linker-arm64-head"
+          OPENWRT_DEPENDS=libc sh scripts/openwrt-package.sh wrongcpu arm64 "$RUNNER_TEMP/linker-arm64-head"
+          OPENWRT_WRONG_ARCH_IPK=dist/linker_wrongcpu_openwrt_arm64.ipk sh scripts/openwrt-package-test.sh dist/linker_test_openwrt_amd64.ipk
+
+  gateway-e2e:
+    # Router mode end to end: a LAN device behind a "router" namespace whose
+    # traffic Linker captures with TUN and auto_redirect (scripts/gateway-e2e).
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Router mode end to end
+        run: make gateway-e2e GATEWAY_E2E_DIR="$RUNNER_TEMP/gateway-e2e"
+      - name: Make logs readable
+        if: failure()
+        run: sudo chmod -R a+rX "$RUNNER_TEMP/gateway-e2e" || true
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: gateway-e2e-logs
+          path: |
+            ${{ runner.temp }}/gateway-e2e/*.log
+            ${{ runner.temp }}/gateway-e2e/*.json
+            ${{ runner.temp }}/gateway-e2e/*.txt
+          if-no-files-found: ignore
+
+  linux-server-e2e:
+    # `linker server install` on a real systemd machine: the hardened
+    # service, its web UI behind the password, upgrade by reinstalling and
+    # uninstall --purge (scripts/server-e2e).
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Linux server end to end
+        run: make server-e2e SERVER_E2E_DIR="$RUNNER_TEMP/server-e2e"
+      - name: Make logs readable
+        if: failure()
+        run: sudo chmod -R a+rX "$RUNNER_TEMP/server-e2e" || true
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: linux-server-e2e-logs
+          path: |
+            ${{ runner.temp }}/server-e2e/*.log
+            ${{ runner.temp }}/server-e2e/*.json
+            ${{ runner.temp }}/server-e2e/*.txt
+          if-no-files-found: ignore
+
   mac-app:
     runs-on: macos-latest
     steps:
@@ -295,15 +379,16 @@ jobs:
         with:
           go-version-file: go.mod
       - name: GTK 4, WebKitGTK 6.0 and a virtual display
-        run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends libgtk-4-dev libwebkitgtk-6.0-dev xvfb dbus x11-apps imagemagick desktop-file-utils
+        run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends libgtk-4-dev libwebkitgtk-6.0-dev xvfb dbus x11-apps imagemagick desktop-file-utils rpm
       - name: Build
         run: make linux-app
-      - name: Package (.deb, AppImage)
+      - name: Package (.deb, .rpm, AppImage)
         run: |
           tool=$(sh scripts/fetch-appimagetool.sh "$RUNNER_TEMP")
           runtime=$(sh scripts/fetch-appimage-runtime.sh "$RUNNER_TEMP")
           APPIMAGETOOL=$tool APPIMAGE_RUNTIME=$runtime sh scripts/linux-package.sh "$(git describe --tags --always)" ${{ matrix.arch }}
           dpkg-deb -I dist/*.deb
+          rpm -qip dist/*.rpm && rpm -qpR dist/*.rpm
           ls -l dist
           test -f dist/*.AppImage
       - name: Install the .deb and start the app
@@ -313,6 +398,22 @@ jobs:
           echo "user namespaces restricted: $(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null || echo n/a)"
           ls -l /etc/apparmor.d/dev.linker.app
           LINKER_SMOKE_SANDBOX=1 sh scripts/linux-app-smoke.sh linux-app.png
+      - name: The window - silent start at login, lightweight mode
+        run: |
+          sudo apt-get install -y -q --no-install-recommends openbox wmctrl xdotool python3-gi
+          PYTHON_GI=/usr/bin/python3 sh scripts/linux-window-smoke/run.sh
+      - name: Install the .rpm in Fedora and start the app
+        run: sh scripts/rpm-install-test.sh dist/*.rpm
+      - name: Removing the .deb removes the Linker Helper service
+        run: |
+          # As `linker helper install` leaves them (the service is not started here).
+          sudo mkdir -p /usr/local/lib/dev.linker.helper /var/lib/dev.linker.helper
+          sudo cp /usr/lib/linker/linker /usr/local/lib/dev.linker.helper/linker
+          printf '[Service]\nExecStart=/usr/local/lib/dev.linker.helper/linker helper run\n' | sudo tee /etc/systemd/system/dev.linker.helper.service > /dev/null
+          sudo apt-get remove -y -q linker
+          for f in /etc/systemd/system/dev.linker.helper.service /usr/local/lib/dev.linker.helper /var/lib/dev.linker.helper /usr/lib/linker; do
+            if [ -e "$f" ]; then echo "left after remove: $f"; exit 1; fi
+          done
       - uses: actions/upload-artifact@v4
         with:
           name: Linker-linux-${{ matrix.arch }}

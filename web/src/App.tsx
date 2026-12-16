@@ -10,12 +10,11 @@ import {
   FileCode2,
   Globe2,
   House,
-  Layers,
   ListOrdered,
   Network,
   Radio,
   BarChart3,
-  Rss,
+  ScrollText,
   Signpost,
   Settings as Gear,
   Loader2,
@@ -26,20 +25,19 @@ import { QuickLinkConfirm } from "./components/QuickLinkConfirm";
 import { useT } from "./i18n";
 import { PageBoundary } from "./components/PageBoundary";
 import { LogoMark } from "./components/LogoMark";
-import { UpdateNotice } from "./components/Update";
+import { ReleaseNotesDialog, UpdateNotice } from "./components/Update";
 import { speed } from "./format";
 import Home from "./pages/Home";
-import Locations from "./pages/Locations";
+import Locations, { TAB_KEY, type LinesTab } from "./pages/Locations";
 import Apps from "./pages/Apps";
 import Sites from "./pages/Sites";
 import Devices from "./pages/Devices";
 import NetworkAudit from "./pages/NetworkAudit";
 import Overview from "./pages/Overview";
-import Policies from "./pages/Policies";
 import Requests from "./pages/Requests";
+import Logs from "./pages/Logs";
 import Stats from "./pages/Stats";
 import Rules from "./pages/Rules";
-import Subscriptions from "./pages/Subscriptions";
 import Agents from "./pages/Agents";
 import Profile from "./pages/Profile";
 import Backups from "./pages/Backups";
@@ -56,11 +54,10 @@ const main = [
   { id: "settings", label: "nav.settings", icon: Gear, el: Settings },
 ] as const;
 const advanced = [
-  { id: "policies", label: "nav.policies", icon: Layers, el: Policies },
   { id: "requests", label: "nav.requests", icon: Radio, el: Requests },
   { id: "stats", label: "nav.stats", icon: BarChart3, el: Stats },
   { id: "rules", label: "nav.rules", icon: ListOrdered, el: Rules },
-  { id: "subscriptions", label: "nav.subscriptions", icon: Rss, el: Subscriptions },
+  { id: "logs", label: "nav.logs", icon: ScrollText, el: Logs },
   { id: "overview", label: "nav.diagnostics", icon: Activity, el: Overview },
   { id: "backups", label: "backup.title", icon: Archive, el: Backups },
   { id: "profile", label: "nav.profile", icon: FileCode2, el: Profile },
@@ -69,17 +66,34 @@ const advanced = [
 const pages = [...main, ...advanced];
 
 // Advanced pages in small labelled groups, so the expanded list reads as
-// three short sections rather than one long column.
+// two short sections rather than one long column. (Subscriptions and
+// Policy groups are tabs of the Lines page now; Rules joined the
+// configuration pages.)
 const advancedGroups = [
-  { label: "nav.groupRouting", ids: ["policies", "rules", "subscriptions"] },
-  { label: "nav.groupMonitor", ids: ["requests", "stats", "overview", "audit"] },
-  { label: "nav.groupConfig", ids: ["backups", "profile"] },
+  { label: "nav.groupMonitor", ids: ["requests", "stats", "logs", "overview", "audit"] },
+  { label: "nav.groupConfig", ids: ["rules", "backups", "profile"] },
 ] as const;
+
+// Pages that became tabs of the Lines page: their old addresses (a
+// bookmark, goTo from elsewhere) open the tab.
+const moved: Record<string, LinesTab> = { subscriptions: "nodes", policies: "groups" };
+function openMoved(id: string): string {
+  const [page, sub] = id.split(":");
+  const tab = moved[id] ?? (page === "locations" && (sub === "nodes" || sub === "groups") ? sub : undefined);
+  if (!tab) return id;
+  try {
+    localStorage.setItem(TAB_KEY, tab);
+  } catch {
+    // storage unavailable
+  }
+  window.dispatchEvent(new CustomEvent("linker-lines-tab", { detail: tab }));
+  return "locations";
+}
 
 export type PageId = (typeof pages)[number]["id"];
 
 function initialPage(): PageId {
-  const h = location.hash.slice(1) as PageId;
+  const h = openMoved(location.hash.slice(1)) as PageId;
   return pages.some((p) => p.id === h) ? h : "home";
 }
 
@@ -129,7 +143,17 @@ export default function App() {
   useEffect(() => {
     history.replaceState(null, "", `#${page}`);
     const go = (e: Event) => {
-      const id = (e as CustomEvent<PageId>).detail;
+      // "whats-new" (an update notification) opens the release notes over
+      // Settings.
+      if ((e as CustomEvent<string>).detail === "whats-new") {
+        setPage("settings");
+        window.dispatchEvent(new CustomEvent("linker-whats-new"));
+        return;
+      }
+      // Going to the Lines page from elsewhere (Change line, the tray)
+      // opens its Nodes tab: picking a line is what it is for.
+      const detail = (e as CustomEvent<string>).detail;
+      const id = openMoved(detail === "locations" ? "locations:nodes" : detail) as PageId;
       if (advanced.some((p) => p.id === id)) setShowAdvanced(true);
       setPage(id);
     };
@@ -248,6 +272,7 @@ export default function App() {
             {offline ? <Offline /> : <Page />}
           </PageBoundary>
           {!offline && <QuickLinkConfirm />}
+          {!offline && <ReleaseNotesDialog />}
         </div>
       </main>
     </div>

@@ -12,6 +12,11 @@ import (
 )
 
 func exportProfileBackup(ctx context.Context, e *Env) (any, error) {
+	if p := e.Str("file"); p != "" && p != "-" {
+		if err := checkOutputPath(p); err != nil {
+			return nil, err
+		}
+	}
 	var out api.BackupExport
 	if err := call(ctx, e, http.MethodPost, "/v1/profile/backup", api.BackupExportRequest{IncludeSecrets: e.Bool("include-secrets"), BackupID: e.Str("backup")}, &out); err != nil {
 		return nil, err
@@ -22,6 +27,9 @@ func exportProfileBackup(ctx context.Context, e *Env) (any, error) {
 	}
 	if path == "-" {
 		return nil, &api.Error{Code: api.CodeBadRequest, Message: "backup exports require a file, not stdout", Suggestion: "use --file <path>"}
+	}
+	if err := checkOutputPath(path); err != nil {
+		return nil, err
 	}
 	if !dry(e) {
 		if err := backup.WriteFile(path, []byte(out.Data)); err != nil {
@@ -44,7 +52,7 @@ func restoreProfileBackup(ctx context.Context, e *Env) (any, error) {
 	if e.Str("preview") != "" {
 		return nil, &api.Error{Code: api.CodeBadRequest, Message: "--preview is used with --apply"}
 	}
-	req := api.RestorePreviewRequest{BackupID: e.Str("backup")}
+	req := api.RestorePreviewRequest{BackupID: e.Str("backup"), ExpectRevision: e.Str("expect-revision")}
 	if path := e.Str("file"); path != "" {
 		if path == "-" {
 			return nil, &api.Error{Code: api.CodeBadRequest, Message: "restore expects a file path", Suggestion: "use --file <path>"}

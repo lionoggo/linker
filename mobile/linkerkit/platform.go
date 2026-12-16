@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"sync"
 
+	"github.com/chenhg5/linker/internal/core/singbox"
 	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-box/option"
 	tun "github.com/sagernet/sing-tun"
@@ -64,6 +65,12 @@ type InterfaceListener interface {
 	// UpdateDefaultInterface: name is the interface (en0, pdp_ip0, wlan0,
 	// rmnet0), or "" when there is no network.
 	UpdateDefaultInterface(name string, expensive, constrained bool)
+	// UpdateDNSServers: the default network's DNS servers, as a JSON
+	// array of addresses (["192.168.1.1", "fe80::1%wlan0"]). Android: from
+	// LinkProperties.getDnsServers, as Go cannot read the system's
+	// resolvers there; Linker's "local" DNS server asks these. iOS need not
+	// call it (Go asks the system's resolver there).
+	UpdateDNSServers(serversJSON string)
 }
 
 // TunOptions is OpenTun's JSON: what NEPacketTunnelNetworkSettings or
@@ -128,9 +135,25 @@ type platform struct {
 	defIface       *control.Interface
 	expensive      bool
 	constrained    bool
+	dnsServers     []netip.AddrPort
 }
 
-var _ adapter.PlatformInterface = (*platform)(nil)
+var (
+	_ adapter.PlatformInterface = (*platform)(nil)
+	_ singbox.LocalDNS          = (*platform)(nil)
+)
+
+// AnswersLocalDNS implements singbox.LocalDNS: on Android (the platform
+// that protects sockets) the "local" DNS server asks the network's DNS
+// servers the app reports; elsewhere Go's resolver works.
+func (w *platform) AnswersLocalDNS() bool { return w.p.ProtectsSockets() }
+
+// LocalDNSServers implements singbox.LocalDNS.
+func (w *platform) LocalDNSServers() []netip.AddrPort {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return append([]netip.AddrPort(nil), w.dnsServers...)
+}
 
 func newPlatform(p Platform) *platform { return &platform{p: p} }
 
@@ -305,6 +328,38 @@ func (m *monitor) MyInterfaces() []string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return append([]string(nil), m.mine...)
+}
+
+// UpdateDNSServers implements InterfaceListener.
+func (m *monitor) UpdateDNSServers(serversJSON string) {
+	servers, err := parseDNSServers(serversJSON)
+	if err != nil {
+		m.logger.Error(E.Cause(err, "dns servers"))
+		return
+	}
+	m.mu.Lock()
+	m.dnsServers = servers
+	m.mu.Unlock()
+}
+
+// parseDNSServers reads a JSON array of addresses, each on port 53.
+// Zoned IPv6 addresses (fe80::1%wlan0) keep their zone.
+func parseDNSServers(serversJSON string) ([]netip.AddrPort, error) {
+	var list []string
+	if serversJSON != "" {
+		if err := json.Unmarshal([]byte(serversJSON), &list); err != nil {
+			return nil, err
+		}
+	}
+	var out []netip.AddrPort
+	for _, a := range list {
+		ip, err := netip.ParseAddr(a)
+		if err != nil {
+			continue
+		}
+		out = append(out, netip.AddrPortFrom(ip, 53))
+	}
+	return out, nil
 }
 
 // UpdateDefaultInterface implements InterfaceListener.

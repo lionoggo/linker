@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/url"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -193,5 +194,23 @@ func TestPlaceholdersHideSecretsAndStillParse(t *testing.T) {
 	n, _ := ParseURI(roundTripLinks()[0])
 	if n.WithPlaceholders(); n.Password != "p@ss:word" {
 		t.Fatalf("WithPlaceholders changed the original: %q", n.Password)
+	}
+}
+
+// Header values can carry a token: hidden like secrets, but for Host.
+func TestHeadersHiddenButHost(t *testing.T) {
+	n := Node{Name: "a", Type: TypeVLESS, Server: "192.0.2.1", Port: 443, UUID: "u",
+		Transport: &Transport{Type: "ws", Headers: map[string]string{"Host": "cdn.example.com", "Authorization": "Bearer fixture-token"}}}
+	for name, got := range map[string]Node{"redacted": n.Redacted(), "placeholders": n.WithPlaceholders()} {
+		h := got.Transport.Headers
+		if h["Host"] != "cdn.example.com" || h["Authorization"] == "Bearer fixture-token" || h["Authorization"] == "" {
+			t.Errorf("%s: %v", name, h)
+		}
+	}
+	if n.Transport.Headers["Authorization"] != "Bearer fixture-token" {
+		t.Fatal("the original was changed")
+	}
+	if !slices.Contains(n.Secrets(), "Bearer fixture-token") || slices.Contains(n.Secrets(), "cdn.example.com") {
+		t.Fatal(n.Secrets())
 	}
 }

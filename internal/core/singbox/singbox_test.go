@@ -2,6 +2,7 @@ package singbox
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"github.com/chenhg5/linker/internal/testutil"
 	"io"
@@ -10,11 +11,13 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/chenhg5/linker/internal/compile"
+	"github.com/chenhg5/linker/internal/helper"
 	"github.com/chenhg5/linker/internal/netinfo"
 	"github.com/chenhg5/linker/internal/profile"
 	"github.com/chenhg5/linker/internal/ruleset"
@@ -43,7 +46,18 @@ func compileProfile(t *testing.T, y string, opt compile.Options) []byte {
 // TestCheckDefaultAndRichProfiles makes sure every construct the compiler
 // emits is accepted by the embedded sing-box version.
 func TestCheckDefaultAndRichProfiles(t *testing.T) {
+	helperHome := t.TempDir()
 	c := New()
+	checkHelper := func(config []byte) {
+		t.Helper()
+		filtered, err := helper.Sanitize(config, helperHome, t.TempDir())
+		if err != nil {
+			t.Fatal("compiler output rejected by Helper policy:", err)
+		}
+		if err := c.Check(filtered); err != nil {
+			t.Fatal("Helper-filtered compiler output rejected by core:", err)
+		}
+	}
 	def, err := profile.Default().Resolve(nil)
 	if err != nil {
 		t.Fatal(err)
@@ -56,10 +70,13 @@ func TestCheckDefaultAndRichProfiles(t *testing.T) {
 		t.Fatalf("default profile: %v\n%s", err, res.JSON())
 	}
 
+	checkHelper(res.JSON())
 	rich := `
 mode: rule
 listen: 127.0.0.1:17890
 browser_listen: 127.0.0.1:17891
+socks_listen: 127.0.0.1:17892
+http_listen: 127.0.0.1:17893
 dns:
   remote: ["https://dns.google/dns-query"]
   direct: ["223.5.5.5"]
@@ -70,7 +87,22 @@ dns:
     v6.test: "fd00::6"
     old.example.com: new.example.com
     chain.test: router.lan
+  servers:
+    - {name: test-doh, url: "https://192.0.2.25/dns-query", via: DNS Selector}
+    - {name: test-dot, url: "tls://192.0.2.25", via: DNS Selector}
+    - {name: test-doq, url: "quic://192.0.2.25", via: DNS Selector}
+    - {name: test-h3, url: "h3://192.0.2.25", via: DNS Selector}
+    - {name: test-udp, url: "udp://192.0.2.25", via: DNS Selector}
+    - {name: test-tcp, url: "tcp://192.0.2.25", via: DNS Selector}
+    - {name: test-direct, url: "https://192.0.2.25", via: DIRECT}
   policy:
+    - {match: doh.example, resolver: test-doh}
+    - {match: dot.example, resolver: test-dot}
+    - {match: doq.example, resolver: test-doq}
+    - {match: h3.example, resolver: test-h3}
+    - {match: udp.example, resolver: test-udp}
+    - {match: tcp.example, resolver: test-tcp}
+    - {match: direct.example, resolver: test-direct}
     - {match: corp.example.com, server: "10.0.0.53"}
     - {match: "RULE-SET:openai", server: "tls://1.0.0.1"}
     - {match: "RULE-SET:later", server: remote}
@@ -79,6 +111,8 @@ dns:
     - {match: cn, server: direct}
 proxies:
   - uri: "ss://` + "YWVzLTEyOC1nY206cHc" + `@1.2.3.4:8388#SS"
+  - {name: Restored, type: trojan, server: restored.example.com, port: 443, missing_credentials: true, missing_fields: [password]}
+  - {name: Restored SOCKS, type: socks, server: 10.0.0.3, port: 1080, missing_credentials: true, missing_fields: [password, username]}
   - uri: "vless://b831381d-6324-4d53-ad4f-8cda48b30811@us.example.com:443?flow=xtls-rprx-vision&security=reality&sni=www.apple.com&fp=chrome&pbk=0WOx43KCPMbdN4RKzO7dRrfqT0Q3ZCnZ3vOv3fGyO0A&sid=6ba85179&type=tcp#VLESS"
   - uri: "vless://b831381d-6324-4d53-ad4f-8cda48b30811@g.example.com:443?security=tls&type=grpc&serviceName=gun#GRPC"
   - uri: "trojan://pw@t.example.com:443?type=ws&path=%2Fws%3Fed%3D2048&host=t.example.com#TROJAN"
@@ -87,6 +121,9 @@ proxies:
   - {name: VMESS, type: vmess, server: v.example.com, port: 443, uuid: b831381d-6324-4d53-ad4f-8cda48b30811, security: auto, transport: {type: httpupgrade, path: /up, host: v.example.com}, tls: {enabled: true}}
   - {name: SOCKS, type: socks, server: 10.0.0.1, port: 1080}
   - {name: HTTP, type: http, server: 10.0.0.2, port: 8080, username: u, password: p, tls: {enabled: true, sni: proxy.example.com}}
+  - {name: REMOVED BY OVERRIDE, type: socks, server: 10.9.9.9, port: 1080}
+subscriptions:
+  - {name: none yet, url: "https://example.com/sub"}
 rule_sets:
   - {name: ads, url: "https://example.com/ads.srs"}
   - {name: openai, url: "https://example.com/OpenAI.list", format: list, interval: 12h}
@@ -95,16 +132,22 @@ groups:
   - {name: Proxy, type: select, proxies: [Auto, SS, VLESS, DIRECT, REJECT]}
   - {name: Auto, type: url-test, proxies: [SS, VLESS, GRPC, TROJAN, HY2, TUIC, VMESS], interval: 10m, tolerance: 80}
   - {name: Backup, type: fallback, proxies: [SOCKS, HTTP], interval: 1h, timeout: 3000}
+  - {name: DNS Fallback, type: fallback, proxies: [SOCKS, SS]}
+  - {name: DNS Selector, type: select, proxies: [DNS Fallback, SS, REJECT]}
   - {name: Smart, type: smart, proxies: [SOCKS, HTTP], interval: 1h, timeout: 3000}
   - {name: Everything, type: url-test, include_all: true}
   - {name: Fastest, type: select, include_all: true, pick: speed}
-  - {name: "App: Slack", type: select, include_all: true, proxies: [DIRECT, Proxy, Fastest]}
+  - {name: "App: Slack", type: select, include_all: true, proxies: [DIRECT, Proxy, Fastest, Auto all, Auto JP]}
   - {name: Auto US, type: url-test, country: US}
+  - {name: Auto all, type: smart, include_all: true}
+  - {name: Auto JP, type: smart, country: JP}
   - {name: Spread, type: load-balance, proxies: [SS, TROJAN, Auto]}
   - {name: Sticky, type: load-balance, strategy: consistent-hashing, proxies: [VLESS, GRPC], url: "https://cp.cloudflare.com", interval: 3m}
+  - {name: Deleted by override, type: select, proxies: [DIRECT]}
 via:
   SOCKS: TROJAN
   HTTP: Sticky
+  Restored: SS # a block outbound takes no detour
 rules:
   - DOMAIN-SUFFIX,example.net,Spread
   - DOMAIN-SUFFIX,example.edu,HTTP
@@ -151,6 +194,35 @@ rules:
   - GEOIP,cn,DIRECT
   - GEOIP,private,DIRECT
   - MATCH,Proxy
+overrides:
+  - name: Every override kind
+    scope: all
+    nodes:
+      remove: ["^REMOVED BY OVERRIDE$"]
+      patch:
+        - {match: "^HTTP$", set: {tls.sni: other.example.com, tls.alpn: [h2], tls.insecure: true}}
+        - {match: "^TROJAN$", set: {transport.host: cdn.example.com, transport.path: /alt, tls.fingerprint: chrome}}
+        - {match: "^HY2$", set: {up_mbps: 20, down_mbps: 100}}
+        - {match: "^TUIC$", set: {congestion: cubic, udp_relay_mode: quic, heartbeat: 10s}}
+        - {match: "^VMESS$", via: SOCKS}
+      add:
+        - {name: Added, type: trojan, server: added.example.com, port: 443, password: pw, tls: {enabled: true}}
+    groups:
+      delete: [Deleted by override]
+      prepend: [{name: Override first, type: url-test, proxies: [Added, SS]}]
+      append: [{name: Override last, type: select, proxies: [Added, Override first]}]
+      members:
+        Proxy: {append: [Override last], delete: [REJECT]}
+    rules:
+      prepend: ["DOMAIN-SUFFIX,override.example,Override last"]
+      append: ["DOMAIN-SUFFIX,late.example,Override first"]
+      delete: ["DOMAIN,example.org,DIRECT"]
+  - name: One subscription
+    scope: subscription:none yet
+    nodes:
+      add: [{name: Added for the subscription, type: socks, server: 10.8.8.8, port: 1080}]
+    rules:
+      prepend: ["DOMAIN-SUFFIX,sub-scoped.example,Added for the subscription"]
 `
 	rich = strings.Replace(rich, "proxies:\n", "proxies:\n"+protocolProxies(t), 1)
 	rich = strings.Replace(rich, "  - {name: Proxy, type: select, proxies: [Auto, SS, VLESS, DIRECT, REJECT]}",
@@ -163,19 +235,46 @@ rules:
 	if err != nil {
 		t.Fatal(err)
 	}
-	listPath := filepath.Join(t.TempDir(), "openai.json")
+	listPath := filepath.Join(helperHome, "openai.json")
 	if err := os.WriteFile(listPath, list.Data, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	asnPath := filepath.Join(t.TempDir(), "asn.json")
+	// Linker's copies of GeoIP / GeoSite data (.srs) replace the core's
+	// own download of them.
+	geoBin, err := ruleset.CompileBinary(ruleset.Set{Rules: []ruleset.SetRule{{Port: []uint16{1}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	geoPath := filepath.Join(helperHome, "geosite-cn.srs")
+	if err := os.WriteFile(geoPath, geoBin, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	asnPath := filepath.Join(helperHome, "asn.json")
 	if err := os.WriteFile(asnPath, []byte(`{"version":2,"rules":[{"ip_cidr":["1.1.1.0/24","2606:4700::/32"]}]}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	network := &netinfo.Snapshot{Interface: "en0", Type: "wifi", SSID: "Office-Test", Gateway: netip.MustParseAddr("192.168.1.1"), Addrs: []netip.Prefix{netip.MustParsePrefix("192.168.1.22/24")}}
 	b := compileProfile(t, rich, compile.Options{Network: network, Selected: map[string]string{"Proxy": "VLESS"}, CacheFile: filepath.Join(t.TempDir(), "cache.db"), Controller: "127.0.0.1:19999", Secret: "s",
-		RuleSetFiles: map[string]compile.LocalRuleSet{"openai": {Path: listPath, Format: list.Format}, profile.ASNRuleSetName("13335"): {Path: asnPath, Format: "source"}}})
+		RuleSetFiles: map[string]compile.LocalRuleSet{"openai": {Path: listPath, Format: list.Format}, profile.ASNRuleSetName("13335"): {Path: asnPath, Format: "source"},
+			profile.GeoRuleSetName("geosite-cn"): {Path: geoPath, Format: "binary"}}})
 	if err := c.Check(b); err != nil {
 		t.Fatalf("rich profile: %v\n%s", err, b)
+	}
+	checkHelper(b)
+	if geoJSON, _ := json.Marshal(geoPath); !strings.Contains(string(b), `"path": `+string(geoJSON)) {
+		t.Fatalf("rich profile: the GeoSite copy is not used:\n%s", b)
+	}
+	// The overrides reached the core's configuration.
+	for _, want := range []string{`"added.example.com"`, `"Override first"`, `"Override last"`, `"override.example"`, `"late.example"`, `"cdn.example.com"`,
+		`"server_name": "other.example.com"`, `"udp_relay_mode": "quic"`, `"10.8.8.8"`, `"sub-scoped.example"`} {
+		if !strings.Contains(string(b), want) {
+			t.Fatalf("rich profile: override result %s missing", want)
+		}
+	}
+	for _, gone := range []string{`"10.9.9.9"`, `"Deleted by override"`, `"example.org"`} {
+		if strings.Contains(string(b), gone) {
+			t.Fatalf("rich profile: %s should have been removed by an override", gone)
+		}
 	}
 	// Enhanced mode: the TUN inbound, and DHCP for the "system" resolver.
 	tun := strings.Replace(rich, "mode: rule", "mode: rule\ntun: true", 1)
@@ -187,6 +286,19 @@ rules:
 	if err := c.Check(tb); err != nil {
 		t.Fatalf("tun profile: %v\n%s", err, tb)
 	}
+	// Advanced enhanced-mode options and IPv6 off, through the real core,
+	// for each stack.
+	for _, stack := range []string{"system", "gvisor", "mixed"} {
+		y := strings.Replace(tun, "mode: rule", "mode: rule\nipv6: false\ntun_stack: "+stack+"\ntun_mtu: 1500\ntun_strict_route: false\n"+`fake_ip_filter: ["+.corp.example", ".sub.example", "time.apple.com", "*.printers.example", "geosite:apple", "rule-set:openai"]`, 1)
+		ab := compileProfile(t, y, compile.Options{Network: network, TUNDNS: "127.0.0.1:53", RuleSetFiles: map[string]compile.LocalRuleSet{profile.ASNRuleSetName("13335"): {Path: asnPath, Format: "source"}}})
+		if !strings.Contains(string(ab), `"ip_version": 6`) || !strings.Contains(string(ab), `"stack": "`+stack+`"`) || !strings.Contains(string(ab), `"mtu": 1500`) {
+			t.Fatalf("advanced tun profile (%s):\n%s", stack, ab)
+		}
+		if err := c.Check(ab); err != nil {
+			t.Fatalf("advanced tun profile (%s): %v\n%s", stack, err, ab)
+		}
+	}
+	checkHelper(tb)
 	for _, mode := range []string{"rule", "global", "direct"} {
 		y := strings.Replace(tun, "mode: rule", "mode: "+mode+"\ntun_preserve_tailscale: true", 1)
 		if err := c.Check(compileProfile(t, y, compile.Options{Network: network, TUNDNS: "127.0.0.1:53", RuleSetFiles: map[string]compile.LocalRuleSet{profile.ASNRuleSetName("13335"): {Path: asnPath, Format: "source"}}})); err != nil {
@@ -222,6 +334,16 @@ rules:
 			t.Fatalf("Android %s profile: %v\n%s", perApp, err, ab)
 		}
 	}
+	// A router's LAN capture (profile gateway). sing-box accepts
+	// auto_redirect on Linux only, and gateway is for Linux routers (the
+	// daemon refuses it elsewhere); internal/compile checks its JSON on
+	// every platform.
+	if runtime.GOOS == "linux" {
+		gw := strings.Replace(rich, "mode: rule", "mode: rule\ngateway: {enabled: true, interfaces: [br-lan], exclude_mac: [\"aa:bb:cc:dd:ee:ff\"]}", 1)
+		if err := c.Check(compileProfile(t, gw, compile.Options{})); err != nil {
+			t.Fatalf("gateway: %v", err)
+		}
+	}
 	for _, mode := range []string{"global", "direct"} {
 		y := strings.Replace(rich, "mode: rule", "mode: "+mode, 1)
 		if err := c.Check(compileProfile(t, y, compile.Options{})); err != nil {
@@ -233,17 +355,47 @@ rules:
 // startServer runs a separate sing-box with a Shadowsocks inbound.
 func startServer(t *testing.T, port int, password string) *Core {
 	t.Helper()
+	s, err := tryServer(port, password)
+	if err != nil {
+		t.Fatalf("server: %v", err)
+	}
+	t.Cleanup(func() { _ = s.Stop() })
+	return s
+}
+
+func tryServer(port int, password string) (*Core, error) {
 	cfg := fmt.Sprintf(`{
   "log": {"level": "error"},
   "inbounds": [{"type": "shadowsocks", "listen": "127.0.0.1", "listen_port": %d, "method": "aes-128-gcm", "password": %q}],
   "outbounds": [{"type": "direct"}]
 }`, port, password)
 	s := New()
-	if err := s.Start([]byte(cfg)); err != nil {
-		t.Fatalf("server: %v", err)
+	return s, s.Start([]byte(cfg))
+}
+
+// serverOnFreePort starts a Shadowsocks server on a free port and returns
+// the port. Test packages run at the same time, so a port FreePort found
+// can be taken before the server binds it: then it tries another.
+func serverOnFreePort(t *testing.T, password string) (int, *Core) {
+	t.Helper()
+	for try := 0; ; try++ {
+		port := freePort(t)
+		s, err := tryServer(port, password)
+		if err == nil {
+			t.Cleanup(func() { _ = s.Stop() })
+			return port, s
+		}
+		if try >= 3 || !portBusy(err) {
+			t.Fatalf("server: %v", err)
+		}
 	}
-	t.Cleanup(func() { _ = s.Stop() })
-	return s
+}
+
+// portBusy reports a listen that failed because the port was taken
+// (Unix and Windows wording).
+func portBusy(err error) bool {
+	m := err.Error()
+	return strings.Contains(m, "address already in use") || strings.Contains(m, "Only one usage of each socket address")
 }
 
 func get(t *testing.T, proxyPort int, target string) (string, error) {
@@ -275,8 +427,7 @@ func TestEndToEndShadowsocks(t *testing.T) {
 	}))
 	defer backend.Close()
 
-	ssPort := freePort(t)
-	startServer(t, ssPort, "e2e-secret")
+	ssPort, _ := serverOnFreePort(t, "e2e-secret")
 	mixed := freePort(t)
 	y := fmt.Sprintf(`
 mode: rule

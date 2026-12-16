@@ -33,7 +33,7 @@ var DefaultSites = []api.Site{
 // whether it answered and how long the first response took.
 func (s *Service) CheckSites(ctx context.Context, sites []api.Site) ([]api.SiteResult, error) {
 	if !s.core.Running() {
-		return nil, errorf(api.CodeUnavailable, "turn Linker on first", "Linker is off")
+		return nil, actFirst(errorf(api.CodeUnavailable, "turn Linker on first", "Linker is off"))
 	}
 	if len(sites) == 0 {
 		sites = DefaultSites

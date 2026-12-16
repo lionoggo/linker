@@ -43,6 +43,16 @@ func dnsKind(r map[string]any) string {
 
 func toString(v any) string { s, _ := v.(string); return s }
 
+func TestTailscaleOptionPreservesRemoteLoopbackDetour(t *testing.T) {
+	for _, preserve := range []bool{false, true} {
+		cfg := build(t, base+fmt.Sprintf("tun_preserve_tailscale: %t\nrules: ['MATCH,Proxy']\ndns: {remote: ['127.0.0.1']}\n", preserve), Options{Platform: PlatformDarwin})
+		remote := cfg["dns"].(map[string]any)["servers"].([]any)[1].(map[string]any)
+		if remote["detour"] != "Proxy" {
+			t.Fatalf("Tailscale setting changed the ordinary DNS detour: %v", remote)
+		}
+	}
+}
+
 const dnsProfile = `
 dns:
   remote: [https://1.1.1.1/dns-query]
@@ -169,6 +179,113 @@ func TestDNSPolicyServers(t *testing.T) {
 	}
 	if !strings.Contains(mustJSON(t, m["route"]), `"tag":"geosite-apple"`) {
 		t.Fatalf("geosite-apple not defined in direct mode:\n%s", mustJSON(t, m["route"]))
+	}
+}
+
+func TestNamedDNSPolicyCompilesIndependentOutbound(t *testing.T) {
+	const y = `
+dns:
+  direct: [system]
+  remote: [https://192.0.2.10/dns-query]
+  servers:
+    - {name: protected-doh, url: "https://192.0.2.11/private%%2Fpath", via: Protected}
+    - {name: direct-doh, url: "https://192.0.2.12/dns-query", via: DIRECT}
+    - {name: tail, url: "udp://100.100.100.100", via: DIRECT}
+  policy:
+    - {match: tail.test, resolver: tail}
+    - {match: corp.test, server: "10.0.0.53"}
+    - {match: service.test, resolver: protected-doh}
+    - {match: local.test, resolver: direct-doh}
+tun_preserve_tailscale: true
+proxies:
+  - {name: A, type: http, server: 192.0.2.1, port: 1080}
+  - {name: B, type: http, server: 192.0.2.2, port: 1080}
+groups:
+  - {name: Protected, type: select, proxies: [A, REJECT]}
+rules:
+  - DOMAIN-SUFFIX,service.test,Protected
+  - MATCH,%s
+`
+	for _, final := range []string{"DIRECT", "B"} {
+		m := build(t, fmt.Sprintf(y, final), Options{Platform: PlatformDarwin})
+		byTag := map[string]obj{}
+		for _, raw := range m["dns"].(obj)["servers"].([]any) {
+			s := raw.(obj)
+			byTag[s["tag"].(string)] = s
+		}
+		protected := byTag[TagDNSResolver+"protected-doh"]
+		direct, tail := byTag[TagDNSResolver+"direct-doh"], byTag[TagDNSResolver+"tail"]
+		if protected["type"] != "https" || protected["detour"] != "Protected" || protected["path"] != "/private%2Fpath" ||
+			protected["domain_resolver"] != nil || direct["detour"] != nil || tail["detour"] != nil || tail["type"] != TypeTailscaleDNS ||
+			byTag[TagDNSPolicy+"1"]["detour"] != nil {
+			t.Fatal("named resolver lost its independent transport, detour or path")
+		}
+		rs := dnsRules(m)
+		if rule := rs[2]; rule["action"] != "route" || rule["server"] != TagDNSResolver+"protected-doh" ||
+			rule["disable_cache"] != true || rule["disable_optimistic_cache"] != true || rule["rewrite_ttl"] != float64(0) {
+			t.Fatalf("a protected DNS policy must choose a single terminal route, without cached answers: %v", rule)
+		}
+		if !strings.Contains(mustJSON(t, m["route"]), `"action":"resolve"`) ||
+			!strings.Contains(mustJSON(t, m["route"]), `"server":"dns-resolver-protected-doh"`) ||
+			m["route"].(obj)["default_domain_resolver"].(obj)["server"] != TagDNSDirect {
+			t.Fatal("connection lookup did not explicitly use the resolver, or changed the bootstrap resolver")
+		}
+	}
+}
+
+func TestNamedDNSRequiresPolicyListData(t *testing.T) {
+	const y = `
+dns:
+  servers: [{name: work, url: "https://192.0.2.1/dns-query", via: REJECT}]
+  policy:
+    - {match: "RULE-SET:work", resolver: work}
+rule_sets:
+  - {name: work, url: "https://example.test/list", format: list}
+`
+	p, err := profile.Parse([]byte(y))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := p.Resolve(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SingBox(r, Options{}); err == nil || !strings.Contains(err.Error(), "download DNS rule set") {
+		t.Fatalf("an empty rule-set stand-in would permit DNS fallback: %v", err)
+	}
+	if _, err := SingBox(r, Options{RuleSetFiles: map[string]LocalRuleSet{"work": {Path: "/test/work.json", Format: "source"}}}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestNamedDNSRejectsOverlappingHostsAlias(t *testing.T) {
+	const y = `
+dns:
+  hosts: {%s}
+  servers: [{name: work, url: "https://192.0.2.1/dns-query", via: REJECT}]
+  policy: [{match: bound.test, resolver: work}]
+`
+	for _, tc := range []struct {
+		hosts string
+		ok    bool
+	}{
+		{`alias.bound.test: upstream.bound.test`, false},
+		{`local.test: upstream.bound.test`, false},
+		{`"*.test": other.invalid`, false},
+		{`local.test: other.invalid`, true},
+		{`alias.bound.test: "192.0.2.9"`, true},
+	} {
+		p, err := profile.Parse([]byte(fmt.Sprintf(y, tc.hosts)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		r, err := p.Resolve(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = SingBox(r, Options{}); (err == nil) != tc.ok || err != nil && !strings.Contains(err.Error(), "hosts alias") {
+			t.Fatalf("alias validation for %s: %v", tc.hosts, err)
+		}
 	}
 }
 
@@ -324,5 +441,69 @@ func TestPolicyResolveOnlyForDirect(t *testing.T) {
 	y = base + "dns: {policy: [{match: cn, server: direct}]}\nrules: ['MATCH,DIRECT']\n"
 	if got := resolves(rules(build(t, y, Options{}))); len(got) != 0 {
 		t.Fatalf("direct-only policy: %v", got)
+	}
+}
+
+// fake_ip_filter names get real answers: their rules come with the
+// built-in local names, ahead of the fake IP rule; each kind compiles to
+// its matcher; without Fake IP they add nothing.
+func TestFakeIPFilterRules(t *testing.T) {
+	y := base + `tun: true
+rule_sets:
+  - {name: lan-names, url: "https://example.com/lan.list", format: list}
+fake_ip_filter: ["+.corp.example", ".sub.example", "time.apple.com", "*.printers.example", "geosite:apple", "rule-set:lan-names"]
+rules: ["MATCH,Proxy"]
+`
+	m := build(t, y, Options{})
+	rs := m["dns"].(map[string]any)["rules"].([]any)
+	local, names, sets, fake := -1, -1, -1, -1
+	for i, r := range rs {
+		r := r.(map[string]any)
+		s := fmt.Sprint(r)
+		switch {
+		case strings.Contains(s, "home.arpa"):
+			local = i
+		case r["domain"] != nil && strings.Contains(s, "time.apple.com"):
+			names = i
+			if fmt.Sprint(r["domain_suffix"]) != "[corp.example .sub.example]" || fmt.Sprint(r["domain_regex"]) != `[^[^.]+\.printers\.example$]` || r["server"] != TagDNSDirect {
+				t.Fatalf("names rule %v", r)
+			}
+		case r["rule_set"] != nil && strings.Contains(s, "lan-names"):
+			sets = i
+			if !strings.Contains(s, "geosite-apple") || r["server"] != TagDNSDirect {
+				t.Fatalf("sets rule %v", r)
+			}
+		case r["server"] == TagDNSFake && fake < 0 && r["query_type"] != nil && r["domain_suffix"] == nil && r["domain"] == nil:
+			fake = i
+		}
+	}
+	if !(local >= 0 && local < names && names < sets && sets < fake) {
+		t.Fatalf("order: local %d, names %d, sets %d, fake %d\n%v", local, names, sets, fake, rs)
+	}
+	// A rule-set entry warns that its IP-CIDR entries can't match DNS.
+	p, _ := profile.Parse([]byte(y))
+	r, _ := p.Resolve(nil)
+	res, err := SingBox(r, Options{})
+	if err != nil || !strings.Contains(strings.Join(res.Warnings, "\n"), "rule set lan-names apply; IP-CIDR") {
+		t.Fatalf("warnings %v, %v", res.Warnings, err)
+	}
+	// Without Fake IP: nothing.
+	m = build(t, base+"fake_ip_filter: [\"+.corp.example\"]\nrules: [\"MATCH,Proxy\"]\n", Options{})
+	if strings.Contains(fmt.Sprint(m["dns"]), "corp.example") {
+		t.Fatal("a filter without Fake IP")
+	}
+	// A bad entry or an unknown rule set is refused.
+	for _, f := range []string{`["exa mple"]`, `["rule-set:nope"]`} {
+		p, err := profile.Parse([]byte(base + "tun: true\nfake_ip_filter: " + f + "\n"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		r, err := p.Resolve(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := SingBox(r, Options{}); err == nil {
+			t.Errorf("accepted %s", f)
+		}
 	}
 }

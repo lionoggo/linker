@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"github.com/sagernet/sing-box/common/trafficcontrol"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	box "github.com/sagernet/sing-box"
@@ -37,10 +38,19 @@ type Core struct {
 	closed *closedLog // numbers totals' closed connections (ClosedConnections)
 	notes  *connNotes // failure reasons and direct destinations (noteTracker)
 	ctx    context.Context
+	dnsVia map[string]string // named DNS transports and their detours
 	// platform, when set, is the host's platform interface (the iOS
 	// Packet Tunnel): it opens the TUN interface and watches the default
 	// network for the core.
 	platform adapter.PlatformInterface
+	// sink receives the core's log lines (SetLogSink).
+	sink atomic.Pointer[func(core.LogLine)]
+	// logRank is the least important log level passed to sink.
+	logRank atomic.Int32
+	// probeTest is set by tests only (probe.go).
+	probeTest *probeHook
+	// tn watches the config's tailnet endpoint, when it has one (tailnet.go).
+	tn *tailnetWatch
 }
 
 var _ core.Core = (*Core)(nil)
@@ -64,22 +74,40 @@ func parse(ctx context.Context, config []byte) (option.Options, error) {
 	if err != nil {
 		return option.Options{}, fmt.Errorf("sing-box config: %w", err)
 	}
+	if err := prepareNamedDNSRuleSets(ctx, &opts); err != nil {
+		return option.Options{}, err
+	}
 	return opts, nil
 }
 
 // Check implements core.Core: it parses the config and builds (but does
 // not start) a box, which catches unknown fields and bad references.
 func (c *Core) Check(config []byte) error {
+	_, err := c.CheckRules(config)
+	return err
+}
+
+// CheckRules implements core.RuleChecker: Check, and the text of each
+// route rule as Connections reports it (cleanRule).
+func (c *Core) CheckRules(config []byte) ([]string, error) {
+	core.ClearTailscaleEnv()
 	ctx, cancel := context.WithCancel(c.baseContext())
 	defer cancel()
 	opts, err := parse(ctx, config)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	b, err := box.New(box.Options{Options: opts, Context: ctx})
 	if err != nil {
-		return fmt.Errorf("sing-box: %w", err)
+		return nil, fmt.Errorf("sing-box: %w", err)
 	}
+	var names []string
+	for _, r := range b.Router().Rules() {
+		names = append(names, cleanRule(r.String()))
+	}
+	// Start enforces this too, but only after the running core is stopped:
+	// catch it here, while the previous core still serves.
+	routeErr := prepareNamedDNSRouting(b.Router(), opts)
 	// A WireGuard endpoint builds its network stack when created but
 	// registers the stack's cleanup only when it starts, and a checked
 	// box never starts: run just that registration and clean up, or every
@@ -92,7 +120,13 @@ func (c *Core) Check(config []byte) error {
 	}
 	err = b.Close()
 	_ = scope.Close()
-	return err
+	if err != nil {
+		return nil, err
+	}
+	if routeErr != nil {
+		return nil, routeErr
+	}
+	return names, nil
 }
 
 // baseContext is the box context, with the platform interface when the
@@ -100,7 +134,8 @@ func (c *Core) Check(config []byte) error {
 // network itself, through a netlink socket that Android does not allow apps
 // to open, so even checking a config would fail there.
 func (c *Core) baseContext() context.Context {
-	ctx := boxContext(context.Background())
+	local, _ := c.platform.(LocalDNS)
+	ctx := boxContext(context.Background(), local)
 	if c.platform != nil {
 		ctx = service.ContextWith[adapter.PlatformInterface](ctx, c.platform)
 	}
@@ -109,6 +144,9 @@ func (c *Core) baseContext() context.Context {
 
 // Start implements core.Core.
 func (c *Core) Start(config []byte) error {
+	// The Tailscale library reads an auth key and a control server from
+	// the environment when the config leaves them empty.
+	core.ClearTailscaleEnv()
 	ctx, cancel := context.WithCancel(c.baseContext())
 	opts, err := parse(ctx, config)
 	if err != nil {
@@ -124,6 +162,19 @@ func (c *Core) Start(config []byte) error {
 		cancel()
 		return fmt.Errorf("sing-box: %w", err)
 	}
+	dnsVia := dnsDetours(opts)
+	prepareDNSSelections(ctx, b.Outbound(), dnsVia, opts.Outbounds)
+	if err := prepareNamedDNSRouting(b.Router(), opts); err != nil {
+		_ = b.Close()
+		cancel()
+		return err
+	}
+	// The log factory takes the writer after the box is made: passed as
+	// box.Options.PlatformLogWriter, it would also turn on the cache file
+	// (cache.db in the working directory) and the traffic API.
+	if f := service.FromContext[log.Factory](ctx); f != nil {
+		f.AttachPlatformWriter(logWriter{c})
+	}
 	totals := trafficcontrol.NewManager()
 	b.Router().AppendTracker(totals)
 	// After totals: notes why connections failed and where direct ones went.
@@ -135,6 +186,11 @@ func (c *Core) Start(config []byte) error {
 		return fmt.Errorf("sing-box start: %w", err)
 	}
 	c.box, c.cancel, c.ctrl, c.totals, c.closed, c.ctx, c.notes = b, cancel, controllerFrom(opts), totals, newClosedLog(), ctx, notes
+	c.dnsVia = dnsVia
+	c.tn = nil
+	if ep, tag := tailnetEndpoint(b.Endpoint().Endpoints()); ep != nil {
+		c.tn = watchTailnet(ctx, ep, tag)
+	}
 	return nil
 }
 
@@ -149,9 +205,9 @@ func (c *Core) stopLocked() error {
 	if c.box == nil {
 		return nil
 	}
-	err := c.box.Close()
 	c.cancel()
-	c.box, c.cancel, c.ctrl = nil, nil, nil
+	err := c.box.Close()
+	c.box, c.cancel, c.ctrl, c.dnsVia, c.tn = nil, nil, nil, nil, nil
 	return err
 }
 
@@ -201,7 +257,7 @@ func (c *Core) Groups() ([]core.GroupState, error) {
 			st := core.GroupState{Name: ob.Tag(), Type: "fallback", Members: fb.All()}
 			if sel := fb.Selected(""); sel != nil {
 				st.Selected = sel.Tag()
-				st.Now = group.RealTag(sel, "")
+				st.Now = nowOf(b, sel)
 			}
 			if u := fb.Unhealthy(); len(u) > 0 {
 				st.Unhealthy = u
@@ -213,9 +269,10 @@ func (c *Core) Groups() ([]core.GroupState, error) {
 			st := core.GroupState{Name: ob.Tag(), Type: "smart", Members: sm.All()}
 			if sel := sm.Selected(""); sel != nil {
 				st.Selected = sel.Tag()
-				st.Now = group.RealTag(sel, "")
+				st.Now = nowOf(b, sel)
 			}
 			st.Scores, st.LastSwitch = sm.Scores()
+			st.SiteMoves = sm.SiteMoves()
 			out = append(out, st)
 			continue
 		}
@@ -226,7 +283,7 @@ func (c *Core) Groups() ([]core.GroupState, error) {
 			}
 			if sel := lb.Selected(""); sel != nil {
 				st.Selected = sel.Tag()
-				st.Now = group.RealTag(sel, "")
+				st.Now = nowOf(b, sel)
 			}
 			out = append(out, st)
 			continue
@@ -246,20 +303,51 @@ func (c *Core) Groups() ([]core.GroupState, error) {
 		}
 		if sel := g.Selected(""); sel != nil {
 			st.Selected = sel.Tag()
-			st.Now = group.RealTag(ob, "")
+			st.Now = nowOf(b, ob)
 		}
 		out = append(out, st)
 	}
 	return out, nil
 }
 
+// nowOf is the node a group's traffic goes to now. sing-box's RealTag
+// follows its own groups; Linker's fallback, smart and load-balance
+// outbounds are plain outbounds to it, so they are followed here (a
+// select group over the smart "Auto" reports Auto's node, not "Auto").
+func nowOf(b *box.Box, ob adapter.Outbound) string {
+	tag := group.RealTag(ob, "")
+	for range 8 {
+		x, ok := b.Outbound().Outbound(tag)
+		if !ok {
+			return tag
+		}
+		var next adapter.Outbound
+		switch g := x.(type) {
+		case *smart:
+			next = g.Selected("")
+		case *fallback:
+			next = g.Selected("")
+		case *loadBalance:
+			next = g.Selected("")
+		default:
+			return tag
+		}
+		if next == nil {
+			return "" // no member yet (a smart group still testing)
+		}
+		tag = group.RealTag(next, "")
+	}
+	return tag
+}
+
 // Select implements core.Core.
 func (c *Core) Select(groupName, member string) error {
-	b, err := c.running()
-	if err != nil {
-		return err
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.box == nil {
+		return core.ErrNotRunning
 	}
-	ob, ok := b.Outbound().Outbound(groupName)
+	ob, ok := c.box.Outbound().Outbound(groupName)
 	if !ok {
 		return fmt.Errorf("group %q not found", groupName)
 	}
@@ -267,8 +355,14 @@ func (c *Core) Select(groupName, member string) error {
 	if !ok {
 		return fmt.Errorf("group %q is %s, only select groups can be switched", groupName, ob.Type())
 	}
+	old := sel.Selected("")
 	if !sel.SelectOutbound(member) {
 		return fmt.Errorf("group %q has no member %q", groupName, member)
+	}
+	if old != sel.Selected("") {
+		// Besides the selector's own interrupt, close pooled connections
+		// (including a dial that was still in flight) to the old member.
+		c.resetDetouredDNS(groupName)
 	}
 	return nil
 }

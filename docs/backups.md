@@ -11,8 +11,12 @@ logs, traffic, tokens, Helper recovery journals, or the update handoff state.
 
 **Include node credentials, subscription and module addresses** is off by default.
 A public export normalizes share links to structured nodes and omits their
-credentials, transport authentication parameters, REALITY key/ID fields,
-subscription/rule-set URLs, module addresses, DNS policy server addresses and other configured URLs. URLs can contain access
+credentials (passwords, UUIDs, SSH private keys and passphrases, WireGuard
+private and pre-shared keys, ShadowTLS passwords), transport authentication
+parameters, REALITY key/ID fields, the same secrets in the nodes an override
+adds and the `transport.headers` values of override patches,
+subscription/rule-set URLs, module addresses, DNS policy server URLs, named
+resolver URLs and other configured URLs. URLs can contain access
 credentials in paths as well as queries. The file still contains configuration
 names, server addresses, rules and network-policy matches.
 
@@ -45,11 +49,18 @@ required subscriptions are named and block application.
 A public file intentionally cannot restore missing credentials. Omitted node
 fields can only be filled from a matching current public node identity;
 changed servers/transport identities do not receive another node's credentials.
+Override secrets are filled from the current override of the same name (an
+added node by name and identity, patch headers by position and match). Public
+files made before SSH, WireGuard and ShadowTLS keys were left out still
+restore; they carry those keys in the clear.
 Subscription and other URLs are filled only when their omission fingerprint
 matches a current value. Missing entries are listed by name. Export again on
 the source device with **Include credentials** selected, or resolve the missing
 resources and preview again. Empty strings or `***` are never installed as
-replacement credentials.
+replacement credentials. A named resolver's URL is recovered only from a
+matching name, `via`, and URL fingerprint; an omitted or mismatched URL
+blocks the restore. Resolver names, outbound references and DNS policy
+order are kept in either kind of backup.
 
 **Confirm and apply** requires the exact preview, which expires after ten
 minutes. A profile or personal group-choice change invalidates it. The daemon
@@ -67,8 +78,11 @@ appearance and language preferences are also outside this configuration file.
 
 If the configuration was saved but a core reload failed, the result explicitly
 reports that partial outcome and retains the recovery point. Use the recovery
-history after correcting the cause. A failed recovery-point write blocks the
-configuration change.
+history after correcting the cause. When a named DNS policy is involved, a
+failed replacement also suspends the stale listeners. Restoring a recovery
+point while the core is suspended does not start it; restart explicitly once
+the reviewed configuration is ready. A failed recovery-point write blocks
+the configuration change.
 
 ```sh
 linker profile restore --file ./private.linker-backup.json
@@ -111,6 +125,169 @@ reason label and a callback that mutates only the supplied profile clone.
 The helper holds the service lock across clone, validation, snapshot and apply.
 The callback must not call another Service method or acquire its lock.
 
+## Scheduled backups
+
+Linker can back up the configuration on a schedule: **Backups → Scheduled
+backups** in the app, `linker autobackup set`, or MCP `set_auto_backup`.
+It is off until turned on; the defaults are every 24 hours, keep 7, only when
+the configuration changed.
+
+- A scheduled backup is the same full local snapshot as a recovery point
+  (credentials included, `0600`), kept in `<home>/backups/auto/` with its own
+  keep count (1 to 100), so scheduled backups never push out the recovery
+  points saved before changes, and the reverse. Lowering the count removes
+  the oldest at once. They list with the recovery points (`kind: "auto"`) and
+  preview, restore and download the same way, by ID.
+- **Only when changed** (on by default) skips a backup when the configuration,
+  personal group choices and modules are as at the last scheduled backup; the
+  check still counts as the interval's run.
+- The daemon looks at the schedule every minute and keeps wall-clock times
+  (time asleep counts), so a backup that fell due while the computer slept is
+  made within a minute of waking. While Linker is not running nothing is made; when it starts and a
+  backup is overdue, one is made two minutes later. The phone apps do not make
+  scheduled backups.
+- A failed scheduled attempt is recorded (`last_error`, `failures`) and
+  retried an hour later (or at the interval, when shorter). After three
+  failures in a row, about two hours after the first, Linker says so once
+  (notification category `backup`, code `backup.failed`, on by default); the
+  next success clears the count, and a later run of failures is told again.
+- **Back up now** (`linker autobackup run`) saves one at once and leaves the
+  schedule alone: the next scheduled backup is still due when it was, and a
+  failure is shown to whoever asked, not counted. A success does clear a run
+  of scheduled failures (`last_error`, `failures`): it shows backups work
+  again.
+- A backup file that can't be read (damaged, or not Linker's) is left out of
+  the list and reported by ID (`unreadable` in `GET /v1/profile/backups`),
+  never removed, and not counted (`backups` in the schedule counts readable
+  ones); it does not stop the others from being listed or the oldest from
+  being removed. The Backups page says how many there are. When the oldest
+  can't be removed, the backup still counts as saved and `last_error` carries
+  the warning.
+- The schedule is this computer's (`state.json`): it is not in the profile,
+  in backups or in exports.
+
+```sh
+linker autobackup show
+linker autobackup set --enabled --interval 24h --keep 7
+linker autobackup set --no-only-changed --dry-run
+linker autobackup run
+```
+
+API: `GET /v1/backups/schedule` →
+`{supported,enabled,interval,keep,only_when_changed,last_run?,last_check?,next_run?,last_error?,failures?,backups}`;
+`PATCH /v1/backups/schedule` with any of `{enabled,interval,keep,only_when_changed,dry_run}`
+(`interval`: `6h`, `12h`, `24h`, `7d`; `keep`: 1 to 100) answers the schedule;
+`POST /v1/backups/run` `{dry_run?}` saves one now, changed or not →
+`{dry_run,saved,backup?}`. Where scheduled backups are not made, GET answers
+`supported: false` and the others `unsupported`. `GET /v1/status` says
+`features.auto_backup`.
+
+## WebDAV sync
+
+Backups can also go to a WebDAV folder (a NAS, Nextcloud, a hosted
+WebDAV): **Backups → WebDAV**, `linker webdav set`, or MCP `set_webdav`.
+
+- **Address**: `https://…` only. Plain `http://` is accepted only on this
+  computer or the local network (a private address or a `.local`, `.lan`,
+  `.home.arpa` or `.internal` name), and the app and CLI warn that the
+  password then crosses the network in the clear (Basic authentication).
+  No user or password in the address: the user name is a field of its own.
+- **Password**: write-only. It is kept in the system keychain on macOS, with
+  Windows data protection on Windows, and elsewhere in an AES-encrypted file
+  under `<home>/secrets` (0600) whose key is in a file next to it: that keeps
+  it out of backups, diagnostics and casual reading, not away from someone
+  who can read files as the same user. Keychain items made through
+  `/usr/bin/security` are likewise readable by any process of the same user
+  (the same threat model as the file). A daemon running as root on macOS
+  (a system service), or in a session with no login keychain (a launch
+  daemon with a user name, an SSH session), uses the encrypted file; the
+  setting's `secret_store` says which and why (`note_code`: `root`,
+  `no_tool`, `no_keychain`). Switching between running as root and as a user
+  changes the store, so the password and passphrase read as not set: set
+  them again. The API, CLI and MCP only
+  ever say whether it is set; it is never in `state.json`, the log or a
+  diagnostics report. Changing the server (scheme, host or port) forgets it
+  unless a new one comes with the change, so a password only goes to the
+  server it was given for. The CLI reads it from stdin (`--password -`) or a
+  file (`--password-file`), never from the command line; MCP cannot set it.
+- **What is uploaded**: by default the public export (node credentials and
+  subscription, module and rule-list addresses left out, as with **Download
+  backup**), as `linker-<device>-<YYYYMMDD-HHMMSS>.linker-backup.json`. With
+  **Include credentials** the full configuration is uploaded, always
+  encrypted with a passphrase (at least 8 characters, kept like the
+  password) as `….linker-backup.enc`: scrypt (N 32768, r 8, p 1) and
+  AES-256-GCM, the header (format, version, KDF parameters, salt and a key
+  check) sealed as additional data, so changing it makes the file not open;
+  a wrong passphrase and a damaged file give different errors. A file asking
+  for heavier scrypt parameters than Linker writes (N above 2^17, r other
+  than 8, p other than 1) is refused as damaged without running scrypt, so a
+  file from the server can't make Linker use gigabytes of memory.
+- **When**: after each scheduled backup that saved something, and again at
+  the next interval after a failed upload; **Upload now** at any time;
+  **Back up now** uploads too when WebDAV is on. Uploads go directly, or with
+  **Through Linker** via Linker's own proxy port (Linker must be on), for a
+  server that needs it.
+- **Keep**: the newest *N* of this device's files (default 30, 1 to 100) stay;
+  older ones of this device are removed. Files of other devices
+  (`linker-<other device>-…`) and anything else in the folder are never
+  touched. The device name is set the first time WebDAV is set up: this
+  computer's name and a random suffix (`macbook-pro-3fa2`), so two computers
+  with the same name don't remove each other's files and renaming the
+  computer leaves its files with it. It can be changed (`--device`).
+- **Redirects** are never followed: a server answering 3xx fails the
+  request, so a redirected upload is never taken for a success (and old
+  files are not removed on the strength of it), and the password is never
+  sent on to another address.
+- **Failures**: recorded each time; after three in a row Linker says so once
+  (category `backup`, code `backup.upload_failed`) until an upload works.
+
+```sh
+echo "$DAV_PASSWORD" | linker webdav set --url https://dav.example.com/linker --username me --password - --enabled
+linker webdav test
+linker webdav test --dry-run      # the setting and password only, no request
+linker webdav set --include-secrets --passphrase-file ~/.linker-passphrase
+linker webdav upload --dry-run
+linker webdav show
+```
+
+API: `GET /v1/backups/webdav` →
+`{supported,enabled,url,username,plain_http?,password_set,include_secrets,passphrase_set,keep,via_proxy,device,secret_store:{kind,note?,note_code?},last_upload?,last_file?,last_error?,failures?}`;
+`PATCH /v1/backups/webdav` with any of
+`{enabled,url,username,password,clear_password,include_secrets,passphrase,clear_passphrase,keep,via_proxy,device,dry_run}`
+(the secrets are write-only); `POST /v1/backups/webdav/test` `{dry_run?}` →
+`{dry_run?,ok,files}`;
+`POST /v1/backups/webdav/upload` `{dry_run?}` →
+`{dry_run,file,size,encrypted,removed}`. `POST /v1/backups/run` answers with
+`upload` or `upload_error` when WebDAV is on. A diagnostics report names the
+WebDAV server by host only. `last_error` (and `upload_last_error` in a
+diagnostics report) never holds the address, a path or a secret: WebDAV
+errors carry the operation and status, and secret-store errors a fixed text.
+
+## Restore from WebDAV
+
+**Backups → WebDAV → Restore from WebDAV…** lists the Linker backups in the
+folder from every device (`linker webdav list`, MCP `list_webdav_backups`,
+`GET /v1/backups/webdav/files` →
+`{files:[{name,device,created_at,size,encrypted,this_device}]}`), newest first.
+**Preview** opens it like a backup file: the same redacted changes, issues and
+warnings, then **Apply** (`linker webdav restore --file <name>`, then
+`linker profile restore --apply --preview <id>`; the API takes
+`POST /v1/profile/restore/preview` with `{webdav_file, passphrase?}`).
+An encrypted backup opens with the passphrase given (write-only; stdin or a
+file in the CLI) or the saved one; MCP can only use the saved one. A wrong
+passphrase is `unauthorized`, a damaged file `invalid`.
+
+A backup without credentials keeps this computer's: for each node, the
+password, UUID or key of the node with the **same name and destination**
+(protocol, server, port, TLS server name and transport host — the rule saved
+secrets follow everywhere) is kept; other public fields may differ. A node
+with none to keep is restored **marked** `missing_credentials`: it stays in its
+groups and rules, refuses every connection (nothing is sent to its server),
+is labelled **Missing credentials** in Lines and `node list`, and the preview
+lists it (warning code `missing_credentials`, `params.name`). Adding its share
+link again fills it in and clears the mark. Missing subscription, rule-list and
+setting addresses still block a restore, as before.
+
 ## Format and API
 
 The version-1 JSON envelope has `format: "linker-backup"`, `version`, creation
@@ -132,7 +309,8 @@ API endpoints use the existing authenticated loopback contract:
 - `POST /v1/profile/backup`: `{include_secrets?:false, backup_id?:string}` →
   `{data,filename,includes_secrets}`. The caller saves `data` to a file;
   CLI tools return only safe path/option metadata to their terminal.
-- `GET /v1/profile/backups` → `{backups:[{id,created_at,reason,includes_secrets,size}]}`.
+- `GET /v1/profile/backups` → `{backups:[{id,created_at,reason,includes_secrets,size,kind?}]}`,
+  newest first; `kind` is `auto` for a scheduled backup.
 - `POST /v1/profile/restore/preview`: `{data}` or `{backup_id}` →
   `{preview_id,base_revision,expires_at,changes,issues,warnings,can_apply,includes_secrets}`.
   Differences contain only redacted `before`/`after` text.

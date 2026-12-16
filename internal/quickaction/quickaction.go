@@ -11,6 +11,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"regexp"
 	"slices"
@@ -18,6 +19,9 @@ import (
 	"sync"
 	"time"
 	"unicode"
+	"unicode/utf8"
+
+	"golang.org/x/net/idna"
 
 	"github.com/chenhg5/linker/internal/api"
 )
@@ -29,6 +33,10 @@ const (
 	KindSelect = "select" // linker://select?group=…&member=…
 	KindOpen   = "open"   // linker://open?page=…  (changes nothing)
 	KindRoute  = "route"  // linker://route?site=…&via=…&for=1h|4h|tonight
+	// KindInstall adds a subscription: linker://install-config?url=…&name=…
+	// (the "one-click import" providers' sites offer, as clash:// links).
+	// It always asks: it is never trusted.
+	KindInstall = "install-config"
 )
 
 // TrustableKinds are the kinds a person can choose to stop being asked
@@ -45,10 +53,13 @@ var Now = time.Now
 // Pages are the app pages linker://open may show.
 var Pages = []string{"home", "locations", "apps", "devices", "sites", "agents", "settings", "policies", "requests", "stats", "rules", "subscriptions", "overview", "backups", "profile", "audit"}
 
-// MaxLen bounds a whole link; MaxValue one parameter.
+// MaxLen bounds a whole link; MaxValue one parameter; MaxSubURL a
+// subscription address; MaxSubName its name.
 const (
-	MaxLen   = 2048
-	MaxValue = 200
+	MaxLen     = 4096
+	MaxValue   = 200
+	MaxSubURL  = 2048
+	MaxSubName = 64
 )
 
 // Action is one parsed link.
@@ -65,6 +76,16 @@ type Action struct {
 	// so it ends when the confirmation said.
 	For   string    `json:"for,omitempty"`
 	Until time.Time `json:"until,omitempty"`
+	// An install-config link: the subscription's name and where it is
+	// (scheme://host/…). SubURL is the whole address, which carries the
+	// provider's token: it never leaves the app (not in JSON, not in
+	// logs). Insecure: the address is http. Existing: a subscription with
+	// this address already exists (by that name): it is updated instead.
+	SubName  string `json:"sub_name,omitempty"`
+	SubHost  string `json:"sub_host,omitempty"`
+	SubURL   string `json:"-"`
+	Insecure bool   `json:"insecure,omitempty"`
+	Existing string `json:"existing,omitempty"`
 }
 
 // NeedsConfirm says whether the action changes something.
@@ -91,6 +112,14 @@ func Parse(raw, scheme string) (Action, error) {
 	if !strings.EqualFold(u.Scheme, scheme) {
 		return Action{}, fmt.Errorf("not a %s:// link", scheme)
 	}
+	path := strings.Trim(u.Path, "/")
+	if strings.EqualFold(u.Host, KindInstall) && u.Opaque == "" && u.User == nil && u.Port() == "" {
+		if path != "" {
+			return Action{}, errors.New("install-config takes no path")
+		}
+		// An unencoded address's #name ends up as the link's fragment.
+		return parseInstall(u.RawQuery, u.Fragment)
+	}
 	if u.Opaque != "" || u.User != nil || u.Fragment != "" || u.Port() != "" {
 		return Action{}, errors.New("unexpected parts in the link")
 	}
@@ -98,7 +127,6 @@ func Parse(raw, scheme string) (Action, error) {
 	if err != nil {
 		return Action{}, errors.New("malformed parameters")
 	}
-	path := strings.Trim(u.Path, "/")
 	switch kind := strings.ToLower(u.Host); kind {
 	case KindMode:
 		if len(q) != 0 {
@@ -170,6 +198,142 @@ func Parse(raw, scheme string) (Action, error) {
 	}
 }
 
+// parseInstall reads install-config's parameters as Clash Verge Rev does:
+// url (required) and name. Providers often leave the subscription address
+// unencoded, so parameters other than url and name belong to it and are put
+// back in order (…?url=https://x/sub?token=1&flag=clash). Without a name
+// parameter, the name is the address's #fragment or its own name=
+// parameter, else its host. Errors never quote the address.
+func parseInstall(rawQuery, fragment string) (Action, error) {
+	var sub, name string
+	var haveURL, haveName bool
+	var extra []string
+	for _, part := range strings.Split(rawQuery, "&") {
+		if part == "" {
+			continue
+		}
+		k, v, _ := strings.Cut(part, "=")
+		key, err := url.QueryUnescape(k)
+		if err != nil {
+			return Action{}, errors.New("malformed parameters")
+		}
+		val, err := url.QueryUnescape(v)
+		if err != nil {
+			return Action{}, errors.New("malformed parameters")
+		}
+		switch key {
+		case "url":
+			if haveURL {
+				return Action{}, errors.New(`parameter "url" given more than once`)
+			}
+			sub, haveURL = val, true
+		case "name":
+			if haveName {
+				return Action{}, errors.New(`parameter "name" given more than once`)
+			}
+			name, haveName = val, true
+		default:
+			if !haveURL {
+				return Action{}, fmt.Errorf("unknown parameter %q", key)
+			}
+			extra = append(extra, part) // part of the unencoded address
+		}
+	}
+	if len(extra) > 0 {
+		sep := "?"
+		if strings.Contains(sub, "?") {
+			sep = "&"
+		}
+		sub += sep + strings.Join(extra, "&")
+	}
+	if strings.IndexFunc(sub, notPrintable) >= 0 {
+		return Action{}, errors.New("subscription address has control or invisible characters")
+	}
+	sub = strings.TrimSpace(sub)
+	if sub == "" {
+		return Action{}, errors.New(`parameter "url" is required`)
+	}
+	if len(sub) > MaxSubURL {
+		return Action{}, fmt.Errorf("subscription address longer than %d characters", MaxSubURL)
+	}
+	if strings.Contains(sub, " ") {
+		return Action{}, errors.New("subscription address has spaces")
+	}
+	u, err := url.Parse(sub)
+	if err != nil || u.Host == "" || u.Opaque != "" {
+		return Action{}, errors.New("subscription address is not a web address")
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "https", "http":
+	default:
+		return Action{}, errors.New("subscription address must be http or https")
+	}
+	if u.User != nil {
+		return Action{}, errors.New("subscription address must not carry a user name or password")
+	}
+	if !haveName {
+		if f := u.Fragment; f != "" {
+			name = f
+		} else if fragment != "" {
+			name = fragment
+		} else if n := u.Query().Get("name"); n != "" {
+			name = n
+		}
+	}
+	name = strings.TrimSpace(name)
+	if name == "" {
+		name = strings.TrimPrefix(strings.ToLower(u.Hostname()), "www.")
+	}
+	if utf8.RuneCountInString(name) > MaxSubName {
+		return Action{}, fmt.Errorf("subscription name longer than %d characters", MaxSubName)
+	}
+	if strings.IndexFunc(name, notPrintable) >= 0 {
+		return Action{}, errors.New("subscription name has control or invisible characters")
+	}
+	// The dialog shows the host as punycode: a look-alike such as аpple.com
+	// (Cyrillic а) shows as xn--pple-43d.com, not as apple.com.
+	host, err := idna.ToASCII(strings.ToLower(u.Hostname()))
+	if err != nil || host == "" {
+		return Action{}, errors.New("subscription address has an invalid host name")
+	}
+	if p := u.Port(); p != "" {
+		host = net.JoinHostPort(host, p)
+	}
+	return Action{Kind: KindInstall, SubName: name, SubHost: strings.ToLower(u.Scheme) + "://" + host + "/…", SubURL: sub,
+		Insecure: strings.EqualFold(u.Scheme, "http")}, nil
+}
+
+// notPrintable: control and format characters (U+202E, which reverses
+// the text after it, U+200B, ...), and any other character not printable.
+func notPrintable(r rune) bool {
+	return unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || !unicode.IsPrint(r)
+}
+
+// FromClash reads a clash:// link (providers' one-click import buttons) as
+// the same link for scheme: clash://install-config?url=… becomes
+// linker://install-config?url=…. ok says raw was a clash:// link; from those
+// only install-config is taken (DecideClash).
+func FromClash(raw, scheme string) (string, bool) {
+	if len(raw) < len("clash:") || !strings.EqualFold(raw[:len("clash:")], "clash:") {
+		return raw, false
+	}
+	return scheme + raw[len("clash"):], true
+}
+
+// DecideClash is Decide for a clash:// link: only a subscription import is
+// taken; anything else only brings the window up.
+func DecideClash(raw, scheme string) (Action, Outcome, error) {
+	link, ok := FromClash(raw, scheme)
+	if !ok {
+		return Action{}, ShowWindow, errors.New("not a clash:// link")
+	}
+	a, outcome, err := Decide(link, scheme, nil)
+	if err == nil && a.Kind != KindInstall {
+		return Action{}, ShowWindow, errors.New("clash:// links may only add a subscription")
+	}
+	return a, outcome, err
+}
+
 // values checks that q has every required key and no others besides the
 // optional ones, each once, and returns them.
 func values(q url.Values, required, optional []string) (map[string]string, error) {
@@ -203,6 +367,7 @@ type Runner interface {
 	SetMode(api.ModeRequest) (api.Change, error)
 	Select(api.SelectRequest) (api.Change, error)
 	RouteSite(api.SiteRouteRequest) (api.Change, error)
+	InstallSubscription(api.SubscriptionInstall) (api.Change, error)
 }
 
 // Run carries out a confirmed action. Open is the caller's (it shows a
@@ -217,6 +382,8 @@ func Run(r Runner, a Action) (api.Change, error) {
 		// A temporary route (LNK-49): laid over the profile, ending by
 		// itself at Until.
 		return r.RouteSite(api.SiteRouteRequest{Domain: a.Site, Via: a.Via, Temporary: api.Temporary{Until: a.Until.Format(time.RFC3339)}})
+	case KindInstall:
+		return r.InstallSubscription(api.SubscriptionInstall{Name: a.SubName, URL: a.SubURL})
 	}
 	return api.Change{}, fmt.Errorf("nothing to run for %q", a.Kind)
 }
@@ -330,12 +497,13 @@ func (b *Broker) Current() (Pending, bool) {
 // Take removes the pending action with id and returns it, if it is still
 // pending: each one is answered once.
 func (b *Broker) Take(id string) (Action, bool) {
-	p, ok := b.Current()
-	if !ok || p.ID != id {
+	// One critical section: two answers with the same id cannot both get it.
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.pending == nil || b.now().After(b.pending.Expires) || b.pending.ID != id {
 		return Action{}, false
 	}
-	b.mu.Lock()
+	a := b.pending.Action
 	b.pending = nil
-	b.mu.Unlock()
-	return p.Action, true
+	return a, true
 }

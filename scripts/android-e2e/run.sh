@@ -155,7 +155,14 @@ adb install -r -t "$APK" > "$T/install.log" 2>&1 && ok "install the APK" || { ba
 
 # 1. Every app through the VPN; the IP rule sends the TEST-NET address
 #    through the node.
-profile "  - IP-CIDR,203.0.113.0/24,Proxy" "" > "$T/p1.yaml"
+# Subscription overrides (shown read only in Settings and on Rules): one
+# for every subscription that adds a rule and takes one out, one waiting
+# for a subscription that is gone.
+OVERRIDES='overrides:
+  - {name: Mine, scope: all, rules: {prepend: ["DOMAIN-SUFFIX,mine.example,DIRECT"], delete: ["DOMAIN-SUFFIX,old.example,DIRECT"]}}
+  - {name: Waiting, scope: "subscription:gone", enabled: false, rules: {append: ["DOMAIN-SUFFIX,later.example,DIRECT"]}}'
+profile "  - IP-CIDR,203.0.113.0/24,Proxy
+  - DOMAIN-SUFFIX,old.example,DIRECT" "$OVERRIDES" > "$T/p1.yaml"
 if start_with "$T/p1.yaml" 0-home; then ok "connect"; else bad "connect"; fi
 shot 1-connected
 # Home scrolls: the speed cards below the line card come into view.
@@ -177,6 +184,25 @@ if python3 "$HERE/ui.py" tap Lines && sleep 2 && python3 "$HERE/ui.py" tap "Test
 	sleep 8
 	shot 4-lines
 	python3 "$HERE/ui.py" has "Tokyo 01" && ok "Lines: lists the lines" || bad "Lines: lines missing"
+	# Sorting sits in the Filters menu, not in a row of its own (LNK-65).
+	if python3 "$HERE/ui.py" tap Filters && sleep 1 && python3 "$HERE/ui.py" has "By speed"; then
+		ok "Lines: sorting is in the Filters menu"
+		shot 4-lines-menu
+		# Cards: the view is in the same menu; back to the list after.
+		if python3 "$HERE/ui.py" tap Cards && sleep 2; then
+			shot 4-lines-cards
+			python3 "$HERE/ui.py" tap Filters && sleep 1 && python3 "$HERE/ui.py" tap List && sleep 1
+			ok "Lines: cards view"
+		else
+			bad "Lines: no Cards view in the menu"
+			adb shell input keyevent KEYCODE_BACK; sleep 1
+		fi
+		# The locate button shows the line in use.
+		python3 "$HERE/ui.py" tap "Show the current line: SS" && ok "Lines: locate the current line" || bad "Lines: no locate button"
+		sleep 2
+	else
+		bad "Lines: Filters menu"
+	fi
 	# Pick a line: it becomes the current one. (Tokyo is unreachable, which
 	# does not matter: the next step disconnects.)
 	python3 "$HERE/ui.py" tap "Tokyo 01" && sleep 3
@@ -209,7 +235,7 @@ if python3 "$HERE/ui.py" tap Lines && sleep 2 && python3 "$HERE/ui.py" tap "Test
 	if python3 "$HERE/ui.py" tap Requests && sleep 3; then
 		shot 6-requests
 		# The emulator's own background traffic fills the list: find ours
-		# with the search box, as a person would.
+		# with search, as a person would (the icon opens a focused field).
 		python3 "$HERE/ui.py" tap "Filter by host, app or line" && adb shell input text "203.0.113.5"
 		# Search closes the keyboard, which would cover the bottom bar.
 		adb shell input keyevent KEYCODE_ENTER; sleep 3
@@ -275,6 +301,60 @@ if python3 "$HERE/ui.py" tap Settings && sleep 2 && python3 "$HERE/ui.py" tap "A
 else
 	bad "Settings: page or Add a subscription"
 fi
+# Subscription overrides, read only, under the subscriptions.
+for _ in 1 2 3 4 5; do
+	python3 "$HERE/ui.py" has "All subscriptions" && break
+	adb shell input swipe 540 1600 540 900 300; sleep 1
+done
+python3 "$HERE/ui.py" has "gone" && ok "Settings: overrides waiting for a subscription that is gone" || bad "Settings: no row for the gone subscription"
+shot 13-overrides-rows
+if python3 "$HERE/ui.py" tap "All subscriptions" && sleep 2; then
+	python3 "$HERE/ui.py" has "Overrides for all subscriptions" && python3 "$HERE/ui.py" has Mine && ok "Settings: overrides for all subscriptions, listed" || bad "Settings: overrides page"
+	python3 "$HERE/ui.py" has "Read only here. Overrides are edited in Linker on a computer." && ok "overrides: read only" || bad "overrides: no read-only note"
+	shot 13-overrides
+	adb shell cmd uimode night yes; sleep 3
+	shot 13-overrides-dark
+	adb shell cmd uimode night no; sleep 3
+	adb shell input keyevent KEYCODE_BACK; sleep 2
+else
+	bad "Settings: no All subscriptions overrides row"
+fi
+# The override that is off says it is kept without effect.
+if python3 "$HERE/ui.py" tap gone && sleep 2; then
+	python3 "$HERE/ui.py" has "Off: kept, without effect" && ok "overrides: an override that is off says it is kept without effect" || bad "overrides: no off hint"
+	shot 13-overrides-off
+	adb shell input keyevent KEYCODE_BACK; sleep 2
+else
+	bad "Settings: no row for the gone subscription"
+fi
+# Rules and modules, read only, from Settings: scroll until the row shows.
+for _ in 1 2 3 4 5; do
+	python3 "$HERE/ui.py" has Rules && break
+	adb shell input swipe 540 1600 540 900 300; sleep 1
+done
+if python3 "$HERE/ui.py" tap Rules && sleep 3; then
+	python3 "$HERE/ui.py" has "Everything else" && ok "Settings: Rules lists the rules, the final one as Everything else" || bad "Settings: Rules page"
+	python3 "$HERE/ui.py" has "From override Mine" && ok "Rules: the rule an override adds, in place" || bad "Rules: no rule from override Mine"
+	python3 "$HERE/ui.py" has "Removed by override Mine" && ok "Rules: the rule an override takes out, marked" || bad "Rules: no rule removed by Mine"
+	shot 10-rules
+	adb shell cmd uimode night yes; sleep 3
+	shot 10-rules-dark
+	adb shell cmd uimode night no; sleep 3
+	adb shell input keyevent KEYCODE_BACK; sleep 2
+else
+	bad "Settings: no Rules entry"
+fi
+for _ in 1 2 3; do
+	python3 "$HERE/ui.py" has Modules && break
+	adb shell input swipe 540 1600 540 900 300; sleep 1
+done
+if python3 "$HERE/ui.py" tap Modules && sleep 3; then
+	python3 "$HERE/ui.py" has "No modules. Add one from an address or paste its text." && ok "Settings: Modules (none in the test profile)" || bad "Settings: Modules page"
+	shot 10-modules
+	adb shell input keyevent KEYCODE_BACK; sleep 2
+else
+	bad "Settings: no Modules entry"
+fi
 python3 "$HERE/ui.py" tap Home; sleep 1
 
 # The Quick Settings tile connects and disconnects (the VPN is off here).
@@ -290,9 +370,14 @@ i=0
 until tun_up; do i=$((i + 1)); [ $i -ge 20 ] && break; sleep 1; done
 [ $i -lt 20 ] && ok "tile: connects" || bad "tile: did not connect"
 echo "sysui_qs_tiles: $(adb shell settings get secure sysui_qs_tiles)" >> "$T/vpn.txt"
-# The panel opens on the page last shown: swipe back to the first one.
+# The panel opens on the page last shown: swipe back to the first one
+# (where the tile now is) until it shows. A swipe during the page
+# animation can be lost, so count tries, not pages.
 adb shell cmd statusbar expand-settings; sleep 3
-for _ in 1 2 3; do adb shell input swipe 150 600 950 600 200; sleep 1; done
+for _ in 1 2 3 4 5 6; do
+	python3 "$HERE/ui.py" has Linker && break
+	adb shell input swipe 150 700 1000 700 400; sleep 2
+done
 shot 8-tile
 python3 "$HERE/ui.py" has Linker && ok "tile: shown in Quick Settings" || bad "tile: not on the first page"
 adb shell cmd statusbar collapse; sleep 1
@@ -363,6 +448,92 @@ shot 5-process-name
 profile "  - PROCESS-NAME,org.example.other,Proxy" "" > "$T/p6.yaml"
 start_with "$T/p6.yaml" && ok "connect (PROCESS-NAME another app)" || bad "connect (other app)"
 [ -z "$(fetch)" ] && ok "PROCESS-NAME rule for another app does not match" || bad "PROCESS-NAME matched the wrong app"
+
+# 7. The first-run guide: fresh app data, no lines. Add a subscription
+#    through it, turn on, done.
+step "first-run guide"
+adb shell am force-stop $PKG
+adb shell pm clear $PKG > /dev/null
+adb shell appops set $PKG ACTIVATE_VPN allow
+adb shell pm grant $PKG android.permission.POST_NOTIFICATIONS
+sleep 3
+timeout 30 adb shell am start -W -n $PKG/.MainActivity > /dev/null
+i=0
+until python3 "$HERE/ui.py" has "Get started in three steps"; do
+	i=$((i + 1)); [ $i -ge 20 ] && break; sleep 1
+done
+if [ $i -lt 20 ]; then
+	ok "guide: shown to someone with no lines"
+	shot 11-guide-1
+	python3 "$HERE/ui.py" tap "Add a subscription" && sleep 1
+	python3 "$HERE/ui.py" tap Name && adb shell input text Guide
+	python3 "$HERE/ui.py" tap URL && adb shell input text "http://10.0.2.2:18080/sub"
+	python3 "$HERE/ui.py" tap "Add and update"
+	i=0
+	until python3 "$HERE/ui.py" has "Linker chose"; do
+		i=$((i + 1)); [ $i -ge 20 ] && break; sleep 1
+	done
+	[ $i -lt 20 ] && ok "guide: a subscription leads to step 2" || bad "guide: step 2 after adding a subscription"
+	sleep 3
+	python3 "$HERE/ui.py" has DIRECT && bad "guide: Linker chose DIRECT" || ok "guide: Linker chose a line"
+	shot 11-guide-2
+	python3 "$HERE/ui.py" tap "Turn on"
+	i=0
+	until python3 "$HERE/ui.py" has "Linker is on"; do
+		i=$((i + 1)); [ $i -ge 30 ] && break; sleep 1
+	done
+	[ $i -lt 30 ] && ok "guide: Turn on connects" || bad "guide: Turn on"
+	shot 11-guide-3
+	python3 "$HERE/ui.py" tap Done && sleep 2
+	python3 "$HERE/ui.py" has Disconnect && ok "guide: Done leaves Home connected" || bad "guide: Done"
+else
+	bad "guide: not shown with no lines"
+fi
+# 8. The launcher's shortcuts and the home screen widget (Linker is on
+#    from the guide).
+step "shortcuts and widget"
+adb shell dumpsys shortcut 2> /dev/null | sed -n "/Package: $PKG/,/Package: /p" > "$T/shortcuts.txt"
+grep -q "id=mode-rule" "$T/shortcuts.txt" && ok "shortcuts: the mode shortcuts are published" || bad "shortcuts: no mode shortcuts"
+grep -q "id=toggle" "$T/shortcuts.txt" && ok "shortcuts: the Connect/Disconnect shortcut is published" || bad "shortcuts: no Connect/Disconnect shortcut"
+adb shell dumpsys appwidget 2> /dev/null | grep -q "LinkerWidgetReceiver" && ok "widget: offered to the launcher" || bad "widget: not offered"
+# Long-press Linker in All apps: its menu, then Disconnect from it. The
+# launcher can be slow to open All apps or the menu: wait for it, and try
+# twice.
+launcher_menu() {
+	for _ in 1 2; do
+		adb shell input keyevent KEYCODE_HOME; sleep 2
+		adb shell input swipe 540 1900 540 300 300; sleep 3
+		if python3 "$HERE/ui.py" hold Linker; then
+			for _ in 1 2 3 4 5; do
+				python3 "$HERE/ui.py" has "$1" && return 0
+				sleep 1
+			done
+		fi
+	done
+	return 1
+}
+if launcher_menu Disconnect; then
+	shot 12-shortcuts
+	python3 "$HERE/ui.py" has "Rule mode" && ok "shortcuts: the modes say \"mode\"" || bad "shortcuts: no Rule mode shortcut"
+	python3 "$HERE/ui.py" tap Disconnect
+	tun_gone && ok "shortcuts: Disconnect from the launcher turns the VPN off" || bad "shortcuts: Disconnect did not turn the VPN off"
+	# The widget, through the launcher's picker (best effort: launchers
+	# differ, so only notes and screenshots).
+	if launcher_menu Widgets && python3 "$HERE/ui.py" tap Widgets && sleep 3; then
+		shot 12-widget-picker
+		# Tapping the widget's cell shows the launcher's Add button.
+		python3 "$HERE/ui.py" tap "2 × 2" "On or off, the line in use, and a switch." && sleep 2
+		python3 "$HERE/ui.py" tap "Add" "Add to home screen" && sleep 3
+		adb shell input keyevent KEYCODE_HOME; sleep 2
+		shot 12-widget
+		echo "NOTE widget: $(python3 "$HERE/ui.py" has "Not connected" && echo shown || echo "not found on the home screen")"
+	else
+		echo "NOTE widget: the launcher's widget picker was not reached"
+	fi
+else
+	bad "shortcuts: the launcher menu shows no Disconnect"
+fi
+adb shell input keyevent KEYCODE_HOME
 
 adb shell am force-stop $PKG
 # The Linker lines only: the profile is a test one, but keep logs small.

@@ -8,7 +8,23 @@ one origin serves the UI and forwards `/v1` to the daemon.
 cd scripts/ui-smoke && npm ci && npx playwright install chromium   # once
 make ui-smoke                                                       # builds bin/linker, then runs it
 UI_SMOKE_DIR=/tmp/ui-smoke make ui-smoke                            # keep output in a known folder
+UI_SMOKE_WEB=1 node scripts/ui-smoke/smoke.cjs                      # the LAN web UI (router), after make build
 ```
+
+With `UI_SMOKE_WEB=1` the daemon also serves its LAN web UI
+(`--web-addr`) with a test password, and the browser goes through it instead:
+the sign-in page in both themes and widths (`web-login-*.png`), a wrong
+password, signing in, every check below with that session, and **Sign out**
+in Settings (`web-settings-signout.png`).
+
+`UI_SMOKE_DNS=1` only opens Settings and checks named DNS: add and reference
+a resolver, hide the URL path, prevent deleting a referenced resolver,
+replace an existing policy without changing its position, require the
+full URL to change the outbound, and display `SERVFAIL` from the running
+core. It uses a unique Helper label, disables updates and does not turn
+on enhanced mode or change the system proxy.
+
+Accent colours (`accent-*` checks): a colour a browser chose before Linker kept it is handed to Linker once, and Linker's wins when it already has one; each colour is chosen in Settings in light and dark at both widths, checking `--accent` on `<html>`, Linker's setting, a second window following it and no sideways scroll; with the system theme the swatches follow a light/dark change; a failed save shows Linker's colour again; the Settings hint is checked in three languages.
 
 Nothing leaves the machine: the daemon gets a temporary home and free
 local ports, its nodes point at a local port nobody listens on (the core

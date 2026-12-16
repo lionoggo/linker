@@ -136,13 +136,28 @@ type layerView struct {
 	at       int
 }
 
+// overrideView is what the last withLayers applied of the overrides'
+// groups and rules: which rules are theirs, where the person's rules went,
+// warnings and clashes (resolving the applied copy cannot see them).
+type overrideView struct {
+	owner    profile.OverrideOwner
+	warnings []profile.OverrideWarning
+}
+
 // withLayers lays the live layers over p. A layer whose rules or groups no
 // longer work with p (its line was removed, say) is left out and noted
 // once. Callers hold s.mu.
 func (s *Service) withLayers(p *profile.Profile) *profile.Profile {
+	// Overrides' groups and rules are the person's own: applied first, so
+	// the layers (temporary rules, modules) go before their rules, as they
+	// go before the profile's.
+	p, owner, warns := p.WithOverrideRoutes()
+	s.ovr = overrideView{owner: owner, warnings: warns}
 	// Layers that ended (switched to their fallback, or ran out while
-	// Linker was off) are left out from now on.
-	if n := len(s.st.Layers); n > 0 {
+	// Linker was off) are left out from now on. A check-only build
+	// (checkBuildLocked) leaves them out too but keeps them in the state:
+	// expireTemp still has to end them, and reload the core for them.
+	if n := len(s.st.Layers); n > 0 && !s.checkOnlyBuild {
 		s.pruneLayers()
 		if len(s.st.Layers) != n {
 			s.saveState()
@@ -208,6 +223,9 @@ func fallbackFor(s *Service, base *profile.Profile, l layer) string {
 
 // layerInvalid notes once that a layer was left out of the build.
 func (s *Service) layerInvalid(l layer, err error) {
+	if s.checkOnlyBuild {
+		return // a check is not a build the core loads: note nothing
+	}
 	if s.layerSkipped == nil {
 		s.layerSkipped = map[string]bool{}
 	}
@@ -222,17 +240,29 @@ func (s *Service) layerInvalid(l layer, err error) {
 	s.event("rules", "%s %q left out: %s", what, l.Text, strings.TrimSpace(err.Error()))
 }
 
-// layerOf is the layer a rule index of the built profile belongs to, and
-// the index in the person's rules otherwise (-1 for a layer's line).
-func (v layerView) layerOf(i int) (string, int) {
-	if i < v.at {
-		return "", i
-	}
-	if i < v.at+len(v.owners) {
+// layerOf is the layer a rule index of the built profile belongs to
+// (a temporary rule or module, or "override:<name>"), and the index in the
+// person's rules otherwise (-1 for a layer's or an override's line).
+func (v layerView) layerOf(i int, ov profile.OverrideOwner) (string, int) {
+	if i >= v.at && i < v.at+len(v.owners) {
 		return v.owners[i-v.at], -1
 	}
-	return "", i - len(v.owners)
+	if i >= v.at+len(v.owners) {
+		i -= len(v.owners)
+	}
+	// i is now an index into the rules with the overrides applied.
+	if ov.Origin == nil || i >= len(ov.Origin) {
+		return "", i
+	}
+	if o := ov.Origin[i]; o >= 0 {
+		return "", o
+	}
+	return overrideLayer + ov.Rules[i], -1
 }
+
+// overrideLayer prefixes the layer route explain reports for a rule an
+// override added.
+const overrideLayer = "override:"
 
 // layerLine is the rule for a match (TYPE,VALUE[,no-resolve], VALUE may be
 // a logical rule's conditions, commas and all) and a policy.

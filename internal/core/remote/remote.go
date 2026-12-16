@@ -14,6 +14,9 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"slices"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/chenhg5/linker/internal/core"
@@ -22,12 +25,21 @@ import (
 
 // Wire types, shared by Client and Handler.
 type (
-	startReq  struct{ Config []byte }
+	startReq struct {
+		Config []byte
+		// Tailnet is the tailnet's identity, handed to a Helper whose core
+		// does not run it yet (core.TailnetState). Never logged.
+		Tailnet *core.TailnetState `json:",omitempty"`
+	}
 	selectReq struct{ Group, Member string }
 	testReq   struct {
 		Names     []string
 		URL       string
 		TimeoutMS int64
+	}
+	groupProbeReq struct {
+		Group, Dest string
+		DryRun      bool
 	}
 	closeReq   struct{ ID string }
 	dnsReq     struct{ Name, Type string }
@@ -40,6 +52,10 @@ type (
 		Outbound, URL string
 		Max           int64
 	}
+	probeReq struct {
+		Outbound string
+		Req      core.ProbeRequest
+	}
 	totalsResp   struct{ Up, Down int64 }
 	downloadResp struct {
 		N      int64
@@ -50,10 +66,42 @@ type (
 		Running       bool
 		// Linker is the helper's Linker version: an app of another
 		// version reinstalls it.
-		Linker string
+		Linker   string
+		NamedDNS bool `json:",omitempty"`
+		// Tailscale: the helper runs the embedded tailnet (state hand-over,
+		// Taildrop over this socket).
+		Tailscale bool `json:",omitempty"`
 	}
-	errResp struct{ Error string }
+	errResp struct {
+		Error string
+		// Code keeps a known error across the socket (wireError).
+		Code string `json:",omitempty"`
+		Peer string `json:",omitempty"`
+	}
+	exitNodeReq struct{ Peer string }
+	logsReq     struct {
+		Since int64
+		Level string // the least wanted; an earlier daemon sends none
+	}
+	logsResp struct {
+		Lines []core.NumberedLine
+		Next  int64
+		Boot  string
+	}
 )
+
+// The helper's log buffer bounds.
+const (
+	HelperLogLines = 2000
+	HelperLogBytes = 1 << 20
+)
+
+// requestConfigCore is optional. The ordinary Core interface and wire schema
+// stay unchanged; privileged wrappers can consume connection-bound context.
+type requestConfigCore interface {
+	CheckContext(context.Context, []byte) error
+	StartContext(context.Context, []byte) error
+}
 
 // Handler serves c. Config checks (what the core may be told to run) are
 // the caller's: wrap Start and Check with a filter before passing c here.
@@ -65,7 +113,7 @@ func Handler(c core.Core) http.Handler {
 			w.Header().Set("Content-Type", "application/json")
 			if err != nil {
 				w.WriteHeader(http.StatusInternalServerError)
-				_ = json.NewEncoder(w).Encode(errResp{Error: err.Error()})
+				_ = json.NewEncoder(w).Encode(wireError(err))
 				return
 			}
 			_ = json.NewEncoder(w).Encode(v)
@@ -82,7 +130,10 @@ func Handler(c core.Core) http.Handler {
 		return s, nil
 	}
 	h("/info", func(*http.Request) (any, error) {
-		return infoResp{Name: c.Name(), Version: c.Version(), Running: c.Running(), Linker: version.Version}, nil
+		dns, ok := c.(core.NamedDNSCapability)
+		tn, tok := c.(core.TailnetCapability)
+		return infoResp{Name: c.Name(), Version: c.Version(), Running: c.Running(), Linker: version.Version, NamedDNS: ok && dns.SupportsNamedDNS(),
+			Tailscale: tok && tn.SupportsTailnet()}, nil
 	})
 	h("/network-state", func(*http.Request) (any, error) {
 		if n, ok := c.(interface {
@@ -97,6 +148,9 @@ func Handler(c core.Core) http.Handler {
 		if err := dec(r, &q); err != nil {
 			return nil, err
 		}
+		if contextual, ok := c.(requestConfigCore); ok {
+			return struct{}{}, contextual.CheckContext(r.Context(), q.Config)
+		}
 		return struct{}{}, c.Check(q.Config)
 	})
 	h("/start", func(r *http.Request) (any, error) {
@@ -104,9 +158,27 @@ func Handler(c core.Core) http.Handler {
 		if err := dec(r, &q); err != nil {
 			return nil, err
 		}
+		if q.Tailnet != nil {
+			// The identity is written only once the config passed every
+			// check, just before the core starts.
+			im, ok := c.(tailnetStateStore)
+			if !ok {
+				return nil, core.ErrTailnetUnsupported
+			}
+			return struct{}{}, im.StartWithTailnetState(r.Context(), q.Config, *q.Tailnet)
+		}
+		if contextual, ok := c.(requestConfigCore); ok {
+			return struct{}{}, contextual.StartContext(r.Context(), q.Config)
+		}
 		return struct{}{}, c.Start(q.Config)
 	})
 	h("/stop", func(*http.Request) (any, error) { return struct{}{}, c.Stop() })
+	h("/suspend-dns-reload", func(*http.Request) (any, error) {
+		if s, ok := c.(core.DNSReloadSuspender); ok {
+			return struct{}{}, s.SuspendDNSReload()
+		}
+		return nil, errors.New("core cannot suspend DNS after a failed reload")
+	})
 	h("/groups", func(*http.Request) (any, error) { return c.Groups() })
 	h("/select", func(r *http.Request) (any, error) {
 		var q selectReq
@@ -121,6 +193,17 @@ func Handler(c core.Core) http.Handler {
 			return nil, err
 		}
 		return c.Test(r.Context(), q.Names, q.URL, time.Duration(q.TimeoutMS)*time.Millisecond)
+	})
+	h("/group-probe", func(r *http.Request) (any, error) {
+		var q groupProbeReq
+		if err := dec(r, &q); err != nil {
+			return nil, err
+		}
+		p, ok := c.(core.GroupProber)
+		if !ok {
+			return nil, errors.New("core cannot probe groups")
+		}
+		return p.ProbeGroup(r.Context(), q.Group, q.Dest, q.DryRun)
 	})
 	h("/totals", func(*http.Request) (any, error) {
 		s, err := stats()
@@ -150,6 +233,33 @@ func Handler(c core.Core) http.Handler {
 		conns, next, err := hs.ClosedConnections(q.Since)
 		return closedResp{Conns: conns, Next: next}, err
 	})
+	// Read-only, like /closed: the core's log lines after a cursor. The
+	// helper's socket answers its owner (and root) only.
+	// The ring keeps the level the daemon last asked for (info until it
+	// asks), so trace lines under load do not push the rest out.
+	logs := core.NewLogRing(HelperLogLines, HelperLogBytes)
+	if ls, ok := c.(core.LogSource); ok {
+		ls.SetLogSink(logs.Add)
+	}
+	if lv, ok := c.(core.LogLeveler); ok {
+		lv.SetLogLevel("info")
+	}
+	var logLevel atomic.Value
+	logLevel.Store("info")
+	h("/logs", func(r *http.Request) (any, error) {
+		var q logsReq
+		if err := dec(r, &q); err != nil {
+			return nil, err
+		}
+		if q.Level != "" && slices.Contains(core.LogLevels, q.Level) && logLevel.Swap(q.Level) != q.Level {
+			logs.SetLevel(q.Level)
+			if lv, ok := c.(core.LogLeveler); ok {
+				lv.SetLogLevel(q.Level)
+			}
+		}
+		lines, next := logs.Since(q.Since, q.Level)
+		return logsResp{Lines: lines, Next: next, Boot: logs.Boot}, nil
+	})
 	h("/close", func(r *http.Request) (any, error) {
 		var q closeReq
 		if err := dec(r, &q); err != nil {
@@ -172,6 +282,22 @@ func Handler(c core.Core) http.Handler {
 		}
 		return f.Fetch(r.Context(), q.Outbound, q.URL)
 	})
+	// One request of a service check. What it may ask for is checked
+	// here too (core.ValidateProbe), since the helper runs as root.
+	h("/probe", func(r *http.Request) (any, error) {
+		var q probeReq
+		if err := dec(r, &q); err != nil {
+			return nil, err
+		}
+		p, ok := c.(core.Prober)
+		if !ok {
+			return nil, errors.New("core cannot check services")
+		}
+		if err := core.ValidateProbe(q.Req); err != nil {
+			return nil, err
+		}
+		return p.Probe(r.Context(), q.Outbound, q.Req)
+	})
 	// Read-only: a DNS query through the core's own DNS settings.
 	h("/dns", func(r *http.Request) (any, error) {
 		var q dnsReq
@@ -184,6 +310,41 @@ func Handler(c core.Core) http.Handler {
 		}
 		return d.QueryDNS(r.Context(), q.Name, q.Type)
 	})
+	// The tailnet: its status, the exit node and logging out. Peer names
+	// are looked up by the core, among the tailnet's own peers.
+	tailnet := func() (core.Tailnet, error) {
+		t, ok := c.(core.Tailnet)
+		if !ok {
+			return nil, core.ErrTailnetUnsupported
+		}
+		return t, nil
+	}
+	h("/tailnet/status", func(r *http.Request) (any, error) {
+		t, err := tailnet()
+		if err != nil {
+			return nil, err
+		}
+		return t.TailnetStatus(r.Context())
+	})
+	h("/tailnet/exit-node", func(r *http.Request) (any, error) {
+		var q exitNodeReq
+		if err := dec(r, &q); err != nil {
+			return nil, err
+		}
+		t, err := tailnet()
+		if err != nil {
+			return nil, err
+		}
+		return struct{}{}, t.TailnetSetExitNode(r.Context(), q.Peer)
+	})
+	h("/tailnet/logout", func(r *http.Request) (any, error) {
+		t, err := tailnet()
+		if err != nil {
+			return nil, err
+		}
+		return struct{}{}, t.TailnetLogout(r.Context())
+	})
+	tailnetHandlers(mux, h, dec, c)
 	h("/download", func(r *http.Request) (any, error) {
 		var q fetchReq
 		if err := dec(r, &q); err != nil {
@@ -203,6 +364,10 @@ func Handler(c core.Core) http.Handler {
 type Client struct {
 	socket string
 	hc     *http.Client
+
+	mu sync.Mutex
+	// pendingTailnet goes with the next Start (SetTailnetState).
+	pendingTailnet *core.TailnetState
 }
 
 // Dial returns a client for the socket; it does not connect until used.
@@ -243,7 +408,7 @@ func (c *Client) call(ctx context.Context, path string, in, out any) error {
 	if resp.StatusCode != http.StatusOK {
 		var e errResp
 		if json.NewDecoder(resp.Body).Decode(&e) == nil && e.Error != "" {
-			return errors.New(e.Error)
+			return e.err()
 		}
 		return fmt.Errorf("Linker Helper: HTTP %s", resp.Status)
 	}
@@ -274,8 +439,25 @@ func (c *Client) LinkerVersionContext(ctx context.Context) (string, error) {
 	return i.Linker, err
 }
 
+// Logs returns the helper core's log lines after since at level and
+// above (and makes level the least the helper keeps), the cursor for the
+// next call, and the helper's log boot: a new boot numbers its lines from
+// 1 again. A helper of an earlier version has none: an error.
+func (c *Client) Logs(ctx context.Context, since int64, level string) ([]core.NumberedLine, int64, string, error) {
+	var r logsResp
+	err := c.call(ctx, "/logs", logsReq{Since: since, Level: level}, &r)
+	return r.Lines, r.Next, r.Boot, err
+}
+
 // Ping reports whether the helper answers.
 func (c *Client) Ping(ctx context.Context) error { return c.call(ctx, "/info", nil, nil) }
+
+// SupportsNamedDNSContext is false for helpers released before this capability.
+func (c *Client) SupportsNamedDNSContext(ctx context.Context) (bool, error) {
+	var i infoResp
+	err := c.call(ctx, "/info", nil, &i)
+	return i.NamedDNS, err
+}
 
 func (c *Client) info() infoResp {
 	var i infoResp
@@ -294,6 +476,17 @@ func (c *Client) Version() string { return c.info().Version }
 
 func (c *Client) Running() bool { return c.info().Running }
 
+func (c *Client) RunningContext(ctx context.Context) (bool, error) {
+	var i struct{ Running *bool }
+	if err := c.call(ctx, "/info", nil, &i); err != nil {
+		return false, err
+	}
+	if i.Running == nil {
+		return false, errors.New("Linker Helper: missing core status")
+	}
+	return *i.Running, nil
+}
+
 // StartTimeout bounds a start (and a config check) in the helper. The
 // first start there can take a while: the helper keeps its own cache, so
 // the rule sets download again, over a network that is just being
@@ -308,9 +501,28 @@ func (c *Client) slow(path string, in, out any) error {
 
 func (c *Client) Check(config []byte) error { return c.slow("/check", startReq{Config: config}, nil) }
 
-func (c *Client) Start(config []byte) error { return c.slow("/start", startReq{Config: config}, nil) }
+// Start runs config in the helper. A tailnet identity handed over with
+// SetTailnetState goes with every start until one succeeds: a start that
+// failed (a busy port, retried right after a switch) must not leave the
+// retry without it, or the helper starts an older copy of the node.
+func (c *Client) Start(config []byte) error {
+	c.mu.Lock()
+	st := c.pendingTailnet
+	c.mu.Unlock()
+	err := c.slow("/start", startReq{Config: config, Tailnet: st}, nil)
+	if err == nil {
+		c.mu.Lock()
+		if c.pendingTailnet == st {
+			c.pendingTailnet = nil
+		}
+		c.mu.Unlock()
+	}
+	return err
+}
 
 func (c *Client) Stop() error { return c.quick("/stop", nil, nil) }
+
+func (c *Client) SuspendDNSReload() error { return c.quick("/suspend-dns-reload", nil, nil) }
 
 func (c *Client) Groups() ([]core.GroupState, error) {
 	var g []core.GroupState
@@ -324,6 +536,17 @@ func (c *Client) Select(group, member string) error {
 func (c *Client) Test(ctx context.Context, names []string, url string, timeout time.Duration) ([]core.Delay, error) {
 	var d []core.Delay
 	return d, c.call(ctx, "/test", testReq{Names: names, URL: url, TimeoutMS: timeout.Milliseconds()}, &d)
+}
+
+// ProbeGroup implements core.GroupProber. A helper too old to probe says
+// so.
+func (c *Client) ProbeGroup(ctx context.Context, group, dest string, dryRun bool) (core.GroupProbe, error) {
+	var p core.GroupProbe
+	err := c.call(ctx, "/group-probe", groupProbeReq{Group: group, Dest: dest, DryRun: dryRun}, &p)
+	if errors.Is(err, errNoPath) {
+		return p, errors.New("the Linker Helper is too old to probe groups: update it (the app offers to)")
+	}
+	return p, err
 }
 
 func (c *Client) Totals() (int64, int64, error) {
@@ -363,6 +586,19 @@ func (c *Client) Download(ctx context.Context, outbound, url string, max int64) 
 	return d.N, time.Duration(d.TookNS), err
 }
 
+// Probe implements core.Prober. A helper from before probes says it is
+// too old.
+func (c *Client) Probe(ctx context.Context, outbound string, req core.ProbeRequest) (core.ProbeResponse, error) {
+	var out core.ProbeResponse
+	if err := c.call(ctx, "/probe", probeReq{Outbound: outbound, Req: req}, &out); err != nil {
+		if errors.Is(err, errNoPath) {
+			return core.ProbeResponse{}, errors.New("the Linker Helper is too old to check services; install it again")
+		}
+		return core.ProbeResponse{}, err
+	}
+	return out, nil
+}
+
 // QueryDNS implements core.DNSResolver.
 func (c *Client) QueryDNS(ctx context.Context, name, qtype string) (*core.DNSResponse, error) {
 	var d core.DNSResponse
@@ -375,13 +611,79 @@ func (c *Client) QueryDNS(ctx context.Context, name, qtype string) (*core.DNSRes
 	return &d, nil
 }
 
+// TailnetStatus implements core.Tailnet. A Helper from before the
+// tailnet says it cannot drive one.
+func (c *Client) TailnetStatus(ctx context.Context) (core.TailnetStatus, error) {
+	var st core.TailnetStatus
+	err := c.call(ctx, "/tailnet/status", nil, &st)
+	return st, tailnetErr(err)
+}
+
+// TailnetSetExitNode implements core.Tailnet.
+func (c *Client) TailnetSetExitNode(ctx context.Context, peer string) error {
+	return tailnetErr(c.call(ctx, "/tailnet/exit-node", exitNodeReq{Peer: peer}, nil))
+}
+
+// TailnetLogout implements core.Tailnet.
+func (c *Client) TailnetLogout(ctx context.Context) error {
+	return tailnetErr(c.call(ctx, "/tailnet/logout", nil, nil))
+}
+
+func tailnetErr(err error) error {
+	if errors.Is(err, errNoPath) {
+		return core.ErrTailnetUnsupported
+	}
+	return err
+}
+
+// Codes of the errors wireError keeps.
+const (
+	codeNotRunning  = "not_running"
+	codeNoTailnet   = "no_tailnet"
+	codeUnsupported = "tailnet_unsupported"
+)
+
+// wireError is err for the socket: a known error keeps its kind, so the
+// daemon can tell "no such peer" from a failure.
+func wireError(err error) errResp {
+	out := errResp{Error: err.Error()}
+	var pe *core.PeerError
+	switch {
+	case errors.As(err, &pe):
+		out.Code, out.Peer = pe.Code, pe.Peer
+	case errors.Is(err, core.ErrNoTailnet):
+		out.Code = codeNoTailnet
+	case errors.Is(err, core.ErrTailnetUnsupported):
+		out.Code = codeUnsupported
+	case errors.Is(err, core.ErrNotRunning):
+		out.Code = codeNotRunning
+	}
+	return out
+}
+
+func (e errResp) err() error {
+	switch e.Code {
+	case "peer_unknown", "peer_ambiguous", "not_exit_node":
+		return &core.PeerError{Peer: e.Peer, Code: e.Code}
+	case codeNoTailnet:
+		return core.ErrNoTailnet
+	case codeUnsupported:
+		return core.ErrTailnetUnsupported
+	case codeNotRunning:
+		return core.ErrNotRunning
+	}
+	return errors.New(e.Error)
+}
+
 var (
+	_ core.Tailnet     = (*Client)(nil)
 	_ core.DNSResolver = (*Client)(nil)
 	_ core.Core        = (*Client)(nil)
 	_ core.Stats       = (*Client)(nil)
 	_ core.History     = (*Client)(nil)
 	_ core.Fetcher     = (*Client)(nil)
 	_ core.Downloader  = (*Client)(nil)
+	_ core.Prober      = (*Client)(nil)
 )
 
 // NetworkState retrieves only the helper's own network-change journal.

@@ -28,12 +28,13 @@ Linker 让桌面操作和 Agent 自动化共用同一个代理引擎。你可以
 
 | | 能力 |
 | --- | --- |
-| **看清网络** | 查看实时流量和应用连接，进行网络体检，解释请求命中了哪条规则、使用了哪个节点。 |
+| **看清网络** | 查看实时流量和应用连接，进行网络体检，解释请求命中了哪条规则、使用了哪个节点；在「日志」页查看内核和 Linker 的日志（密钥已隐藏）。 |
 | **决定流量走向** | 让应用和网站走固定节点、指定国家、自动最快线路、直连或拦截；支持规则、全局、直连模式。 |
 | **用实测结果选线路** | 测量节点实际出口的国家和城市；自动选路参考真实下载速度，而非只看延迟。 |
 | **使用自己的配置** | 导入分享链接、订阅和 Clash/mihomo 配置，管理规则订阅与可读的 YAML 配置文件。 |
 | **交给 Agent 操作** | 通过 CLI、本地 HTTP API、MCP 服务和可安装的 skill 操作同一引擎，支持结构化输出和修改预览。 |
 | **区分浏览器 Profile** | 可选的 Dia/Chromium 扩展把独立 Profile 固定到指定节点，在打开网站前检查连接。 |
+| **成为 tailnet 节点** | 在配置里加上 `tailscale` 块，Linker 自己就加入 tailnet（Tailscale 官方服务器或 Headscale）：按地址和 MagicDNS 名称访问其他设备、把某台设备当出口节点、收发 Taildrop 文件，不需要安装 Tailscale App。 |
 
 **支持协议：** VLESS（REALITY / Vision）、VMess、Shadowsocks（含 2022 与支持的插件）、Trojan、Hysteria2、TUIC、SOCKS5、HTTP(S)。支持 WebSocket、gRPC、HTTP/2、HTTPUpgrade 传输和 uTLS 指纹。配置方式与限制见[配置参考](docs/profile.md)。
 
@@ -46,6 +47,7 @@ Linker 让桌面操作和 Agent 自动化共用同一个代理引擎。你可以
 | **macOS · Apple 芯片与 Intel** | `Linker_<version>_macos.dmg` | 打开磁盘映像，将 Linker 拖入「应用程序」。也提供通用版与按芯片区分的 ZIP。 |
 | **Windows · x64** | `Linker_<version>_windows_amd64.exe` | 运行桌面 App，需要 Microsoft WebView2。 |
 | **Windows · ARM64** | `Linker_<version>_windows_arm64.exe` | ARM Windows 设备使用此版本，需要 WebView2。 |
+| **Linux 服务器（无桌面）· x64 / ARM64** | `linker_<version>_linux_<arch>.tar.gz` | `sudo ./linker-linux-<arch> server install`：安装为 systemd 服务，用浏览器管理。见 [在 Linux 服务器上运行 Linker](docs/linux-server.md)（英文）。 |
 | **命令行 · macOS / Windows / Linux** | `linker_<version>_<os>_<arch>` 压缩包 | 解压程序，将其所在目录加入 `PATH`。 |
 
 部分 macOS 构建使用 ad-hoc 签名，部分 Windows 构建尚未签名。安装前请查看发布说明、核对校验和，并认真阅读操作系统的安全提示。Linker 提供客户端软件，节点或订阅需由你自行合法获取。
@@ -86,7 +88,7 @@ linker group select --group Proxy --member "YOUR_NODE_NAME"
 | Windows | `%AppData%\linker` |
 | Linux | `~/.config/linker` |
 
-使用 `LINKER_HOME` 或 `--home` 可以指定其他目录。桌面 App 在进程内运行 daemon；关闭窗口后仍会继续运行，需要停止时请从菜单栏或托盘退出。菜单栏（托盘）菜单还能切换模式、系统代理、增强模式和主要策略组的线路（带延迟），显示网速，并复制终端代理命令。
+使用 `LINKER_HOME` 或 `--home` 可以指定其他目录。桌面 App 在进程内运行 daemon；关闭窗口后仍会继续运行，需要停止时请从菜单栏或托盘退出。菜单栏（托盘）菜单还能切换模式、系统代理、增强模式和主要策略组的线路（带延迟），显示网速，并复制终端代理命令。在 Windows 上，右键点击任务栏上的 Linker 图标（或固定到任务栏的图标）会显示跳转列表，提供同样的常用命令：规则、全局和直连模式，打开 Linker 和退出 Linker；参见 [Windows 跳转列表](docs/windows-build.md#taskbar-jump-list)。
 
 系统代理覆盖遵循该设置的应用。[main 分支的 macOS 增强模式](docs/enhanced-mode.md)通过虚拟网络接口（TUN）接管不遵循系统代理的应用流量，需安装特权 helper 并获得管理员授权。它与浏览器扩展的 Profile 分流是不同的功能。
 
@@ -114,7 +116,7 @@ claude mcp add linker -- linker mcp
 | **发现命令** | `linker schema` 以 JSON 列出命令、参数和退出码。 |
 | **解释分流** | `linker route explain --host example.com` 显示匹配的规则和线路。 |
 | **编辑规则** | `linker rule check --rule ...` 只校验不保存；`linker rule set --index N --rule ...` 原地修改一条；`linker rule types` 列出规则类型和可用策略。 |
-| **查看流量** | `linker traffic show`、`linker conn list`、`linker request list`（最近的请求记录）、`linker stats show`（按天、按月统计流量，可以按 App 或线路看）、`linker network show`（当前网络和生效的网络策略）、`linker event list`。 |
+| **查看流量** | `linker traffic show`、`linker conn list`、`linker request list`（最近的请求记录）、`linker stats show`（按天、按月统计流量，可以按 App 或线路看）、`linker network show`（当前网络和生效的网络策略）、`linker event list`，以及 `linker log list` / `linker log tail`（内核和 Linker 的日志，密钥已隐藏）。`linker diag export` 导出一份不含密钥、可以发给支持人员的诊断报告。 |
 | **检查实际出口** | `linker node locate` 测量出口国家与城市。 |
 | **预览修改** | 修改类命令支持 `--dry-run`；配置编辑支持版本检查。 |
 | **本地 API** | 详见 [HTTP API 参考](docs/api.md)，凭据应只保留在本机。 |
@@ -142,6 +144,7 @@ stdout 不是终端时，CLI 输出 JSON；错误包含代码、说明、建议�
 | [模块](docs/modules.md) | 整体开关的规则集，支持 Surge `.sgmodule`。 |
 | [HTTP API](docs/api.md) | 本地自动化接口约定。 |
 | [增强模式](docs/enhanced-mode.md) | TUN、特权 helper 及其边界。 |
+| [内置 tailnet（Tailscale）](docs/profile.md#tailnet) | 让 Linker 成为 tailnet 节点：其他设备、出口节点、Taildrop，以及对应的命令和工具。 |
 | [隧道与路由体检（macOS）](docs/network-audit.md) | 只读路由与 DNS 检查、改动记录及恢复边界。 |
 | [术语对照](docs/terminology.md) | 界面用词的简体、繁体与英文对照。 |
 | [浏览器扩展](browser-extension/README.md) | 安装、配置和验证启动器。 |

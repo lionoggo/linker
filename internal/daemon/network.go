@@ -266,7 +266,9 @@ func (s *Service) onNetworkLocked(n netinfo.Snapshot) {
 	if newMode == "" {
 		newMode = s.prof.Mode
 	}
-	reload := s.core.Running() && (newMode != oldMode || subnet)
+	// A Helper that does not answer its status RPC is not a stopped core.
+	running, known := s.autoRunStateLocked()
+	reload := running && (newMode != oldMode || subnet)
 	if reload {
 		// Capture the person's picks while the old overlay still says
 		// which live picks are the policy's, not theirs.
@@ -280,16 +282,27 @@ func (s *Service) onNetworkLocked(n netinfo.Snapshot) {
 			s.event("network", "%s", describeOverlay(ov, old, s.prof))
 		}
 	}
-	if !s.core.Running() {
+	why := "network changed"
+	if ov.policy != "" {
+		why = "network policy " + ov.policy
+	}
+	if !known {
+		// Neither a reload nor a live switch can be made now; the core may
+		// still run with the previous network's mode and picks.
+		if newMode != oldMode || subnet || !maps.Equal(old.sel, ov.sel) {
+			s.markReloadPendingLocked(why, errHelperStatusUnknown(), old.sel)
+		}
+		return
+	}
+	if !running {
 		return
 	}
 	if reload {
-		why := "network changed"
-		if ov.policy != "" {
-			why = "network policy " + ov.policy
-		}
 		if err := s.reloadLocked(why, false); err != nil {
 			s.event("network", "reload failed: %v", err)
+			if isHelperStateUnknown(err) {
+				s.markReloadPendingLocked(why, err, old.sel)
+			}
 		}
 		return
 	}
@@ -314,7 +327,14 @@ func (s *Service) moveSelectionsLocked(old, ov netOverlay) {
 			want[g] = m
 		}
 	}
+	if name := s.prof.TailnetPolicy(); name != "" && (old.sel[name] != ov.sel[name]) {
+		// The tailnet's exit node is not a group: the tailnet loop moves it.
+		s.kickTailnet()
+	}
 	for g, m := range want {
+		if g == s.prof.TailnetPolicy() {
+			continue
+		}
 		if err := s.core.Select(g, m); err != nil {
 			continue
 		}
@@ -331,12 +351,12 @@ func (s *Service) reloadLocked(summary string, capture bool) error {
 	}
 	_, _, cfg, err := s.build(s.prof)
 	if err != nil {
-		return err
+		return s.failReloadLocked(summary, err)
 	}
 	if err := s.pickCore(s.prof); err != nil {
-		return err
+		return s.failReloadLocked(summary, err)
 	}
-	if err := s.core.Start(cfg); err != nil {
+	if err := s.startCore(cfg); err != nil {
 		s.lastErr = err.Error()
 		return err
 	}
@@ -393,13 +413,13 @@ func (s *Service) SetNetworkPolicy(req api.NetworkPolicyRequest) (api.Change, er
 		n, known := s.Network()
 		switch {
 		case !known || !n.Online():
-			return api.Change{}, errorf(api.CodeUnavailable, "connect to the network first, or pass the router or cidr yourself", "not on a network")
+			return api.Change{}, actFirst(errorf(api.CodeUnavailable, "connect to the network first, or pass the router or cidr yourself", "not on a network"))
 		case n.RouterMAC != "":
 			pol.Match.Router = append(pol.Match.Router, n.RouterMAC)
 		case n.Gateway.IsValid():
 			pol.Match.Gateway = append(pol.Match.Gateway, n.Gateway)
 		default:
-			return api.Change{}, errorf(api.CodeUnavailable, "pass the router or cidr yourself", "this network's router could not be read")
+			return api.Change{}, actFirst(errorf(api.CodeUnavailable, "pass the router or cidr yourself", "this network's router could not be read"))
 		}
 	}
 	i := slices.IndexFunc(p.NetworkPolicies, func(x profile.NetworkPolicy) bool { return x.Name == pol.Name })
@@ -419,4 +439,180 @@ func (s *Service) buildNetwork() *netinfo.Snapshot {
 		return nil
 	}
 	return &n
+}
+
+// failReloadLocked handles a reload that failed before the core was
+// replaced. When the Helper only did not answer (a slow probe after wake,
+// say), its state is unknown rather than the configuration wrong: keep the
+// running core as it is instead of suspending it and cutting traffic. An
+// automatic reload whose state is kept is then retried
+// (markReloadPendingLocked). A configuration that was rejected still fails
+// closed for named DNS. Callers hold s.mu.
+func (s *Service) failReloadLocked(summary string, err error) error {
+	if isHelperStateUnknown(err) {
+		s.lastErr = err.Error()
+		s.event("reload", "%s; not applied because the Linker Helper did not answer, so the running core keeps its previous configuration: %s", summary, err)
+		return err
+	}
+	return s.failDNSReload(err, len(s.prof.DNS.Servers) > 0)
+}
+
+// Automatic reloads (a network change, temporary rules that ended or were
+// removed) change state that is already kept. When the Linker Helper that
+// runs a named DNS core does not answer, such a reload cannot be made, nor
+// can the core be taken as stopped: the reload waits (pendingReload) and
+// TempLoop retries it with a growing, bounded delay. A retry builds the
+// state in force then (profile, network overlay, layers), never the state
+// of the moment it was first asked for, so an edit that was refused or
+// rolled back is not loaded. It never starts a core known to be stopped,
+// and does not stop one either: there is no timeout after which traffic is
+// cut. A rejected configuration or a failed replacement still fails closed
+// as any reload does.
+
+// pendingReload is an automatic reload waiting for the Linker Helper.
+type pendingReload struct {
+	summaries []string
+	tries     int
+	next      time.Time // when it may be tried again
+	// errText is the lastErr it set: only that one is cleared with it.
+	errText string
+	// staleSel are network policy picks the running core may still carry
+	// (the overlay before a change that was not loaded). captureSelection
+	// must not take them for the person's own.
+	staleSel map[string]string
+}
+
+const (
+	reloadRetryFirst = 5 * time.Second
+	reloadRetryMax   = 2 * time.Minute
+	maxReloadReasons = 4
+)
+
+// reloadRetryDelay is the wait before retry number tries+1.
+func reloadRetryDelay(tries int) time.Duration {
+	d := reloadRetryFirst
+	for i := 1; i < tries && d < reloadRetryMax; i++ {
+		d *= 2
+	}
+	return min(d, reloadRetryMax)
+}
+
+// errHelperStatusUnknown: the Helper did not say whether its core runs.
+func errHelperStatusUnknown() error {
+	return &helperStateUnknown{errorf(api.CodeUnavailable, "check that the Linker Helper is running", "the Linker Helper did not answer whether its core runs")}
+}
+
+// protectedHelperLocked reports whether the running core is known to be a
+// named DNS core in the Linker Helper, as loaded by this daemon and not
+// suspended. Only then is an unanswered status taken as unknown rather
+// than stopped. Callers hold s.mu.
+func (s *Service) protectedHelperLocked() bool {
+	sw, ok := s.core.(switcher)
+	return ok && sw.Remoted() && s.runNamedDNS && !s.dnsReloadSuspended
+}
+
+// autoRunStateLocked reports whether the core runs, for automatic reloads.
+// known is false only for a protected Helper core (protectedHelperLocked)
+// whose status RPC failed; for any other core a failed status means "not
+// running", as before. Callers hold s.mu.
+func (s *Service) autoRunStateLocked() (running, known bool) {
+	if !s.protectedHelperLocked() {
+		return s.core.Running(), true
+	}
+	q, ok := s.core.(core.RunningQuerier)
+	if !ok {
+		return s.core.Running(), true
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	running, err := q.RunningContext(ctx)
+	if err != nil {
+		return false, false
+	}
+	return running, true
+}
+
+// markReloadPendingLocked records that the automatic reload for summary
+// waits for the Helper (see above), or pushes an existing one's next try
+// back. It does nothing unless the core is a protected Helper core: other
+// failures keep their behavior. staleSel are the overlay picks the running
+// core may still carry. Callers hold s.mu.
+func (s *Service) markReloadPendingLocked(summary string, cause error, staleSel map[string]string) {
+	if !s.protectedHelperLocked() {
+		return
+	}
+	p := s.reloadPending
+	if p == nil {
+		p = &pendingReload{}
+		s.reloadPending = p
+		s.event("reload", "%s; waiting for the Linker Helper to answer, then reloading", summary)
+	}
+	if !slices.Contains(p.summaries, summary) && len(p.summaries) < maxReloadReasons {
+		p.summaries = append(p.summaries, summary)
+	}
+	for g, m := range staleSel {
+		if p.staleSel == nil {
+			p.staleSel = map[string]string{}
+		}
+		if _, seen := p.staleSel[g]; !seen {
+			p.staleSel[g] = m
+		}
+	}
+	p.tries++
+	p.next = s.now().Add(reloadRetryDelay(p.tries))
+	p.errText = fmt.Sprintf("%s: not applied yet; Linker reloads when the Linker Helper answers: %v", strings.Join(p.summaries, "; "), cause)
+	s.lastErr = p.errText
+}
+
+// clearReloadPendingLocked forgets a waiting reload, and its own error.
+// Callers hold s.mu.
+func (s *Service) clearReloadPendingLocked() {
+	p := s.reloadPending
+	if p == nil {
+		return
+	}
+	if s.lastErr == p.errText {
+		s.lastErr = ""
+	}
+	s.reloadPending = nil
+}
+
+// retryPendingReload tries a waiting reload once its delay is over. Called
+// from TempLoop's tick after expireTemp, which clears or postpones it when
+// it reloads itself, so one tick never reloads twice.
+func (s *Service) retryPendingReload() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	p := s.reloadPending
+	if p == nil || s.now().Before(p.next) {
+		return
+	}
+	if !s.protectedHelperLocked() {
+		// Stopped, suspended or moved out of the Helper since: a later
+		// start builds the current state anyway.
+		s.clearReloadPendingLocked()
+		return
+	}
+	summary := strings.Join(p.summaries, "; ")
+	running, known := s.autoRunStateLocked()
+	switch {
+	case !known:
+		s.markReloadPendingLocked(summary, errHelperStatusUnknown(), nil)
+	case !running:
+		// Known to be stopped: never start the core from here.
+		s.clearReloadPendingLocked()
+	default:
+		err := s.reloadLocked(summary, true)
+		switch {
+		case err == nil:
+			// startCore cleared it.
+		case isHelperStateUnknown(err):
+			s.markReloadPendingLocked(summary, err, nil)
+		default:
+			// Rejected or not replaced: reloadLocked failed as any reload
+			// does (closed for named DNS). Nothing is retried.
+			s.reloadPending = nil
+			s.lastErr = err.Error()
+		}
+	}
 }

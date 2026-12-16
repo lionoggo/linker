@@ -19,6 +19,9 @@ const (
 	secSSURI = "SsUriPw-3m8"
 	secVMess = "5a6b7c8d-9e0f-4a1b-8c2d-3e4f5a6b7c8d"
 	secToken = "SubTok3n-ABCDEF123456"
+	secHdr   = "HdrTok3n-QWERTY7890"
+	secKey   = "SshKey-PRIVATE-5j7"
+	secWG    = "WgPsk-ZXCVB-4h2"
 )
 
 func secretsProfile() string {
@@ -30,10 +33,13 @@ func secretsProfile() string {
   - uri: "trojan://` + secPW + `@10.0.0.3:443?sni=example.com#tr1"
   - uri: "ss://` + ssUser + `@10.0.0.4:8388#ssu"
   - uri: "vmess://` + vmess + `"
+  - {name: vw, type: vless, server: 10.0.0.6, port: 443, uuid: ` + secUUID + `, transport: {type: ws, path: /ws, headers: {Host: h.example.com, Authorization: "Bearer ` + secHdr + `"}}}
+  - {name: sk, type: ssh, server: 10.0.0.7, port: 22, username: admin, private_key: ` + secKey + `}
+  - {name: wg, type: wireguard, server: 10.0.0.8, port: 51820, wireguard: {private_key: ` + secKey + `wg, local_address: [10.9.0.2/32], peers: [{public_key: cGVlcg==, pre_shared_key: ` + secWG + `}]}}
 subscriptions:
   - {name: air, url: "https://sub.example.com/api/v1/client/subscribe?token=` + secToken + `"}
 groups:
-  - {name: Proxy, type: select, proxies: [ss1, vl1, tr1, ssu, vm, DIRECT]}
+  - {name: Proxy, type: select, proxies: [ss1, vl1, tr1, ssu, vm, vw, sk, wg, DIRECT]}
 rules:
   - MATCH,Proxy
 `
@@ -53,7 +59,7 @@ func newSecretsService(t *testing.T) *Service {
 	return s
 }
 
-var allSecrets = []string{secPW, secSS, secUUID, secSSURI, secVMess, secToken}
+var allSecrets = []string{secPW, secSS, secUUID, secSSURI, secVMess, secToken, secHdr, secKey, secWG}
 
 func noSecrets(t *testing.T, where, s string) {
 	t.Helper()
@@ -100,9 +106,10 @@ func TestProfileHidesSecretsAndKeepsThemOnSave(t *testing.T) {
 		t.Fatalf("round trip changed the profile:\n%s\nwant\n%s", got, full.YAML)
 	}
 
-	// An edit beside a hidden secret keeps the secret.
+	// An edit beside a hidden secret keeps the secret (one that sends it
+	// to another server does not: TestProfilePlaceholdersWithoutOriginalsAreRefused).
 	m := s.GetProfile(false)
-	edited := strings.Replace(m.YAML, "server: 10.0.0.1", "server: 10.0.0.9", 1)
+	edited := strings.Replace(m.YAML, "method: aes-128-gcm", "method: aes-256-gcm", 1)
 	if edited == m.YAML {
 		t.Fatalf("fixture changed:\n%s", m.YAML)
 	}
@@ -110,7 +117,7 @@ func TestProfileHidesSecretsAndKeepsThemOnSave(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := s.GetProfile(true).YAML
-	if !strings.Contains(got, "10.0.0.9") || !strings.Contains(got, secSS) {
+	if !strings.Contains(got, "aes-256-gcm") || !strings.Contains(got, secSS) {
 		t.Fatalf("edit lost the password or the change:\n%s", got)
 	}
 
@@ -139,6 +146,11 @@ func TestProfilePlaceholdersWithoutOriginalsAreRefused(t *testing.T) {
 		"edited masked link":  strings.Replace(m.YAML, "trojan://***@10.0.0.3:443", "trojan://***@10.0.0.7:443", 1),
 		"renamed sub":         strings.Replace(m.YAML, "name: air", "name: air2", 1),
 		"new masked sub link": strings.Replace(m.YAML, "subscriptions:\n", "subscriptions:\n    - name: other\n      url: https://other.example.com/…\n", 1),
+		// A saved secret goes only where it went before.
+		"node moved to another server": strings.Replace(m.YAML, "10.0.0.1", "evil.example", 1),
+		"node moved to another port":   strings.Replace(m.YAML, "8388", "8389", 1),
+		// Or via a node the caller runs.
+		"node sent via another node": strings.Replace(m.YAML, "groups:\n", "via:\n    ss1: vl1\ngroups:\n", 1),
 	} {
 		if yaml == m.YAML {
 			t.Fatalf("%s: fixture changed:\n%s", name, m.YAML)

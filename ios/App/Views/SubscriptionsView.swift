@@ -19,7 +19,9 @@ struct SubscriptionsView: View {
                             .buttonStyle(.borderedProminent)
                     }
                     .listRowBackground(Color.clear)
+                    overridesSection(subs)
                 } else {
+                    overridesSection(subs)
                     Section {
                         ForEach(subs) { sub in
                             SubscriptionRow(sub: sub)
@@ -36,6 +38,10 @@ struct SubscriptionsView: View {
                                     }
                                     .tint(.accentColor)
                                 }
+                            let mine = overrides(scope: "subscription:" + sub.name)
+                            if !mine.isEmpty {
+                                OverridesLink(title: Words.ui("ovr.subTitle", ["name": sub.name]), items: mine, label: nil)
+                            }
                         }
                     } footer: {
                         Text(Words.ui("sub.subtitle"))
@@ -63,10 +69,150 @@ struct SubscriptionsView: View {
             }
         }
         .refreshable { await model.loadSubscriptions() }
+        // The overrides load with the list (AppModel.subscriptions didSet).
         .onAppear { model.loadSubscriptions() }
         .sheet(isPresented: $adding) {
             AddSubscriptionView()
         }
+    }
+}
+
+extension SubscriptionsView {
+    /// The overrides with this scope, in the order they apply.
+    fileprivate func overrides(scope: String) -> [OverrideInfo] {
+        (model.overrides ?? []).filter { $0.scope == scope }
+    }
+
+    /// Overrides for all subscriptions, and those whose subscription is
+    /// gone; none when there are no such overrides.
+    @ViewBuilder
+    fileprivate func overridesSection(_ subs: [SubscriptionInfo]) -> some View {
+        let all = overrides(scope: "all")
+        let names = Set(subs.map(\.name))
+        let orphans = (model.overrides ?? []).compactMap { o -> String? in
+            guard o.scope.hasPrefix("subscription:") else { return nil }
+            let name = String(o.scope.dropFirst("subscription:".count))
+            return names.contains(name) ? nil : name
+        }
+        let orphanNames = orphans.reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
+        if !all.isEmpty || !orphanNames.isEmpty {
+            Section(Words.ui("ovr.link")) {
+                if !all.isEmpty {
+                    OverridesLink(title: Words.ui("ovr.allTitle"), items: all, label: Words.ui("ovr.scopeAll"))
+                }
+                ForEach(orphanNames, id: \.self) { name in
+                    OverridesLink(title: Words.ui("ovr.subTitle", ["name": name]), items: overrides(scope: "subscription:" + name), label: name, orphan: true)
+                }
+            }
+        }
+    }
+}
+
+/// A row that opens one scope's overrides: "2 overrides, 1 off", a
+/// warning icon when any has warnings. label is the scope's name for the
+/// rows of their own (all subscriptions, a subscription that is gone);
+/// nil for the small row under a subscription.
+private struct OverridesLink: View {
+    let title: String
+    let items: [OverrideInfo]
+    let label: String?
+    var orphan = false
+
+    var body: some View {
+        NavigationLink {
+            OverridesList(title: title, items: items)
+        } label: {
+            HStack(spacing: 8) {
+                if label == nil {
+                    Image(systemName: "arrow.turn.down.right").font(.caption).foregroundStyle(.secondary)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    if let label { Text(label).font(.body.weight(.medium)) }
+                    Text(count).font(label == nil ? .caption : .subheadline).foregroundStyle(.secondary)
+                    if orphan {
+                        Text(Words.ui("ovr.orphan")).font(.caption2).foregroundStyle(.orange)
+                    }
+                }
+                Spacer(minLength: 0)
+                if items.contains(where: { !($0.warnings ?? []).isEmpty }) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.orange)
+                        .accessibilityLabel(Words.ui("ovr.hasWarnings"))
+                }
+            }
+        }
+    }
+
+    private var count: String {
+        let off = items.filter { !$0.on }.count
+        return off > 0
+            ? Words.ui("ovr.countOff", ["n": String(items.count), "off": String(off)])
+            : Words.ui("ovr.count", ["n": String(items.count)])
+    }
+}
+
+/// One scope's overrides in the order they apply: name, status, warnings.
+/// Read only: no switch, no swipe actions, no edit (the desktop edits them).
+struct OverridesList: View {
+    let title: String
+    let items: [OverrideInfo]
+
+    var body: some View {
+        List {
+            Section {
+                ForEach(items) { o in
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(o.name).font(.body.weight(.medium))
+                        Text(status(o)).font(.caption).foregroundStyle(o.on ? Color.secondary : Color.orange)
+                        ForEach(Array((o.warnings ?? []).enumerated()), id: \.offset) { _, w in
+                            Label(warning(w), systemImage: "exclamationmark.triangle.fill")
+                                .font(.caption2)
+                                .foregroundStyle(.orange)
+                        }
+                    }
+                    .padding(.vertical, 2)
+                    .accessibilityElement(children: .combine)
+                }
+            } footer: {
+                Text(Words.ui("ovr.phoneReadOnly"))
+            }
+        }
+        .contentMargins(.bottom, tabBarClearance, for: .scrollContent)
+        .navigationTitle(title)
+        // A small title: "Overrides for all subscriptions" is cut off as a
+        // large one.
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    /// Off (kept, without effect); waiting for its subscription; else what it changes, as the
+    /// desktop sums it up (web/src/components/Overrides.tsx opsSummary).
+    private func status(_ o: OverrideInfo) -> String {
+        if !o.on { return Words.ui("ovr.offHint") }
+        if o.active == false { return Words.ui("ovr.inactive") }
+        // Summed with explicit Int counts: one long chain of optional
+        // counts and ?? does not type-check in reasonable time (Xcode 26).
+        let rules = count(o.rules?.prepend, o.rules?.append, o.rules?.delete)
+        let nodes = count(o.nodes?.remove) + count(o.nodes?.patch, o.nodes?.add)
+        let groups = count(o.groups?.prepend, o.groups?.append) + count(o.groups?.delete) + (o.groups?.members?.count ?? 0)
+        var parts: [String] = []
+        if rules > 0 { parts.append(Words.ui("ovr.ops.rules", ["n": String(rules)])) }
+        if nodes > 0 { parts.append(Words.ui("ovr.ops.nodes", ["n": String(nodes)])) }
+        if groups > 0 { parts.append(Words.ui("ovr.ops.groups", ["n": String(groups)])) }
+        return parts.isEmpty ? Words.ui("ovr.ops.none") : parts.joined(separator: " · ")
+    }
+
+    /// How many items the lists hold together; a missing list counts 0.
+    private func count<T>(_ lists: [T]?...) -> Int {
+        lists.reduce(0) { $0 + ($1?.count ?? 0) }
+    }
+
+    /// The warning in the person's language when its code is known, with
+    /// the node it is about; else Linker's own text.
+    private func warning(_ w: OverrideWarning) -> String {
+        let code = w.code.hasPrefix("override.") ? String(w.code.dropFirst("override.".count)) : w.code
+        let text = Words.text("ovr.warn.\(code)") ?? w.text
+        guard let node = w.node, !node.isEmpty else { return text }
+        return "\(text) (\(node))"
     }
 }
 

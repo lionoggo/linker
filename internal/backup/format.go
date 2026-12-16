@@ -16,6 +16,7 @@ import (
 	"reflect"
 	"slices"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/chenhg5/linker/internal/node"
@@ -77,6 +78,22 @@ func normalize(p *profile.Profile) (*profile.Profile, error) {
 		}
 		p.Proxies[i] = profile.ProxyEntry{Node: n}
 	}
+	for i := range p.Overrides {
+		o := &p.Overrides[i]
+		if o.Nodes == nil {
+			continue
+		}
+		for j, e := range o.Nodes.Add {
+			if e.URI == "" {
+				continue
+			}
+			n, err := e.Resolve()
+			if err != nil {
+				return nil, fmt.Errorf("cannot normalize node %d of override %q", j, o.Name)
+			}
+			o.Nodes.Add[j] = profile.ProxyEntry{Node: n}
+		}
+	}
 	return p, nil
 }
 func publicNode(n node.Node) node.Node {
@@ -90,6 +107,17 @@ func publicNode(n node.Node) node.Node {
 	n.Username = ""
 	n.ObfsPassword = ""
 	n.PluginOp = ""
+	n.PrivateKey = ""
+	n.PrivateKeyPassphrase = ""
+	if n.WireGuard != nil {
+		n.WireGuard.PrivateKey = ""
+		for i := range n.WireGuard.Peers {
+			n.WireGuard.Peers[i].PreSharedKey = ""
+		}
+	}
+	if n.ShadowTLS != nil {
+		n.ShadowTLS.Password = ""
+	}
 	if n.TLS != nil && n.TLS.Reality != nil {
 		n.TLS.Reality.PublicKey = ""
 		n.TLS.Reality.ShortID = ""
@@ -101,41 +129,59 @@ func publicNode(n node.Node) node.Node {
 	}
 	return n
 }
-func required(n node.Node) []string {
-	out := []string{}
-	for k, v := range map[string]string{"password": n.Password, "uuid": n.UUID, "username": n.Username, "obfs_password": n.ObfsPassword, "plugin_opts": n.PluginOp} {
-		if v != "" {
-			out = append(out, k)
+
+// legacyPublicNode is publicNode as it was before SSH and WireGuard
+// private keys and the ShadowTLS password were left out: public backups
+// made then carry those in the clear and digest the node with them.
+func legacyPublicNode(n node.Node) node.Node {
+	p := publicNode(n)
+	p.PrivateKey, p.PrivateKeyPassphrase = n.PrivateKey, n.PrivateKeyPassphrase
+	if n.WireGuard != nil {
+		p.WireGuard.PrivateKey = n.WireGuard.PrivateKey
+		for i := range p.WireGuard.Peers {
+			p.WireGuard.Peers[i].PreSharedKey = n.WireGuard.Peers[i].PreSharedKey
 		}
 	}
-	if n.Transport != nil {
-		if len(n.Transport.Headers) > 0 {
-			out = append(out, "transport.headers")
-		}
-		if n.Transport.Path != "" {
-			out = append(out, "transport.path")
-		}
-		if n.Transport.ServiceName != "" {
-			out = append(out, "transport.service_name")
-		}
+	if n.ShadowTLS != nil {
+		p.ShadowTLS.Password = n.ShadowTLS.Password
 	}
-	if n.TLS != nil && n.TLS.Reality != nil {
-		if n.TLS.Reality.PublicKey != "" {
-			out = append(out, "tls.reality.public_key")
-		}
-		if n.TLS.Reality.ShortID != "" {
-			out = append(out, "tls.reality.short_id")
-		}
-	}
-	sort.Strings(out)
-	return out
+	return p
 }
+
+// publicFor is the redaction the backup used for n (publicNode, or for an
+// older file legacyPublicNode), or nil when n does not match its omission.
+func publicFor(d *Document, n node.Node, o Omission) func(node.Node) node.Node {
+	for _, pub := range []func(node.Node) node.Node{publicNode, legacyPublicNode} {
+		if reflect.DeepEqual(n, pub(n)) && o.Identity == digest(d.Salt, pub(n)) {
+			return pub
+		}
+	}
+	return nil
+}
+
+// required names n's credential fields (node.CredentialFields): what a
+// backup without credentials leaves out.
+func required(n node.Node) []string { return n.CredentialFields() }
+
 func nodeSecrets(dst *node.Node, src node.Node) {
 	dst.Password = src.Password
 	dst.UUID = src.UUID
 	dst.Username = src.Username
 	dst.ObfsPassword = src.ObfsPassword
 	dst.PluginOp = src.PluginOp
+	dst.PrivateKey = src.PrivateKey
+	dst.PrivateKeyPassphrase = src.PrivateKeyPassphrase
+	if dst.WireGuard != nil && src.WireGuard != nil {
+		dst.WireGuard.PrivateKey = src.WireGuard.PrivateKey
+		for i := range dst.WireGuard.Peers {
+			if i < len(src.WireGuard.Peers) {
+				dst.WireGuard.Peers[i].PreSharedKey = src.WireGuard.Peers[i].PreSharedKey
+			}
+		}
+	}
+	if dst.ShadowTLS != nil && src.ShadowTLS != nil {
+		dst.ShadowTLS.Password = src.ShadowTLS.Password
+	}
 	if dst.TLS != nil && dst.TLS.Reality != nil && src.TLS != nil && src.TLS.Reality != nil {
 		dst.TLS.Reality.PublicKey = src.TLS.Reality.PublicKey
 		dst.TLS.Reality.ShortID = src.TLS.Reality.ShortID
@@ -160,6 +206,10 @@ func urlFields(p *profile.Profile) map[string]*string {
 	for i := range p.DNS.Policy {
 		m[fmt.Sprintf("dns.policy.%d", i)] = &p.DNS.Policy[i].Server
 	}
+	for i := range p.DNS.Servers {
+		s := &p.DNS.Servers[i]
+		m["dns.servers:"+s.Name] = &s.URL
+	}
 	for i := range p.Groups {
 		m["group_url:"+p.Groups[i].Name] = &p.Groups[i].URL
 	}
@@ -167,12 +217,26 @@ func urlFields(p *profile.Profile) map[string]*string {
 }
 func isURL(v string) bool { u, err := url.Parse(v); return err == nil && u.Scheme != "" }
 
+func uniqueDNSResolverNames(p *profile.Profile) bool {
+	seen := make(map[string]bool, len(p.DNS.Servers))
+	for _, s := range p.DNS.Servers {
+		if seen[s.Name] {
+			return false
+		}
+		seen[s.Name] = true
+	}
+	return true
+}
+
 // Export makes a document of p, the group choices and the modules (nil:
 // none kept, as in a backup from before modules were).
 func Export(p *profile.Profile, selected map[string]string, mods []Module, secrets bool) (*Document, error) {
 	cp, err := normalize(p)
 	if err != nil {
 		return nil, err
+	}
+	if !uniqueDNSResolverNames(cp) {
+		return nil, errors.New("backup contains duplicate DNS resolver names")
 	}
 	d := &Document{Format: Format, Version: Version, CreatedAt: time.Now().UTC(), IncludesSecrets: secrets, Salt: ID(), Profile: cp, Selected: maps.Clone(selected), Modules: cloneModules(mods)}
 	if secrets {
@@ -184,6 +248,7 @@ func Export(p *profile.Profile, selected map[string]string, mods []Module, secre
 		d.Omitted = append(d.Omitted, Omission{Kind: "node", Name: n.Name, Identity: digest(d.Salt, publicNode(n)), Required: required(n)})
 		cp.Proxies[i].Node = publicNode(n)
 	}
+	redactOverrides(d, cp)
 	for i := range cp.Subscriptions {
 		s := &cp.Subscriptions[i]
 		d.Omitted = append(d.Omitted, Omission{Kind: "subscription", Name: s.Name, Identity: digest(d.Salt, s.URL)})
@@ -198,7 +263,7 @@ func Export(p *profile.Profile, selected map[string]string, mods []Module, secre
 	keys := slices.Sorted(maps.Keys(fields))
 	for _, k := range keys {
 		v := fields[k]
-		if isURL(*v) {
+		if isURL(*v) || strings.HasPrefix(k, "dns.servers:") && *v != "" {
 			d.Omitted = append(d.Omitted, Omission{Kind: "url", Name: k, Identity: digest(d.Salt, *v)})
 			*v = ""
 		}
@@ -249,12 +314,16 @@ type Prepared struct {
 	Modules       []Module
 	Issues        []string
 	ModulesNoAddr []string
+	// MissingCredentials are the nodes restored without their credentials
+	// (none in the file, none here for the same name and destination):
+	// marked node.MissingCredentials, they connect nowhere until given.
+	MissingCredentials []string
 }
 
 // Prepare fills only omitted credentials from identical current identities.
 // A public file cannot smuggle supplied credentials past its omission manifest.
 func Prepare(d *Document, current *profile.Profile, currentMods []Module) (*Prepared, error) {
-	p, issues, err := prepareProfile(d, current)
+	p, issues, missing, err := prepareProfile(d, current)
 	if err != nil {
 		return nil, err
 	}
@@ -266,63 +335,73 @@ func Prepare(d *Document, current *profile.Profile, currentMods []Module) (*Prep
 	if err != nil {
 		return nil, err
 	}
-	return &Prepared{Profile: p, Modules: mods, Issues: issues, ModulesNoAddr: lost}, nil
+	return &Prepared{Profile: p, Modules: mods, Issues: issues, ModulesNoAddr: lost, MissingCredentials: missing}, nil
 }
 
-func prepareProfile(d *Document, current *profile.Profile) (*profile.Profile, []string, error) {
+func prepareProfile(d *Document, current *profile.Profile) (*profile.Profile, []string, []string, error) {
 	// Clone without applying profile defaults to intentionally blank URLs.
 	b, _ := json.Marshal(d.Profile)
 	var p profile.Profile
 	if err := json.Unmarshal(b, &p); err != nil {
-		return nil, nil, errors.New("invalid profile in backup")
+		return nil, nil, nil, errors.New("invalid profile in backup")
+	}
+	if !uniqueDNSResolverNames(&p) {
+		return nil, nil, nil, errors.New("backup contains duplicate DNS resolver names")
 	}
 	if d.IncludesSecrets {
 		if len(d.Omitted) != 0 {
-			return nil, nil, errors.New("full backup cannot contain omissions")
+			return nil, nil, nil, errors.New("full backup cannot contain omissions")
 		}
-		return &p, nil, nil
+		return &p, nil, nil, nil
 	}
 	cur, err := normalize(current)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	omissions := map[string]Omission{}
 	for _, o := range d.Omitted {
 		key := o.Kind + ":" + o.Name
 		if _, ok := omissions[key]; ok {
-			return nil, nil, errors.New("duplicate omission")
+			return nil, nil, nil, errors.New("duplicate omission")
 		}
 		omissions[key] = o
 	}
 	issues := []string{}
+	var missing []string
 	for i := range p.Proxies {
 		e := &p.Proxies[i]
 		n := e.Node
 		o, ok := omissions["node:"+n.Name]
-		if !ok || e.URI != "" || !reflect.DeepEqual(n, publicNode(n)) || o.Identity != digest(d.Salt, publicNode(n)) {
-			return nil, nil, errors.New("invalid public node or omission metadata")
+		if !ok || e.URI != "" {
+			return nil, nil, nil, errors.New("invalid public node or omission metadata")
 		}
+		if publicFor(d, n, o) == nil {
+			return nil, nil, nil, errors.New("invalid public node or omission metadata")
+		}
+		// This computer's secret is kept for a node of the same name that
+		// goes to the same destination (protocol, server, port, SNI, host),
+		// the rule saved secrets follow everywhere: other public fields may
+		// differ, a secret never goes to another server.
 		idx := slices.IndexFunc(cur.Proxies, func(c profile.ProxyEntry) bool {
-			return c.Name == n.Name && digest(d.Salt, publicNode(c.Node)) == o.Identity
+			return c.Name == n.Name && node.SameDestination(c.Node, n)
 		})
-		if idx < 0 {
+		if idx < 0 || !slices.Equal(intersection(o.Required, required(cur.Proxies[idx].Node)), o.Required) {
 			if len(o.Required) > 0 {
-				issues = append(issues, "node: "+n.Name)
+				// Kept, groups and rules with it, but connecting nowhere.
+				e.Node.MissingCredentials = true
+				e.Node.MissingFields = slices.Clone(o.Required)
+				missing = append(missing, n.Name)
 			}
 			continue
 		}
 		original := cur.Proxies[idx].Node
-		if !slices.Equal(intersection(o.Required, required(original)), o.Required) {
-			issues = append(issues, "node: "+n.Name)
-			continue
-		}
 		nodeSecrets(&e.Node, original)
 	}
 	for i := range p.Subscriptions {
 		s := &p.Subscriptions[i]
 		o, ok := omissions["subscription:"+s.Name]
 		if !ok || s.URL != "" {
-			return nil, nil, errors.New("invalid public subscription metadata")
+			return nil, nil, nil, errors.New("invalid public subscription metadata")
 		}
 		idx := slices.IndexFunc(cur.Subscriptions, func(c profile.Subscription) bool { return c.Name == s.Name && digest(d.Salt, c.URL) == o.Identity })
 		if idx < 0 {
@@ -335,7 +414,7 @@ func prepareProfile(d *Document, current *profile.Profile) (*profile.Profile, []
 		s := &p.RuleSets[i]
 		o, ok := omissions["rule_set:"+s.Name]
 		if !ok || s.URL != "" {
-			return nil, nil, errors.New("invalid public rule set metadata")
+			return nil, nil, nil, errors.New("invalid public rule set metadata")
 		}
 		idx := slices.IndexFunc(cur.RuleSets, func(c profile.RuleSet) bool { return c.Name == s.Name && digest(d.Salt, c.URL) == o.Identity })
 		if idx < 0 {
@@ -344,10 +423,15 @@ func prepareProfile(d *Document, current *profile.Profile) (*profile.Profile, []
 			s.URL = cur.RuleSets[idx].URL
 		}
 	}
+	ovIssues, err := prepareOverrides(d, &p, cur, omissions)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	issues = append(issues, ovIssues...)
 	fields, old := urlFields(&p), urlFields(cur)
-	for _, v := range fields {
-		if isURL(*v) {
-			return nil, nil, errors.New("public backup contains an unredacted URL")
+	for key, v := range fields {
+		if isURL(*v) || strings.HasPrefix(key, "dns.servers:") && *v != "" {
+			return nil, nil, nil, errors.New("public backup contains an unredacted URL")
 		}
 	}
 	for k, o := range omissions {
@@ -356,9 +440,14 @@ func prepareProfile(d *Document, current *profile.Profile) (*profile.Profile, []
 		}
 		v, ok := fields[o.Name]
 		if !ok || *v != "" {
-			return nil, nil, errors.New("invalid URL omission metadata")
+			return nil, nil, nil, errors.New("invalid URL omission metadata")
 		}
 		orig, found := old[o.Name]
+		if name, named := strings.CutPrefix(o.Name, "dns.servers:"); named {
+			from, _ := cur.DNS.Resolver(name)
+			to, _ := p.DNS.Resolver(name)
+			found = found && from.Via == to.Via
+		}
 		if !found || digest(d.Salt, *orig) != o.Identity {
 			issues = append(issues, "setting: "+o.Name)
 		} else {
@@ -367,7 +456,8 @@ func prepareProfile(d *Document, current *profile.Profile) (*profile.Profile, []
 		delete(omissions, k)
 	}
 	sort.Strings(issues)
-	return &p, issues, nil
+	sort.Strings(missing)
+	return &p, issues, missing, nil
 }
 func intersection(a, b []string) []string {
 	out := []string{}

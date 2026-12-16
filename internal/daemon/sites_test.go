@@ -12,6 +12,7 @@ import (
 	"github.com/chenhg5/linker/internal/api"
 	"github.com/chenhg5/linker/internal/compile"
 	"github.com/chenhg5/linker/internal/profile"
+	"github.com/chenhg5/linker/internal/ruleset"
 )
 
 func siteService(t *testing.T) *Service {
@@ -159,7 +160,13 @@ func TestRuleLists(t *testing.T) {
 	// The compiled config loads Linker's copy from disk.
 	files := s.ruleSetFiles(s.prof)
 	f, ok := files["OpenAI"]
-	if !ok || f.Format != "source" {
+	// Binary when the sing-box core is linked in (the darwin acceptance
+	// test does that), JSON source otherwise.
+	want := "source"
+	if ruleset.CompileBinary != nil {
+		want = "binary"
+	}
+	if !ok || f.Format != want {
 		t.Fatalf("files %+v", files)
 	}
 	r, err := s.resolve(s.prof)

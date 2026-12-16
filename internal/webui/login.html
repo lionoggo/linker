@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Linker</title>
+<style>
+  :root { --bg: #f6f6f8; --card: #ffffff; --fg: #1d1d1f; --muted: #6e6e73; --line: #d2d2d7; --accent: #0a66d8; --accent-fg: #ffffff; --bad: #c62828; color-scheme: light; }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) { --bg: #1c1c1e; --card: #2c2c2e; --fg: #f2f2f7; --muted: #a1a1a6; --line: #3a3a3c; --accent: #3d8bfd; --accent-fg: #ffffff; --bad: #ff6b6b; color-scheme: dark; }
+  }
+  :root[data-theme="dark"] { --bg: #1c1c1e; --card: #2c2c2e; --fg: #f2f2f7; --muted: #a1a1a6; --line: #3a3a3c; --accent: #3d8bfd; --accent-fg: #ffffff; --bad: #ff6b6b; color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 16px;
+    background: var(--bg); color: var(--fg); font: 15px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; }
+  main { width: 100%; max-width: 360px; background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 28px 24px; }
+  h1 { margin: 0 0 4px; font-size: 22px; }
+  p { margin: 0 0 18px; color: var(--muted); }
+  label { display: block; font-size: 13px; color: var(--muted); margin-bottom: 6px; }
+  input { width: 100%; padding: 10px 12px; font: inherit; color: var(--fg); background: var(--bg); border: 1px solid var(--line); border-radius: 8px; }
+  input:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+  button { margin-top: 14px; width: 100%; padding: 10px; font: inherit; font-weight: 600; border: 0; border-radius: 8px; background: var(--accent); color: var(--accent-fg); cursor: pointer; }
+  button:disabled { opacity: .6; cursor: default; }
+  #msg { min-height: 20px; margin: 12px 0 0; color: var(--bad); font-size: 14px; }
+  code { font: 13px ui-monospace, SFMono-Regular, Menlo, monospace; background: var(--bg); border: 1px solid var(--line); border-radius: 5px; padding: 1px 5px; }
+  .hidden { display: none; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Linker</h1>
+  <p id="sub" data-t="sub">Sign in to manage Linker on this router.</p>
+  <form id="form" class="hidden">
+    <label for="pw" data-t="pw">Password</label>
+    <input id="pw" name="password" type="password" autocomplete="current-password" required autofocus>
+    <button id="go" type="submit" data-t="go">Sign in</button>
+  </form>
+  <div id="none" class="hidden">
+    <p data-t="none">No password is set yet. On the router's console (SSH), run:</p>
+    <p><code>linker web password</code></p>
+    <p data-t="then">Then reload this page.</p>
+  </div>
+  <div id="msg" role="alert"></div>
+</main>
+<script>
+(function () {
+  var zh = /^zh/i.test(navigator.language || "");
+  var tw = /^zh-(tw|hk|mo|hant)/i.test(navigator.language || "");
+  var T = {
+    sub: ["Sign in to manage Linker on this router.", "登录以管理这台路由器上的 Linker。", "登入以管理這台路由器上的 Linker。"],
+    pw: ["Password", "密码", "密碼"],
+    go: ["Sign in", "登录", "登入"],
+    none: ["No password is set yet. On the router's console (SSH), run:", "还没有设置密码。请在路由器的控制台（SSH）上运行：", "還沒有設定密碼。請在路由器的主控台（SSH）上執行："],
+    then: ["Then reload this page.", "然后刷新本页。", "然後重新整理本頁。"],
+    wrong: ["Wrong password.", "密码不对。", "密碼不正確。"],
+    wait: ["Too many wrong passwords. Try again in {s} s.", "密码错误次数太多，请 {s} 秒后再试。", "密碼錯誤次數太多，請 {s} 秒後再試。"],
+    fail: ["Linker did not answer. Is it running?", "Linker 没有响应，它在运行吗？", "Linker 沒有回應，它在執行嗎？"]
+  };
+  var i = tw ? 2 : zh ? 1 : 0;
+  function t(k) { return T[k][i]; }
+  document.documentElement.lang = ["en", "zh-CN", "zh-TW"][i];
+  try { var th = localStorage.getItem("linker.theme"); if (th === "light" || th === "dark") document.documentElement.dataset.theme = th; } catch (e) {}
+  Array.prototype.forEach.call(document.querySelectorAll("[data-t]"), function (el) { el.textContent = t(el.getAttribute("data-t")); });
+  var form = document.getElementById("form"), msg = document.getElementById("msg"), go = document.getElementById("go");
+  function show(state) {
+    if (state.signed_in) { location.replace("/"); return; }
+    if (state.password_set) { form.classList.remove("hidden"); document.getElementById("pw").focus(); }
+    else { document.getElementById("none").classList.remove("hidden"); document.getElementById("sub").classList.add("hidden"); }
+  }
+  fetch("/v1/web/state").then(function (r) { return r.json(); }).then(show, function () { msg.textContent = t("fail"); });
+  form.addEventListener("submit", function (ev) {
+    ev.preventDefault();
+    msg.textContent = "";
+    go.disabled = true;
+    fetch("/v1/web/login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ password: document.getElementById("pw").value }) })
+      .then(function (r) { return r.json().then(function (b) { return { ok: r.ok, b: b }; }); })
+      .then(function (res) {
+        go.disabled = false;
+        if (res.ok) { location.replace("/"); return; }
+        var code = res.b && res.b.reason_code;
+        if (code === "web.wait") msg.textContent = t("wait").replace("{s}", res.b.reason_args.seconds);
+        else if (code === "web.no_password") { form.classList.add("hidden"); show({ password_set: false }); }
+        else msg.textContent = t("wrong");
+        document.getElementById("pw").select();
+      }, function () { go.disabled = false; msg.textContent = t("fail"); });
+  });
+})();
+</script>
+</body>
+</html>

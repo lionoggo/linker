@@ -44,6 +44,36 @@ The check requires Python 3 and inspects the PE architecture/subsystem,
 extracted version fields, execution manifest and all five embedded icon sizes.
 CI checks both executables on both architectures and rejects leftover objects.
 
+## Taskbar jump list
+
+Right-clicking Linker's taskbar button (or a pinned Linker) shows a jump list
+with these tasks, in the system's language like the tray menu: **Rule Mode**,
+**Global Mode**, **Direct Mode**, then **Open Linker** and **Quit Linker**.
+Each task starts `Linker.exe` again with one argument
+(`--jump=mode:rule`, `--jump=mode:global`, `--jump=mode:direct`,
+`--jump=open`, `--jump=quit`); the running app receives it as a second launch
+and does what the tray menu would, without asking (an error shows in the same
+dialog). Nothing else on the command line counts as a task, and `linker://`
+links reach the app only as their own single argument, so a web page cannot
+start one.
+
+When Linker is not running, **Quit** does nothing, **Open** starts it with the
+window, and a mode starts it with the window and switches the mode once it is
+up.
+
+The app writes the list at every start (`internal/jumplist`, through the
+shell's `ICustomDestinationList`), so it follows the exe when it moves and the
+system language after the next start. The release app has no explicit
+AppUserModelID, so the list belongs to the ID Windows derives from the exe's
+path. The preview app (`FLAVOR=preview`) sets its own,
+`dev.linker.app.preview`, and writes its list for that ID, so it never
+replaces the release app's list. Because of that ID, a Linker Preview pinned
+to the taskbar before this change is a different button: unpin it and pin
+the running preview again to get its jump list. Windows keeps the lists under
+`%APPDATA%\Microsoft\Windows\Recent\CustomDestinations`; deleting the
+`*.customDestinations-ms` file there that changed when Linker last started
+clears a stale list.
+
 ## Signing options (research, 2026-12-01)
 
 These builds remain unsigned. An icon and version information do not

@@ -7,6 +7,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/chenhg5/linker/internal/api"
@@ -39,6 +40,17 @@ func TestChangeSummaryCodes(t *testing.T) {
 	check(ch, err, api.SumSettingsUnchanged, "settings unchanged", nil)
 	ch, err = s.SetMode(api.ModeRequest{Mode: profile.ModeGlobal, DryRun: true})
 	check(ch, err, api.SumModeSet, "mode -> global", map[string]string{"mode": "global"})
+}
+
+// A mode the API does not know is a bad request naming the modes, not an
+// invalid profile (whose suggestion is to run linker profile check).
+func TestSetModeRefusesUnknownMode(t *testing.T) {
+	s := newGroupService(t)
+	_, err := s.SetMode(api.ModeRequest{Mode: "turbo"})
+	var e *api.Error
+	if !errors.As(err, &e) || e.Code != api.CodeBadRequest || !strings.Contains(e.Suggestion, "rule, global or direct") || strings.Contains(e.Suggestion, "profile check") {
+		t.Fatalf("%#v", err)
+	}
 }
 
 // Known problems carry a reason code and values; the error code (and so

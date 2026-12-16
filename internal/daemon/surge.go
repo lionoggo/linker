@@ -24,6 +24,8 @@ func (s *Service) ImportSurge(req api.SurgeImport) (api.SurgeImportResult, error
 	before := s.prof
 	s.mu.Unlock()
 	var settings []profile.LocalSetting
+	var result *profile.Profile
+	var off map[string]string
 	ch, err := s.ChangeProfileWithBackup(sum(api.SumProfileSurge, "before Surge import"), req.DryRun, func(current *profile.Profile) error {
 		merged, local := profile.ImportLocal(current, p, req.Override)
 		settings = local
@@ -50,6 +52,8 @@ func (s *Service) ImportSurge(req api.SurgeImport) (api.SurgeImportResult, error
 		}
 		// The config's groups name renamed subscriptions: take them again.
 		current.Groups = p.Groups
+		off = s.fitOverrides(current)
+		result = current.Clone()
 		return nil
 	})
 	if err != nil {
@@ -63,6 +67,12 @@ func (s *Service) ImportSurge(req api.SurgeImport) (api.SurgeImportResult, error
 		}
 		s.mu.Unlock()
 	}
-	return api.SurgeImportResult{Change: ch, Proxies: len(p.Proxies), Groups: len(p.Groups), Rules: len(p.Rules), Dropped: warns, Settings: settings,
-		Replaces: api.ClashReplaced{Proxies: len(before.Proxies), Groups: len(before.Groups), Rules: len(before.Rules)}}, nil
+	res := api.SurgeImportResult{Change: ch, Proxies: len(p.Proxies), Groups: len(p.Groups), Rules: len(p.Rules), Dropped: warns, Settings: settings,
+		Replaces: api.ClashReplaced{Proxies: len(before.Proxies), Groups: len(before.Groups), Rules: len(before.Rules)}}
+	if result != nil {
+		s.mu.Lock()
+		res.Overrides = s.keptOverrides(result, off)
+		s.mu.Unlock()
+	}
+	return res, nil
 }

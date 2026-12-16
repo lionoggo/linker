@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/http"
 	"net/url"
@@ -9,6 +10,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -26,7 +28,12 @@ type updateState struct {
 	checked    time.Time
 	err        string
 	downloaded string // verified file, ready to install
-	busy       bool
+	// The download under way: how far it is and how to stop it.
+	downloading bool
+	done, total int64
+	cancel      context.CancelFunc
+	// Why the last download failed (cleared by the next one).
+	dlErr, dlErrCode string
 }
 
 func (s *Service) updatesDir() string { return filepath.Join(s.home, "updates") }
@@ -62,6 +69,11 @@ func (s *Service) UpdateInfo(ctx context.Context, force bool) api.UpdateInfo {
 		}
 	}
 	info.CanInstall = s.installUpdate != nil && info.Asset != ""
+	if u.downloading {
+		info.Downloading = true
+		info.Progress = &api.UpdateProgress{Done: u.done, Total: u.total}
+	}
+	info.DownloadError, info.DownloadErrorCode = u.dlErr, u.dlErrCode
 	return info
 }
 
@@ -100,42 +112,98 @@ func (s *Service) DownloadUpdate(ctx context.Context) (api.UpdateInfo, error) {
 	}
 	u := &s.update
 	u.mu.Lock()
-	if u.busy {
+	if u.downloading {
 		u.mu.Unlock()
 		return info, errorf(api.CodeConflict, "wait for the download in progress", "already downloading")
 	}
-	u.busy = true
+	// The download outlives the request that started it (an app reload,
+	// a CLI that gives up) and stops only by CancelUpdateDownload.
+	dctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	u.downloading, u.cancel, u.done, u.total, u.dlErr, u.dlErrCode = true, cancel, 0, 0, "", ""
 	rel := u.rel
 	u.mu.Unlock()
-	defer func() { u.mu.Lock(); u.busy = false; u.mu.Unlock() }()
+	defer func() {
+		cancel()
+		u.mu.Lock()
+		u.downloading, u.cancel = false, nil
+		u.mu.Unlock()
+	}()
+	fail := func(err error, suggestion, format string, args ...any) (api.UpdateInfo, error) {
+		if dctx.Err() != nil {
+			s.event("update", "download of %s cancelled", info.Asset)
+			return s.UpdateInfo(ctx, false), actFirst(errorf(api.CodeConflict, "", "the download was cancelled"))
+		}
+		e := errorf(api.CodeUnavailable, suggestion, format, args...)
+		u.mu.Lock()
+		u.dlErr, u.dlErrCode = e.Error(), updateReason(err)
+		u.mu.Unlock()
+		return s.UpdateInfo(ctx, false), e
+	}
 
-	sums, err := s.downloadAny(ctx, rel.Assets["SHA256SUMS"])
+	sums, err := s.downloadAny(dctx, rel.Assets["SHA256SUMS"])
 	if err != nil {
-		return info, errorf(api.CodeUnavailable, "try again later", "SHA256SUMS: %v", err)
+		return fail(err, "try again later", "SHA256SUMS: %s", shortError(err))
 	}
 	want, err := update.Checksum(sums, info.Asset)
 	if err != nil {
-		return info, errorf(api.CodeInvalid, "", "%v", err)
+		return fail(err, "", "%v", err)
 	}
 	// Directly first, then through Linker's own proxy (GitHub's download
 	// host is slow or blocked on some networks).
 	var path string
 	for _, c := range s.updateClients() {
-		dctx, cancel := context.WithTimeout(ctx, 15*time.Minute)
-		path, err = update.Download(dctx, c, rel.Assets[info.Asset], s.updatesDir(), info.Asset, want)
-		cancel()
-		if err == nil {
+		cctx, ccancel := context.WithTimeout(dctx, 15*time.Minute)
+		path, err = update.DownloadProgress(cctx, c, rel.Assets[info.Asset], s.updatesDir(), info.Asset, want, func(done, total int64) {
+			u.mu.Lock()
+			u.done, u.total = done, total
+			u.mu.Unlock()
+		})
+		ccancel()
+		if err == nil || dctx.Err() != nil || errors.Is(err, update.ErrChecksum) {
 			break
 		}
 	}
 	if err != nil {
-		return info, errorf(api.CodeUnavailable, "try again later, or download it from "+info.URL, "download: %s", shortError(err))
+		return fail(err, "try again later, or download it from "+info.URL, "download: %s", shortError(err))
 	}
 	u.mu.Lock()
 	u.downloaded = path
 	u.mu.Unlock()
 	s.event("update", "downloaded and verified %s", info.Asset)
 	return s.UpdateInfo(ctx, false), nil
+}
+
+// CancelUpdateDownload stops the download under way, if any (its partial
+// file is removed), and reports the state once it has stopped.
+func (s *Service) CancelUpdateDownload(ctx context.Context) api.UpdateInfo {
+	u := &s.update
+	u.mu.Lock()
+	cancel := u.cancel
+	u.mu.Unlock()
+	if cancel != nil {
+		cancel()
+		for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+			u.mu.Lock()
+			busy := u.downloading
+			u.mu.Unlock()
+			if !busy {
+				break
+			}
+		}
+	}
+	return s.UpdateInfo(ctx, false)
+}
+
+// updateReason is the reason code of a failed update download.
+func updateReason(err error) string {
+	var he *update.HTTPError
+	switch {
+	case errors.Is(err, update.ErrChecksum):
+		return api.ReasonUpdateChecksum
+	case errors.As(err, &he), strings.Contains(err.Error(), "HTTP "):
+		return api.ReasonUpdateServer
+	}
+	return api.ReasonUpdateNetwork
 }
 
 func (s *Service) updateClients() []*http.Client {

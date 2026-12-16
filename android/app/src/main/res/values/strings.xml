@@ -37,4 +37,18 @@
     <string name="vpn_notice_failed">Linker could not connect on its own. Tap Connect to try again, or open Linker to see why.</string>
     <string name="vpn_notice_setup">Connect once in Linker first; after that, Always-on VPN can start it.</string>
     <string name="vpn_notice_lockdown">“Block connections without VPN” is on, so apps have no internet until Linker connects again.</string>
+    <string name="onb_clip_title">Add what you copied</string>
+    <string name="onb_clip_body">A subscription address, share links or a config you copied.</string>
+    <string name="onb_clip_empty">Nothing copied: copy a subscription address or share links first.</string>
+    <string name="onb_vpn_once">Android asks once to allow Linker’s VPN.</string>
+    <string name="onb_pick_other">Pick another line</string>
+    <string name="widget_description">On or off, the line in use, and a switch.</string>
+    <string name="rules_search">Search rules</string>
+    <string name="read_only_here">Read only here. Edit them in Linker on your computer.</string>
+    <string name="module_on">On</string>
+    <string name="module_off">Off</string>
+    <!-- The launcher's shortcuts: the mode words alone read like nouns there. -->
+    <string name="shortcut_mode_rule">Rule mode</string>
+    <string name="shortcut_mode_global">Global mode</string>
+    <string name="shortcut_mode_direct">Direct mode</string>
 </resources>

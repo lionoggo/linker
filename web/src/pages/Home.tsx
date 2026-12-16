@@ -26,6 +26,11 @@ export default function Home() {
   const [dialog, setDialog] = useState<"import" | "sub" | "migration">();
   const [subURL, setSubURL] = useState("");
   const [, setGuideTick] = useState(0);
+  // A server's service (`linker server install`) has no enhanced mode.
+  const [server, setServer] = useState(false);
+  useEffect(() => {
+    api.appInfo().then((v) => setServer(!!v?.server));
+  }, []);
   // The mode to return to after a pause (smart or everything).
   const [lastMode, setLastMode] = useState(() => {
     try {
@@ -57,12 +62,13 @@ export default function Home() {
   const place = node && !direct ? placeOf(node, lang, regions[node]?.country, regions[node]?.city) : undefined;
   // A busy port with a free one next to it: one click moves Linker there.
   const issue = status.start_issue;
-  const freeListen = !status.running && issue?.reason === "port_in_use" && issue.setting === "listen" ? issue.free_listen : undefined;
+  const movable = issue?.setting === "listen" || issue?.setting === "socks_listen" || issue?.setting === "http_listen";
+  const freeListen = !status.running && issue?.reason === "port_in_use" && movable ? issue.free_listen : undefined;
   const useFreePort = async () => {
-    if (!freeListen) return;
+    if (!freeListen || !issue) return;
     setBusy(true);
     try {
-      await api.patchSettings({ listen: freeListen });
+      await api.patchSettings({ [issue.setting]: freeListen });
       await api.start(true);
       toast.ok(t("home.movedPort", { addr: freeListen }));
     } catch (e) {
@@ -268,7 +274,7 @@ export default function Home() {
                 {t("home.byNetwork", { name: status.network_policy })}
               </button>
             )}
-            {status.helper !== "" && status.helper !== undefined && (
+            {!server && status.helper !== "" && status.helper !== undefined && (
               <div className="mt-2.5 flex items-center justify-between gap-3 border-t border-line/70 pt-2.5" title={t(status.helper_setup ? "tun.hintManual" : "tun.hint")}>
                 <div className="min-w-0">
                   <div className="text-[12.5px] font-medium">{t("tun.title")}</div>
@@ -408,7 +414,7 @@ function Stats() {
   }
   const countries = [...counts.entries()].sort((a, b) => b[1] - a[1]);
   const tiles = [
-    { label: t("home.stat.subs", { n: subs?.length ?? "—" }), value: subs?.length ?? "—", page: "subscriptions" },
+    { label: t("home.stat.subs", { n: subs?.length ?? "—" }), value: subs?.length ?? "—", page: "locations:nodes" },
     { label: t("home.stat.nodes", { n: status?.nodes ?? nodes.length }), value: status?.nodes ?? nodes.length, page: "locations" },
     { label: t("home.stat.countries", { n: countries.length }), value: countries.length, page: "locations" },
     { label: t("home.stat.apps", { n: apps?.length ?? "—" }), value: apps?.length ?? "—", page: "apps" },
@@ -425,7 +431,7 @@ function Stats() {
         ))}
       </div>
       {plan?.usage && (
-        <button onClick={() => goTo("subscriptions")} className="mt-3 block w-full rounded-lg px-1 text-left transition-colors hover:bg-fg/[0.03]" title={plan.name}>
+        <button onClick={() => goTo("locations:nodes")} className="mt-3 block w-full rounded-lg px-1 text-left transition-colors hover:bg-fg/[0.03]" title={plan.name}>
           <div className="text-[12px] text-muted">{t("plan.of", { name: plan.name })}</div>
           <PlanBar usage={plan.usage} compact />
         </button>

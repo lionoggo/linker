@@ -22,10 +22,10 @@ import (
 // they turn a kind of notification on in Settings (authorize), or when a
 // notification is about to be shown for the first time: never at launch.
 type notifier struct {
-	svc    *daemon.Service
-	ns     *notifications.NotificationService
-	window *application.WebviewWindow
-	lang   i18n.Lang
+	svc   *daemon.Service
+	ns    *notifications.NotificationService
+	front func() bool // the window shows and has the focus
+	lang  i18n.Lang
 
 	mu    sync.Mutex
 	since int64
@@ -35,8 +35,8 @@ type notifier struct {
 // appNotifier is the running notifier, for the app's own API route.
 var appNotifier *notifier
 
-func newNotifier(ns *notifications.NotificationService, svc *daemon.Service, window *application.WebviewWindow, show func(page string)) *notifier {
-	n := &notifier{svc: svc, ns: ns, window: window, lang: systemLang()}
+func newNotifier(ns *notifications.NotificationService, svc *daemon.Service, front func() bool, show func(page string)) *notifier {
+	n := &notifier{svc: svc, ns: ns, front: front, lang: systemLang()}
 	// Only what happens from now on.
 	for _, x := range svc.Notifications(0).Recent {
 		n.since = x.ID
@@ -64,7 +64,7 @@ func (n *notifier) poll() {
 	if len(recent) == 0 {
 		return
 	}
-	front := n.window.IsVisible() && n.window.IsFocused()
+	front := n.front()
 	for _, x := range recent {
 		n.mu.Lock()
 		n.since = x.ID

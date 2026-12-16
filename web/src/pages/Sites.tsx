@@ -1,4 +1,4 @@
-import { DurationPicker, temporaryFor, type Duration } from "../components/Duration";
+import { TempTag, useTempRules } from "../components/Duration";
 import { useState, type ReactNode } from "react";
 import {
   Apple,
@@ -18,7 +18,7 @@ import {
   Sparkles,
   Trash2,
 } from "lucide-react";
-import { api, type Change, type SiteRoute } from "../api";
+import { api, type Change, type SiteRoute, type Temporary } from "../api";
 import { changeText } from "../errors";
 import { useApp } from "../state";
 import { useT, type Lang } from "../i18n";
@@ -96,10 +96,17 @@ export default function Sites() {
     }
   };
 
-  // How long the routes chosen here last (a temporary one ends by itself).
-  const [dur, setDur] = useState<Duration>("always");
-  const temporary = (via: string) => dur !== "always" && via !== "off";
-  const tmp = (via: string) => (temporary(via) ? temporaryFor(dur) : {});
+  // Temporary routes in force, shown on their rows.
+  const temps = useTempRules();
+  const runTemp = (key: string, f: () => Promise<unknown>) => run(key, async () => {
+    const r = await f();
+    temps.reload();
+    return r;
+  }, CHANGE);
+  const tempTag = (subject: string) => {
+    const r = temps.find(subject);
+    return r && <TempTag rule={r} onChanged={() => (reload(), temps.reload())} />;
+  };
 
   const routeLabel = (via: string) => {
     if (via === "off") return t("sites.r.off");
@@ -116,7 +123,7 @@ export default function Sites() {
   const offSeg = seg("off", t("sites.r.off"));
   const rejectExtra = [{ value: "reject", label: t("sites.r.rejectLong") }];
 
-  const control = (r: SiteRoute, set: (via: string) => void, kind: "category" | "site" | "list" | "final" | "ads") => {
+  const control = (r: SiteRoute, set: (via: string) => void, kind: "category" | "site" | "list" | "final" | "ads", setTemp?: (via: string, tmp: Temporary) => void) => {
     const change = (via: string) => via !== r.route && set(via);
     if (kind === "ads")
       return (
@@ -137,6 +144,8 @@ export default function Sites() {
         countries={countries}
         lines={lines}
         onChange={change}
+        onTemporary={setTemp}
+        noTemporary={["off"]}
         before={kind === "final" || kind === "site" ? proxySegs : [offSeg, ...proxySegs]}
         after={[seg("direct", t("apps.direct"))]}
         extras={kind === "final" ? [] : rejectExtra}
@@ -147,7 +156,7 @@ export default function Sites() {
   const custom = (r: SiteRoute) => (
     <>
       {r.overridden_by && (
-        <span className="mr-1.5 rounded bg-accent/15 px-1.5 py-px text-[11px] text-accent" title={t("sites.byModuleHint")}>
+        <span className="mr-1.5 rounded bg-accent/15 px-1.5 py-px text-[11px] text-accent-ink" title={t("sites.byModuleHint")}>
           {t("sites.byModule", { name: r.overridden_by })}
         </span>
       )}
@@ -179,7 +188,6 @@ export default function Sites() {
     <>
       <PageHeader title={t("sites.title")} subtitle={t("sites.subtitle")} />
       <div className="flex-1 space-y-7 overflow-y-auto px-10 pb-10">
-        <DurationPicker value={dur} onChange={setDur} />
         {setAside && (
           <div className="card flex items-center gap-4 border-l-2 border-warn px-5 py-3.5">
             <p className="flex-1 text-[13px] leading-relaxed">{t(`sites.modeNotice.${status!.mode as "global" | "direct"}`)}</p>
@@ -205,20 +213,20 @@ export default function Sites() {
                       {t(`sites.catEx.${c.id}` as "sites.catEx.ai")}
                     </div>
                   </div>
+                  {tempTag(`category:${c.id}`)}
                   {control(
                     c,
                     (via) =>
                       run(
                         c.id,
-                        () => api.routeSite({ category: c.id, via, ...tmp(via) }),
-                        temporary(via)
-                          ? CHANGE
-                          : t("sites.set", {
-                              what: t(`sites.cat.${c.id}` as "sites.cat.ai"),
-                              how: routeLabel(via),
-                            }),
+                        () => api.routeSite({ category: c.id, via }),
+                        t("sites.set", {
+                          what: t(`sites.cat.${c.id}` as "sites.cat.ai"),
+                          how: routeLabel(via),
+                        }),
                       ),
                     c.id === "ads" ? "ads" : "category",
+                    (via, tmp) => runTemp(c.id, () => api.routeSite({ category: c.id, via, ...tmp })),
                   )}
                 </div>
               ))}
@@ -288,26 +296,20 @@ export default function Sites() {
                       {s.exact ? t("sites.exact") : t("sites.withSub")}
                     </div>
                   </div>
+                  {tempTag(`site:${s.domain}`)}
                   {control(
                     s,
                     (via) =>
                       run(
                         s.domain,
-                        () =>
-                          api.routeSite({
-                            domain: s.domain,
-                            exact: s.exact,
-                            via,
-                            ...tmp(via),
-                          }),
-                        temporary(via)
-                          ? CHANGE
-                          : t("sites.set", {
-                              what: s.domain,
-                              how: routeLabel(via),
-                            }),
+                        () => api.routeSite({ domain: s.domain, exact: s.exact, via }),
+                        t("sites.set", {
+                          what: s.domain,
+                          how: routeLabel(via),
+                        }),
                       ),
                     "site",
+                    (via, tmp) => runTemp(s.domain, () => api.routeSite({ domain: s.domain, exact: s.exact, via, ...tmp })),
                   )}
                   <button
                     className="btn-icon"
@@ -375,7 +377,13 @@ export default function Sites() {
                           : t("sites.listPending")}
                     </div>
                   </div>
-                  {control(l, (via) => run(l.name, () => api.routeSite({ list: l.name, via, ...tmp(via) }), temporary(via) ? CHANGE : t("sites.set", { what: l.name, how: routeLabel(via) })), "list")}
+                  {tempTag(`list:${l.name}`)}
+                  {control(
+                    l,
+                    (via) => run(l.name, () => api.routeSite({ list: l.name, via }), t("sites.set", { what: l.name, how: routeLabel(via) })),
+                    "list",
+                    (via, tmp) => runTemp(l.name, () => api.routeSite({ list: l.name, via, ...tmp })),
+                  )}
                   <button
                     className="btn-icon"
                     aria-label={t("sites.updateList", { what: l.name })}

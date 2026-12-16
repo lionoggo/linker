@@ -1,43 +1,7 @@
 import SwiftUI
 
-/// Lines: the main group's members; every policy group under Advanced.
-struct LinesView: View {
-    @EnvironmentObject private var model: AppModel
-
-    var body: some View {
-        NavigationStack {
-            List {
-                if let group = model.mainGroup {
-                    GroupMembers(group: group, query: "", byLatency: false)
-                }
-                let others = (model.status?.groups ?? []).filter { $0.name != model.mainGroup?.name }
-                if !others.isEmpty {
-                    Section("Advanced: policy groups") {
-                        ForEach(others) { group in
-                            NavigationLink {
-                                GroupView(name: group.name)
-                            } label: {
-                                GroupSummaryRow(group: group)
-                            }
-                        }
-                    }
-                }
-            }
-            .contentMargins(.bottom, tabBarClearance, for: .scrollContent)
-            .navigationTitle("Lines")
-            .toolbar {
-                if let group = model.mainGroup {
-                    Button(Words.ui("pol.test")) { model.test(group: group.name) }
-                        .disabled(model.busy)
-                }
-            }
-            .onAppear { model.loadNodes() }
-        }
-    }
-}
-
 /// A group in the list: its name, kind and current member.
-private struct GroupSummaryRow: View {
+struct GroupSummaryRow: View {
     let group: GroupState
 
     var body: some View {
@@ -96,7 +60,7 @@ struct GroupView: View {
                 Text(Words.ui("pol.empty"))
             }
         }
-        .searchable(text: $query, prompt: Words.ui("pol.searchGroup", ["group": name]))
+        .quietSearch(text: $query, prompt: Words.ui("pol.searchGroup", ["group": name]))
         .contentMargins(.bottom, tabBarClearance, for: .scrollContent)
         .navigationTitle(name)
         .toolbar {

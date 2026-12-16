@@ -56,6 +56,7 @@ func (s *Service) RouteApp(req api.AppRoute) (api.Change, error) {
 	if policy != "" {
 		sm = sum(api.SumAppRoute, "%s goes through %s", "app", name, "via", policy)
 	}
+	sm = sm.warn(s.tailnetRouteWarning(p, policy))
 	if req.Wanted() {
 		// A temporary route: PROCESS-NAME rules laid over the profile
 		// (temp.go), not the app's own group.
@@ -82,6 +83,7 @@ func (s *Service) RouteApp(req api.AppRoute) (api.Change, error) {
 		if r, err := s.resolve(s.prof); err == nil {
 			if g, ok := r.Group(appGroup); ok && slices.Contains(g.Members, policy) {
 				ch := sm.change(api.Change{DryRun: req.DryRun, Revision: s.rev})
+				ch.Changed = s.st.Selected[appGroup] != policy
 				if req.DryRun {
 					return ch, nil
 				}
@@ -166,6 +168,11 @@ func (s *Service) RouteApp(req api.AppRoute) (api.Change, error) {
 // exiting there), direct or reject. Callers hold s.mu.
 func (s *Service) policyFor(p *profile.Profile, via string) (policy, added string, err error) {
 	via = strings.TrimSpace(via)
+	// The built-in tailnet is a policy too (plan 6.5): a site, an app or a
+	// device can be routed into it by its name.
+	if name := p.TailnetPolicy(); name != "" && strings.EqualFold(via, name) {
+		return name, "", nil
+	}
 	if n, ok := strings.CutPrefix(via, "node:"); ok || s.isNode(via) {
 		if !ok {
 			n = via
@@ -197,6 +204,19 @@ func (s *Service) policyFor(p *profile.Profile, via string) (policy, added strin
 	}
 	policy, added = ensureAutoGroup(p, strings.ToUpper(via))
 	return policy, added, nil
+}
+
+// tailnetRouteWarning says that a route into the built-in tailnet only
+// reaches tailnet addresses while no exit node is chosen ("" when the
+// policy is not the tailnet's, or an exit node is). Callers hold s.mu.
+func (s *Service) tailnetRouteWarning(p *profile.Profile, policy string) string {
+	if p.Tailscale == nil || policy != p.TailnetPolicy() {
+		return ""
+	}
+	if want, _ := s.tailnetWant(p); want != "" {
+		return ""
+	}
+	return fmt.Sprintf("%s has no exit node: only tailnet addresses will work through it", policy)
 }
 
 // mainGroupOf is the main group: the first select group that is not an
@@ -254,9 +274,11 @@ func (s *Service) appRoutesThrough(matches []string, group string) bool {
 	return len(found) == len(matches)
 }
 
-// ensureAutoGroup finds the url-test group over every node (country "") or
-// over one country's nodes, creating it if needed. It returns the group's
-// name and, when it created one, that name again.
+// ensureAutoGroup finds the automatic group over every node (country "")
+// or over one country's nodes, creating it if needed: a smart group, which
+// sends each new connection over the node that works best for its
+// destination (see docs/profile.md). It returns the group's name and,
+// when it created one, that name again.
 func ensureAutoGroup(p *profile.Profile, country string) (name, added string) {
 	for _, g := range p.Groups {
 		if isAutoGroup(g) && strings.EqualFold(g.Country, country) && (country != "" || g.IncludeAll) {
@@ -275,24 +297,50 @@ func ensureAutoGroup(p *profile.Profile, country string) (name, added string) {
 		name = fmt.Sprintf("Auto %s %d", country, i)
 		name = strings.Join(strings.Fields(name), " ")
 	}
-	p.Groups = append(p.Groups, profile.Group{Name: name, Type: profile.GroupSelect, Pick: profile.PickSpeed, IncludeAll: country == "", Country: country})
+	p.Groups = append(p.Groups, profile.Group{Name: name, Type: profile.GroupSmart, IncludeAll: country == "", Country: country})
 	return name, name
 }
 
 // isAutoGroup: a group that picks its member by itself, over every node
-// or one country's nodes (what ensureAutoGroup makes).
+// or one country's nodes (what ensureAutoGroup makes, and what earlier
+// Linkers made).
 func isAutoGroup(g profile.Group) bool {
-	return (g.Type == profile.GroupURLTest || g.Pick == profile.PickSpeed) && (g.IncludeAll || g.Country != "")
+	return (g.Type == profile.GroupSmart || g.Type == profile.GroupURLTest || g.Pick == profile.PickSpeed) && (g.IncludeAll || g.Country != "")
 }
 
-// migrateAutoGroups turns the latency-only automatic groups Linker made
-// earlier into speed-picked ones: the lowest latency is often not the
-// line that loads pages fastest. It reports whether p changed.
+// autoGroupName matches the names ensureAutoGroup gives: "Auto", "Auto
+// US", and with a number when the name was taken ("Auto 2", "Auto US 2").
+var autoGroupName = regexp.MustCompile(`^Auto( [A-Z]{2})?( [0-9]+)?$`)
+
+// madeByLinker reports whether g has exactly the shape an earlier Linker
+// gave its automatic groups: a url-test group, or a select group picked
+// by speed, named as ensureAutoGroup names them, over every node or one
+// country's nodes, with nothing set by hand (members, subscriptions, a
+// filter, a test URL, interval, tolerance or timeout). A group imported
+// from Clash or written by hand has at least one of those, or another
+// name, and is left alone.
+func madeByLinker(g profile.Group) bool {
+	old := (g.Type == profile.GroupURLTest && g.Pick == "") || (g.Type == profile.GroupSelect && g.Pick == profile.PickSpeed)
+	if !old || !autoGroupName.MatchString(g.Name) {
+		return false
+	}
+	if g.IncludeAll == (g.Country != "") {
+		return false // exactly one of: every node, or one country
+	}
+	if g.Country != "" && !strings.HasPrefix(g.Name, "Auto "+strings.ToUpper(g.Country)) {
+		return false
+	}
+	return len(g.Proxies) == 0 && len(g.Use) == 0 && g.Filter == "" && g.URL == "" && g.Interval == "" && g.Tolerance == 0 && g.Timeout == 0 && g.Strategy == ""
+}
+
+// migrateAutoGroups turns the automatic groups earlier Linkers made into
+// smart groups, which choose per destination from real connections. Only
+// groups madeByLinker are touched. It reports whether p changed.
 func migrateAutoGroups(p *profile.Profile) bool {
 	changed := false
 	for i, g := range p.Groups {
-		if g.Type == profile.GroupURLTest && g.Pick == "" && (g.IncludeAll || g.Country != "") {
-			p.Groups[i].Type, p.Groups[i].Pick = profile.GroupSelect, profile.PickSpeed
+		if madeByLinker(g) {
+			p.Groups[i].Type, p.Groups[i].Pick = profile.GroupSmart, ""
 			changed = true
 		}
 	}

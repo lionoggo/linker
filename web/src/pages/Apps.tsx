@@ -1,13 +1,14 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { AppWindow, Check, ChevronDown } from "lucide-react";
-import { api, type AppInfo } from "../api";
+import { api, type AppInfo, type Temporary } from "../api";
 import { useApp } from "../state";
 import { useT } from "../i18n";
 import { placeOf } from "../region";
 import { mainGroup } from "../simple";
 import { Empty, PageHeader, PageLoad, usePoll, useToast } from "../components/ui";
 import { Flag } from "../components/Flag";
-import { DurationPicker, temporaryFor, type Duration } from "../components/Duration";
+import { DurationChoice, TempTag, temporaryFor, useTempRules, type Duration } from "../components/Duration";
+import { usePopover } from "../components/filters";
 import { changeText } from "../errors";
 
 function hue(s: string) {
@@ -63,12 +64,17 @@ export interface RouteSeg {
 
 // RouteControl: a row of choices (by default: follow the home page /
 // fastest / one country or line / direct). The country button opens a menu
-// of countries, then lines; extras go at the top of that menu.
+// of countries, then lines; extras go at the top of that menu. With
+// onTemporary the menu starts with how long the choice lasts (for good by
+// default, or temporarily) and lists every choice that can be temporary;
+// the buttons in the row are always for good.
 export function RouteControl({
   route,
   countries,
   lines,
   onChange,
+  onTemporary,
+  noTemporary = [],
   before,
   after,
   extras = [],
@@ -79,6 +85,11 @@ export function RouteControl({
   countries: Country[];
   lines: Line[];
   onChange: (via: string) => void;
+  // onTemporary takes a choice made with a temporary duration.
+  onTemporary?: (via: string, tmp: Temporary) => void;
+  // Choices that cannot be temporary ("off", "follow"): left out of the
+  // menu while a temporary duration is picked.
+  noTemporary?: string[];
   before?: RouteSeg[];
   after?: RouteSeg[];
   extras?: { value: string; label: string }[];
@@ -87,23 +98,13 @@ export function RouteControl({
   wrap?: boolean;
 }) {
   const { t } = useT();
-  const [open, setOpen] = useState(false);
-  const box = useRef<HTMLDivElement>(null);
-  const trigger = useRef<HTMLButtonElement>(null);
-  const menu = useRef<HTMLDivElement>(null);
+  const p = usePopover();
+  const [dur, setDur] = useState<Duration>("always");
+  // Every opening starts at "for good".
   useEffect(() => {
-    if (!open) return;
-    // Keyboard: focus goes to the first item; Esc returns it to the button.
-    menu.current?.querySelector<HTMLElement>("[role=menuitem]")?.focus();
-    const close = (e: MouseEvent) => !box.current?.contains(e.target as Node) && setOpen(false);
-    const esc = (e: KeyboardEvent) => e.key === "Escape" && (setOpen(false), trigger.current?.focus());
-    document.addEventListener("mousedown", close);
-    document.addEventListener("keydown", esc);
-    return () => {
-      document.removeEventListener("mousedown", close);
-      document.removeEventListener("keydown", esc);
-    };
-  }, [open]);
+    if (p.open) setDur("always");
+  }, [p.open]);
+  const temp = dur !== "always" && !!onTemporary;
   const head = before ?? [
     { value: "follow", label: t("apps.follow"), active: (r: string) => r === "follow" || r === "proxy" },
     { value: "auto", label: t("apps.fastest"), disabled: countries.length === 0 },
@@ -120,18 +121,28 @@ export function RouteControl({
       {s.label}
     </button>
   );
-  const item = "flex w-full items-center gap-2.5 rounded-md px-3 py-2 text-left text-[13px] hover:bg-fg/[0.05]";
+  const pick = (via: string) => {
+    p.close(false);
+    if (temp) onTemporary!(via, temporaryFor(dur));
+    else onChange(via);
+  };
+  // With a temporary duration a choice that is already in force is still
+  // a change (it becomes temporary), so no check marks then.
+  const on = (via: string) => !temp && route === via;
+  const item = "flex w-full items-center gap-2.5 rounded-md px-3 py-2 text-left text-[13px] hover:bg-fg/[0.05] focus:bg-fg/[0.05] focus:outline-none";
+  const segItems = temp ? [...head, ...tail].filter((s) => !s.disabled && !noTemporary.includes(s.value)) : [];
+  const extraItems = temp ? extras.filter((x) => !noTemporary.includes(x.value)) : extras;
   return (
-    <div ref={box} className={`relative inline-flex rounded-lg bg-fg/[0.06] p-0.5 ${wrap ? "max-w-full flex-wrap" : "shrink-0"}`}>
+    <div ref={p.wrapRef} onBlur={p.onBlur} className={`relative inline-flex rounded-lg bg-fg/[0.06] p-0.5 ${wrap ? "max-w-full flex-wrap" : "shrink-0"}`}>
       {head.map(button)}
       {!hideMenu && (
         <button
-          ref={trigger}
+          ref={p.buttonRef}
           className={seg(isCountry || !!line || !!extra)}
-          onClick={() => setOpen((o) => !o)}
+          onClick={p.toggle}
           aria-haspopup="menu"
-          aria-expanded={open}
-          disabled={lines.length === 0 && extras.length === 0}
+          aria-expanded={p.open}
+          disabled={lines.length === 0 && extras.length === 0 && !onTemporary}
         >
           {isCountry && <Flag code={route} size={14} />}
           {line && <Flag code={line.code} size={14} />}
@@ -140,43 +151,56 @@ export function RouteControl({
         </button>
       )}
       {tail.map(button)}
-      {open && (
+      {p.open && (
         <div
-          ref={menu}
+          ref={p.panelRef}
           role="menu"
-          className="card absolute right-0 top-full z-20 mt-1.5 max-h-96 w-72 overflow-y-auto p-1 text-left"
+          className="card fixed z-40 w-72 overflow-y-auto p-1 text-left shadow-lg"
+          style={p.pos}
           onKeyDown={(e) => {
+            p.onKeyDown(e);
             if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
             e.preventDefault();
-            const items = [...(menu.current?.querySelectorAll<HTMLElement>("[role=menuitem]") ?? [])];
+            const items = [...(p.panelRef.current?.querySelectorAll<HTMLElement>("[role=menuitem]") ?? [])];
             const i = items.indexOf(document.activeElement as HTMLElement);
             items[(i + (e.key === "ArrowDown" ? 1 : items.length - 1)) % items.length]?.focus();
           }}
         >
-          {extras.map((x) => (
-            <button key={x.value} role="menuitem" onClick={() => (setOpen(false), onChange(x.value))} className={item}>
+          {onTemporary && <DurationChoice value={dur} onChange={setDur} />}
+          {temp && segItems.length > 0 && <div className="px-3 pb-1 pt-2 text-[12px] text-muted">{t("dur.pick")}</div>}
+          {segItems.map((s) => (
+            <button key={s.value} role="menuitem" onClick={() => pick(s.value)} className={item}>
+              <span className="flex-1 truncate">{s.label}</span>
+            </button>
+          ))}
+          {extraItems.map((x) => (
+            <button key={x.value} role="menuitem" onClick={() => pick(x.value)} className={item}>
               <span className="flex-1 truncate">{x.label}</span>
-              {route === x.value && <Check size={13} className="text-accent" />}
+              {on(x.value) && <Check size={13} className="text-accent" />}
             </button>
           ))}
           {countries.length > 0 && (
-            <div className={`px-3 pb-1 pt-2 text-[12px] text-muted ${extras.length ? "mt-1 border-t border-line/70 pt-2.5" : ""}`}>{t("apps.pickCountry")}</div>
+            <div className={`px-3 pb-1 pt-2 text-[12px] text-muted ${extraItems.length || segItems.length ? "mt-1 border-t border-line/70 pt-2.5" : ""}`}>
+              {temp ? t("apps.pickCountryFor") : t("apps.pickCountry")}
+            </div>
           )}
           {countries.map((c) => (
-            <button key={c.code} role="menuitem" onClick={() => (setOpen(false), onChange(c.code))} className={item}>
+            <button key={c.code} role="menuitem" onClick={() => pick(c.code)} className={item}>
               <Flag code={c.code} size={16} />
               <span className="flex-1 truncate">{c.place}</span>
               <span className="text-[12px] text-muted">{t("apps.nodes", { n: c.nodes })}</span>
-              {route === c.code && <Check size={13} className="text-accent" />}
+              {on(c.code) && <Check size={13} className="text-accent" />}
             </button>
           ))}
-          {lines.length > 0 && <div className="mt-1 border-t border-line/70 px-3 pb-1 pt-2.5 text-[12px] text-muted">{t("apps.pickLine")}</div>}
+          {lines.length > 0 && (
+            <div className="mt-1 border-t border-line/70 px-3 pb-1 pt-2.5 text-[12px] text-muted">{temp ? t("apps.pickLineFor") : t("apps.pickLine")}</div>
+          )}
           {lines.map((l) => (
-            <button key={l.name} role="menuitem" onClick={() => (setOpen(false), onChange(`node:${l.name}`))} className={item} title={l.name}>
+            <button key={l.name} role="menuitem" onClick={() => pick(`node:${l.name}`)} className={item} title={l.name}>
               <Flag code={l.code} size={16} />
               <span className="flex-1 truncate">{l.label}</span>
               {l.ms ? <span className="text-[12px] tabular-nums text-muted">{l.ms} ms</span> : null}
-              {route === `node:${l.name}` && <Check size={13} className="text-accent" />}
+              {on(`node:${l.name}`) && <Check size={13} className="text-accent" />}
             </button>
           ))}
         </div>
@@ -228,18 +252,12 @@ export default function Apps() {
 
   const { countries, lines } = useRouteChoices();
 
-  // How long the routes chosen here last (a temporary one ends by itself;
-  // "follow" is never temporary).
-  const [dur, setDur] = useState<Duration>("always");
+  // Temporary routes in force, shown on their rows.
+  const temps = useTempRules();
 
   const set = async (a: AppInfo, via: string) => {
-    if (via === a.route && dur === "always") return;
+    if (via === a.route) return;
     try {
-      if (dur !== "always" && via !== "follow") {
-        toast.ok(changeText(await api.routeApp(a.name, via, temporaryFor(dur)), t));
-        reload();
-        return;
-      }
       await api.routeApp(a.name, via);
       const c = countries.find((x) => x.code === via);
       const l = lines.find((x) => `node:${x.name}` === via);
@@ -251,6 +269,17 @@ export default function Apps() {
             : t(`apps.set.${via as "follow" | "auto" | "direct"}`, { app: a.name }),
       );
       reload();
+      temps.reload();
+    } catch (e) {
+      toast.fail(e);
+    }
+  };
+  // A temporary route (chosen in the route menu) says when it ends.
+  const setTemp = async (a: AppInfo, via: string, tmp: Temporary) => {
+    try {
+      toast.ok(changeText(await api.routeApp(a.name, via, tmp), t));
+      reload();
+      temps.reload();
     } catch (e) {
       toast.fail(e);
     }
@@ -260,7 +289,6 @@ export default function Apps() {
     <>
       <PageHeader title={t("apps.title")} subtitle={t("apps.subtitle")} />
       <div className="flex-1 space-y-4 overflow-y-auto px-10 pb-10">
-        <DurationPicker value={dur} onChange={setDur} />
         {setAside && (
           // Per-app choices are rules; Global and Direct set rules aside.
           <div className="card flex items-center gap-4 border-l-2 border-warn px-5 py-3.5">
@@ -301,14 +329,15 @@ export default function Apps() {
                       <div className="flex items-center gap-1.5 truncate text-[12px] text-muted">
                         {t("apps.now")}
                         {a.routes.map((r, i) => {
+                          const hosts = r.hosts ?? [];
                           const rp = r.via !== "DIRECT" ? placeOf(r.via, lang, regions[r.via]?.country, regions[r.via]?.city) : undefined;
                           return (
-                            <span key={r.via} className="flex shrink-0 items-center gap-1" title={r.hosts.join(", ")}>
+                            <span key={r.via} className="flex shrink-0 items-center gap-1" title={hosts.join(", ")}>
                               {i > 0 && <span className="text-fg/25">·</span>}
                               {rp && <Flag code={rp.code} size={13} />}
                               {rp ? rp.place : t("apps.viaDirect")}
                               <span className="tabular-nums text-fg/40">{r.count}</span>
-                              {!rp && r.hosts[0] && <span className="text-fg/40">({r.hosts[0]})</span>}
+                              {!rp && hosts[0] && <span className="text-fg/40">({hosts[0]})</span>}
                             </span>
                           );
                         })}
@@ -322,7 +351,15 @@ export default function Apps() {
                       </div>
                     )}
                   </div>
-                  <RouteControl route={a.route ?? "follow"} countries={countries} lines={lines} onChange={(v) => set(a, v)} />
+                  {temps.find(`app:${a.name}`) && <TempTag rule={temps.find(`app:${a.name}`)!} onChanged={() => (reload(), temps.reload())} />}
+                  <RouteControl
+                    route={a.route ?? "follow"}
+                    countries={countries}
+                    lines={lines}
+                    onChange={(v) => set(a, v)}
+                    onTemporary={(v, tmp) => setTemp(a, v, tmp)}
+                    noTemporary={["follow"]}
+                  />
                 </div>
               );
             })}

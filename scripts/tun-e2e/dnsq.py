@@ -1,4 +1,4 @@
-"""Send one A query for argv[2] to argv[1]:53 over UDP; print the first answer IP."""
+"""Send one A query to argv[1]:53; print the A record (or numeric RCODE with --rcode)."""
 import random
 import socket
 import struct
@@ -14,6 +14,11 @@ s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
 s.settimeout(4)
 s.sendto(q, (server, 53))
 data, _ = s.recvfrom(2048)
+if len(data) < 12 or struct.unpack(">H", data[:2])[0] != qid:
+    sys.exit(1)
+if sys.argv[3:] == ["--rcode"]:
+    print(data[3] & 15)
+    sys.exit(0)
 an = struct.unpack(">H", data[6:8])[0]
 i = 12
 while data[i] != 0:

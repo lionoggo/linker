@@ -39,7 +39,7 @@ func execQuote(s string) string {
 	return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`, "`", "\\`", `$`, `\$`).Replace(s) + `"`
 }
 
-func set(on bool, exe string) error {
+func set(on bool, exe string, hidden bool) error {
 	p, err := entryPath()
 	if err != nil {
 		return err
@@ -57,13 +57,20 @@ func set(on bool, exe string) error {
 	if exe == "" {
 		return errors.New("launch at login needs the Linker app")
 	}
+	arg := ""
+	if hidden {
+		arg = " " + HiddenArg
+	}
 	entry := "[Desktop Entry]\n" +
 		"Type=Application\n" +
 		"Name=Linker\n" +
-		"Exec=" + strings.ReplaceAll(execQuote(exe), "%", "%%") + "\n" +
+		"Exec=" + strings.ReplaceAll(execQuote(exe), "%", "%%") + arg + "\n" +
 		"Icon=" + Label + "\n" +
 		"Terminal=false\n" +
 		"X-GNOME-Autostart-enabled=true\n"
+	if b, err := os.ReadFile(p); err == nil && string(b) == entry {
+		return nil // already so
+	}
 	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 		return err
 	}

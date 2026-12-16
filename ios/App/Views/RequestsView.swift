@@ -83,7 +83,7 @@ struct RequestsView: View {
                     }
                 }
             }
-            .searchable(text: $query, prompt: Words.ui("req.filter"))
+            .quietSearch(text: $query, prompt: Words.ui("req.filter"))
             .contentMargins(.bottom, tabBarClearance, for: .scrollContent)
             .navigationTitle(Words.ui("req.title"))
             .refreshable { await model.loadRequests() }
