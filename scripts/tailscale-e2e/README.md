@@ -29,7 +29,8 @@ The two Docker networks get fixed subnets, `10.203.0.0/24` and
 not overlap Linker's TUN address `172.19.0.1/30`, which Docker's default
 address pool hands out: in phase 3, Headscale and the peer would then sit
 inside the TUN interface's own subnet and enhanced mode could not reach
-them.
+them. Phase 5 adds `10.207.0.0/24` (its tailnet nodes), `10.205.0.0/24`
+(the subnet `router5` offers) and `10.206.0.0/24` (the one Linker offers).
 
 It needs Docker and Go. The work folder must be one Docker can mount (with
 Colima, under your home folder). Images are pulled anonymously from ghcr.io,
@@ -78,13 +79,24 @@ Checks, one `PASS` or `FAIL` line each, then `RESULT pass=N fail=M`:
     `allow_local_ports` service; Taildrop both ways; the core dials the real
     relay address, never a fake IP, and the relay's name takes the direct
     resolver.
+14. phase 5, routes, on its own coordination server: Linker (the CLI
+    daemon, normal mode) takes a subnet another node (`router5`) offers
+    (`accept_routes`) and reaches a host in it through its proxy port; it
+    offers its own subnet and itself as exit node (`advertise_routes`,
+    `advertise_exit_node`), and the peer sees the exit node and reaches a
+    host behind Linker; a `REJECT` rule in Linker's profile stops the
+    peer's traffic to another host there (which Linker's container itself
+    reaches); the peer is listed by `linker device list` as a tailnet
+    device, a `--via reject` route for it stops its traffic while another
+    node still gets through, and `--via direct` lets it through again.
 
 `INFO` lines are not counted: traffic through the exit node to `outside`
 does not get through in this Docker setup for the official Tailscale client
 either (`tailscale set --exit-node`, userspace or kernel mode), so it is
 checked on a real tailnet instead.
 
-`TAILNET_E2E_ONLY_DERP=1 sh scripts/tailscale-e2e/run.sh` runs phase 4 alone
+`TAILNET_E2E_ONLY_ROUTES=1 sh scripts/tailscale-e2e/run.sh` runs phase 5
+alone. `TAILNET_E2E_ONLY_DERP=1 sh scripts/tailscale-e2e/run.sh` runs phase 4 alone
 (it no longer needs the containers of phases 1-3), and
 `TAILNET_E2E_DERP_ONLY=AC` picks the scenarios.
 

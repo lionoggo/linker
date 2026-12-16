@@ -32,7 +32,10 @@ pass=0 fail=0
 # TAILNET_E2E_ONLY_DERP=1 skips phases 1-3 and runs the forced-DERP
 # phase alone (the containers it needs are set up either way).
 only_derp=${TAILNET_E2E_ONLY_DERP:-0}
+# TAILNET_E2E_ONLY_ROUTES=1 runs phase 5 (routes) alone.
+only_routes=${TAILNET_E2E_ONLY_ROUTES:-0}
 derp_only=${TAILNET_E2E_DERP_ONLY:-ABC}
+if [ "$only_routes" = 1 ]; then only_derp=1 derp_only=none; fi
 # send_file HOST LOG [PEER]: the peer sends a file to HOST, retrying for at most
 # about 100 seconds (each attempt bounded too: a node that never answers
 # would otherwise keep "tailscale file cp" waiting). PEER is the container
@@ -53,15 +56,17 @@ check() { # check NAME COMMAND...: one PASS/FAIL line
 }
 cleanup() {
 	for c in hs peer linker daemon outside enh \
-		hsA hsB hsC peerA peerB peerC derpproxyA derpproxyB derpproxyC derpA derpB derpC; do
+		hsA hsB hsC peerA peerB peerC derpproxyA derpproxyB derpproxyC derpA derpB derpC \
+		hs5 peer5 router5 linker5 lanB lanL1 lanL2; do
 		docker logs "$name-$c" >"$work/$c.log" 2>&1 || true
 	done
 	docker cp "$name-enh:/shared/." "$work/shared3" >/dev/null 2>&1 || true
 	docker rm -f "$name-hs" "$name-peer" "$name-linker" "$name-daemon" "$name-outside" "$name-enh" \
 		"$name-hsA" "$name-hsB" "$name-hsC" "$name-peerA" "$name-peerB" "$name-peerC" \
-		"$name-derpproxyA" "$name-derpproxyB" "$name-derpproxyC" "$name-derpA" "$name-derpB" "$name-derpC" >/dev/null 2>&1 || true
+		"$name-derpproxyA" "$name-derpproxyB" "$name-derpproxyC" "$name-derpA" "$name-derpB" "$name-derpC" \
+		"$name-hs5" "$name-peer5" "$name-router5" "$name-linker5" "$name-lanB" "$name-lanL1" "$name-lanL2" >/dev/null 2>&1 || true
 	docker volume rm "$name-shared3" "$name-shared4A" "$name-shared4B" "$name-shared4C" >/dev/null 2>&1 || true
-	docker network rm "$name" "$name-out" >/dev/null 2>&1 || true
+	docker network rm "$name" "$name-out" "$name-5" "$name-lanB" "$name-lanL" >/dev/null 2>&1 || true
 	echo "logs: $work"
 }
 trap cleanup EXIT
@@ -426,5 +431,13 @@ case "$derp_only" in *A*) derp_scenario A hs 0 ;; esac
 case "$derp_only" in *B*) derp_scenario B derp 0 ;; esac
 case "$derp_only" in *C*) derp_scenario C hs 1 ;; esac
 
+# Phase 5: routes, on a fresh coordination server. router5 (a plain
+# Tailscale node) offers the subnet lanB; Linker (linker5, the CLI daemon
+# in normal mode) takes it with accept_routes, and offers its own subnet
+# lanL and itself as exit node; peer5 uses lanL through Linker, where
+# Linker's rules (a REJECT rule, a Devices route for peer5) apply to it.
+if [ "${TAILNET_E2E_ONLY_DERP:-0}" != 1 ]; then
+	. "$here/routes.sh"
+fi
 echo "RESULT pass=$pass fail=$fail"
 [ "$fail" = 0 ]
