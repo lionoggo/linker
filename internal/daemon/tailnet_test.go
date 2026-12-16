@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -205,7 +206,7 @@ func TestTailnetFoldersAndKey(t *testing.T) {
 		t.Fatalf("key %v, exit node %v (the exit node is set live, never compiled)", ep["auth_key"], ep["exit_node"])
 	}
 	for _, d := range []string{state, filepath.Join(s.home, "tailscale", "tailnet", "taildrop")} {
-		if fi, err := os.Stat(d); err != nil || fi.Mode().Perm() != 0o700 {
+		if fi, err := os.Stat(d); err != nil || !fi.IsDir() || (runtime.GOOS != "windows" && fi.Mode().Perm() != 0o700) {
 			t.Fatalf("%s: %v %v", d, fi, err)
 		}
 	}

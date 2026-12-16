@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -87,7 +88,9 @@ func TestHelperTailnetConfigForcesItsOwnFolders(t *testing.T) {
 	}
 	// Another owner, another node.
 	b, _ = sanitizeConfig(tailnetConfig(t), dir, 502, func(p string) (string, error) { return p, nil })
-	if !strings.Contains(string(b), filepath.Join(dir, "tailscale", "502", "tailnet", "state")) {
+	// As JSON writes it (Windows paths have escaped backslashes).
+	other, _ := json.Marshal(filepath.Join(dir, "tailscale", "502", "tailnet", "state"))
+	if !strings.Contains(string(b), string(other)) {
 		t.Fatal("owners share a tailnet folder")
 	}
 }
@@ -139,7 +142,7 @@ func TestHelperTailnetStateHandOver(t *testing.T) {
 		t.Fatal(err)
 	}
 	stateDir := filepath.Join(dir, "tailscale", "501", "tailnet", "state")
-	if fi, err := os.Stat(stateDir); err != nil || fi.Mode().Perm() != 0o700 {
+	if fi, err := os.Stat(stateDir); err != nil || !fi.IsDir() || (runtime.GOOS != "windows" && fi.Mode().Perm() != 0o700) {
 		t.Fatalf("state folder: %v %v", fi, err)
 	}
 	st, err = f.ExportTailnetState("tailnet")
