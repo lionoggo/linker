@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -250,7 +251,8 @@ func TestTailnetEnhancedTaildropMovesFiles(t *testing.T) {
 		if strings.HasPrefix(e.Name(), ".") {
 			t.Fatalf("temporary file left: %s", e.Name())
 		}
-		if fi, _ := e.Info(); fi.Mode().Perm()&0o077 != 0 {
+		// Windows has no Unix permission bits (the folder's ACL applies).
+		if fi, _ := e.Info(); runtime.GOOS != "windows" && fi.Mode().Perm()&0o077 != 0 {
 			t.Fatalf("%s readable by others: %v", e.Name(), fi.Mode())
 		}
 	}
