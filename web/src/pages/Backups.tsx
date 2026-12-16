@@ -197,6 +197,7 @@ export default function Backups() {
     "before backup import": t("backup.reason.import"),
     "before rollback": t("backup.reason.rollback"),
     "before bulk rule change": t("backup.reason.rules"),
+    "before rule edit": t("backup.reason.ruleEdit"),
     scheduled: t("backup.reason.scheduled"),
     "saved on request": t("backup.reason.request"),
   };
@@ -487,7 +488,7 @@ export default function Backups() {
                       )}
                     </p>
                     <p className="mt-1 break-all text-[11px] text-muted">
-                      {reasons[point.reason] || overrideReason(point.reason) || point.reason} ·{" "}
+                      {reasons[point.reason] || (point.reason.startsWith("before rule edit: ") ? t("backup.reason.ruleEdit") : overrideReason(point.reason) || point.reason)} ·{" "}
                       {bytes(point.size)}
                     </p>
                   </div>

@@ -1,6 +1,76 @@
 package daemon
 
-import "github.com/chenhg5/linker/internal/profile"
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"time"
+
+	"github.com/chenhg5/linker/internal/backup"
+	"github.com/chenhg5/linker/internal/core"
+	"github.com/chenhg5/linker/internal/profile"
+)
+
+// ruleConfigBase identifies configured rule conditions and their sources.
+// Live selections and network observations belong to the preview baseline,
+// not the identity used to navigate from a request to its configured rule.
+func (s *Service) ruleConfigBase() string {
+	b, _ := json.Marshal(struct {
+		Revision string
+		Layers   []layer
+		Modules  []backup.Module
+		Mode     string
+	}{s.rev, s.liveLayers(), s.backupModulesLocked(), s.effectiveMode(s.prof)})
+	h := sha256.Sum256(b)
+	return hex.EncodeToString(h[:])
+}
+
+type requestReference struct {
+	Index    *int
+	Revision string
+	Layer    string
+}
+
+type ruleReferences struct {
+	Revision string
+	LoadedAt time.Time
+	Indexes  map[string]int
+	Layers   map[string]string
+}
+
+func ruleIndexes(names []string, origin []int, source func(int) (string, int)) map[string]int {
+	out := map[string]int{}
+	if len(names) != len(origin) {
+		return out
+	}
+	seen := map[string]bool{}
+	for i, name := range names {
+		if name == "" || seen[name] {
+			continue
+		}
+		seen[name] = true
+		if origin[i] < 0 {
+			continue
+		}
+		layer, own := source(origin[i])
+		if layer == "" {
+			out[name] = own
+		}
+	}
+	return out
+}
+
+func (s *Service) ruleReference(c core.Connection) requestReference {
+	r := s.runReferences.Load()
+	if r == nil || c.Start.IsZero() || c.Start.Before(r.LoadedAt) {
+		return requestReference{}
+	}
+	out := requestReference{Revision: r.Revision, Layer: r.Layers[c.Rule]}
+	if i, ok := r.Indexes[c.Rule]; ok {
+		out.Index = &i
+	}
+	return out
+}
 
 // Which layer a connection's rule belongs to (GET /v1/requests): the core
 // reports the rule a connection matched by its text; the build knows, for
@@ -46,6 +116,7 @@ func (s *Service) startCore(cfg []byte, previous ...*profile.Profile) error {
 	s.compiledFiles = s.builtFiles
 	m := s.builtRules
 	s.runRules.Store(&m)
+	s.runReferences.Store(&ruleReferences{Revision: s.ruleConfigBase(), LoadedAt: time.Now(), Indexes: s.builtIndexes, Layers: m})
 	s.runNamedDNS, s.runDNSRevision = s.builtNamedDNS, s.rev
 	s.dnsReloadSuspended = false
 	s.runDNSGeneration++

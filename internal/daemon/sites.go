@@ -316,16 +316,17 @@ func (s *Service) RouteSite(req api.SiteRouteRequest) (api.Change, error) {
 	return ch, err
 }
 
-// setCategory replaces a category's lines: in place when it has some,
-// else among the other categories by placeRank. policy "" removes them.
+// setCategory changes existing lines in place and appends missing conditions
+// before MATCH. A category's creation time never moves other rules.
 func setCategory(rules []string, c siteCategory, policy string) []string {
 	cats := categoryOf()
-	at := -1
+	seen := map[string]bool{}
 	kept := make([]string, 0, len(rules))
 	for _, line := range rules {
 		if r, err := profile.ParseRule(line); err == nil && cats[ruleKey(r.Type, r.Value)] == c.ID {
-			if at < 0 {
-				at = len(kept)
+			seen[ruleKey(r.Type, r.Value)] = true
+			if policy != "" {
+				kept = append(kept, ruleWithPolicy(r, policy))
 			}
 			continue
 		}
@@ -334,33 +335,18 @@ func setCategory(rules []string, c siteCategory, policy string) []string {
 	if policy == "" {
 		return kept
 	}
-	if at < 0 {
-		rank := placeRank(c.ID)
-		at = zoneStart(kept)
-		for i, line := range kept {
-			r, err := profile.ParseRule(line)
-			if err != nil {
-				continue
-			}
-			if id, ok := cats[ruleKey(r.Type, r.Value)]; ok {
-				if placeRank(id) > rank {
-					at = min(at, i)
-					break
-				}
-				at = max(at, i+1)
-			}
+	var lines []string
+	for _, spec := range c.Rules {
+		typ, value, _ := catSpec(spec)
+		if !seen[ruleKey(typ, value)] {
+			lines = append(lines, catLine(spec, policy))
 		}
 	}
-	at = beforeMatch(kept, at)
-	lines := make([]string, len(c.Rules))
-	for i, spec := range c.Rules {
-		lines[i] = catLine(spec, policy)
-	}
-	return slices.Insert(kept, at, lines...)
+	return slices.Insert(kept, ruleEnd(kept), lines...)
 }
 
 // setSite replaces the rule for one site (either kind), in place, or adds
-// it after the apps' rules.
+// it before MATCH without moving existing rules.
 func setSite(rules []string, typ, domain, policy string) []string {
 	at := -1
 	kept := make([]string, 0, len(rules))
@@ -378,13 +364,13 @@ func setSite(rules []string, typ, domain, policy string) []string {
 		return kept
 	}
 	if at < 0 {
-		at = leadingRun(kept, appTypes...)
+		at = ruleEnd(kept)
 	}
 	return slices.Insert(kept, beforeMatch(kept, at), typ+","+domain+","+policy)
 }
 
 // setList replaces the RULE-SET rule of a list, in place or at the start
-// of the list-and-category zone.
+// before MATCH.
 func setList(rules []string, name, policy string) []string {
 	at := -1
 	kept := make([]string, 0, len(rules))
@@ -401,7 +387,7 @@ func setList(rules []string, name, policy string) []string {
 		return kept
 	}
 	if at < 0 {
-		at = zoneStart(kept)
+		at = ruleEnd(kept)
 	}
 	return slices.Insert(kept, beforeMatch(kept, at), profile.RuleRuleSet+","+name+","+policy)
 }
@@ -702,15 +688,24 @@ func (s *Service) AddRuleList(ctx context.Context, req api.RuleListAdd) (api.Cha
 	} else if strings.ContainsAny(name, ",/\\") {
 		return api.Change{}, errorf(api.CodeBadRequest, "leave out commas and slashes", "name %q", name)
 	}
-	policy, added, err := s.policyFor(p, via)
-	if err != nil {
-		return api.Change{}, err
+	var policy, added string
+	if !strings.EqualFold(via, "off") {
+		var err error
+		policy, added, err = s.policyFor(p, via)
+		if err != nil {
+			return api.Change{}, err
+		}
 	}
 	p.RuleSets = append(p.RuleSets, profile.RuleSet{Name: name, URL: u, Format: profile.RuleSetList, Interval: req.Interval})
-	p.Rules = setList(p.Rules, name, policy)
+	if policy != "" {
+		p.Rules = setList(p.Rules, name, policy)
+	}
 	sm := sum(api.SumRuleListAdded, "rule list %s (%d rules, %s) goes through %s", "name", name, "rules", l.Rules, "kind", l.Kind, "via", policy)
 	if l.Rules < 0 {
 		sm = sum(api.SumRuleListAddedKind, "rule list %s (%s) goes through %s", "name", name, "kind", l.Kind, "via", policy)
+	}
+	if policy == "" {
+		sm = sum(api.SumRuleListSubscribed, "rule list %s subscribed without adding a routing rule", "name", name)
 	}
 	sm = sm.newGroup(added)
 	sm = sm.warn(s.tailnetRouteWarning(p, policy))

@@ -17,7 +17,7 @@ export function leftText(iso: string, t: T): string {
 // TemporaryRules lists the temporary rules in force, with when each ends
 // and a countdown, and lets people extend or end one. Nothing shows when
 // there are none.
-export function TemporaryRules({ onChanged }: { onChanged?: () => void }) {
+export function TemporaryRules({ onChanged, showEmpty = false }: { onChanged?: () => void; showEmpty?: boolean }) {
   const { t } = useT();
   const toast = useToast();
   const { data, reload } = usePoll(api.temporary, 15000);
@@ -28,7 +28,7 @@ export function TemporaryRules({ onChanged }: { onChanged?: () => void }) {
     return () => clearInterval(id);
   }, []);
   const rules = data?.rules ?? [];
-  if (rules.length === 0) return null;
+  if (rules.length === 0) return showEmpty && data ? <div className="card p-5 text-[12px] text-muted">{t("ruleedit.noTemporary")}</div> : null;
   const act = async (r: TempRule, f: () => ReturnType<typeof api.removeTemp>) => {
     setBusy(r.id);
     try {

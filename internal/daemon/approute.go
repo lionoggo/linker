@@ -83,7 +83,27 @@ func (s *Service) RouteApp(req api.AppRoute) (api.Change, error) {
 		if r, err := s.resolve(s.prof); err == nil {
 			if g, ok := r.Group(appGroup); ok && slices.Contains(g.Members, policy) {
 				ch := sm.change(api.Change{DryRun: req.DryRun, Revision: s.rev})
-				ch.Changed = s.st.Selected[appGroup] != policy
+				current := s.st.Selected[appGroup]
+				if overlaid, ok := s.netOv.sel[appGroup]; ok {
+					current = overlaid
+				}
+				if s.core.Running() {
+					// A saved or overlaid pick cannot prove the running selector
+					// already uses it when live state is unavailable.
+					current = ""
+					if groups, err := s.core.Groups(); err == nil {
+						for _, group := range groups {
+							if group.Name == appGroup && group.Selected != "" {
+								current = group.Selected
+								break
+							}
+						}
+					}
+				}
+				ch.Changed = current != policy || s.st.Selected[appGroup] != policy
+				if !ch.Changed {
+					return ch, nil
+				}
 				if req.DryRun {
 					return ch, nil
 				}
@@ -96,6 +116,7 @@ func (s *Service) RouteApp(req api.AppRoute) (api.Change, error) {
 					s.st.Selected = map[string]string{}
 				}
 				s.st.Selected[appGroup] = policy
+				delete(s.netOv.sel, appGroup)
 				s.saveState()
 				ch.Applied = true
 				n := closeApp()
@@ -106,23 +127,41 @@ func (s *Service) RouteApp(req api.AppRoute) (api.Change, error) {
 	}
 
 	// Slow path: write the rules and the app's group, then reload once.
-	kept := p.Rules[:0]
+	kept := make([]string, 0, len(p.Rules)+len(matches))
+	have := make([]bool, len(matches))
 	for _, line := range p.Rules {
-		if r, err := profile.ParseRule(line); err == nil && r.Type == profile.RuleProcessName &&
-			slices.ContainsFunc(matches, func(m string) bool { return strings.EqualFold(m, r.Value) }) {
-			continue
+		if r, err := profile.ParseRule(line); err == nil && r.Type == profile.RuleProcessName {
+			i := slices.IndexFunc(matches, func(m string) bool { return strings.EqualFold(m, r.Value) })
+			if i >= 0 {
+				have[i] = true
+				if policy != "" {
+					line = fmt.Sprintf("%s,%s,%s", profile.RuleProcessName, matches[i], appGroup)
+					if r.NoResolve {
+						line += ",no-resolve"
+					}
+					kept = append(kept, line)
+				}
+				continue
+			}
+			if policy == "" && r.Policy == appGroup {
+				continue // include helpers no longer in the recent-app tracker
+			}
 		}
 		kept = append(kept, line)
 	}
 	p.Rules = kept
-	p.Groups = slices.DeleteFunc(p.Groups, func(g profile.Group) bool { return g.Name == appGroup })
 	if policy != "" {
+		p.Groups = slices.DeleteFunc(p.Groups, func(g profile.Group) bool { return g.Name == appGroup })
 		p.Groups = append(p.Groups, appGroupFor(p, appGroup))
 		lines := make([]string, 0, len(matches))
-		for _, m := range matches {
-			lines = append(lines, fmt.Sprintf("%s,%s,%s", profile.RuleProcessName, m, appGroup))
+		for i, m := range matches {
+			if !have[i] {
+				lines = append(lines, fmt.Sprintf("%s,%s,%s", profile.RuleProcessName, m, appGroup))
+			}
 		}
-		p.Rules = slices.Insert(p.Rules, deviceRun(p.Rules), lines...)
+		p.Rules = slices.Insert(p.Rules, ruleEnd(p.Rules), lines...)
+	} else if !appGroupReferenced(p, appGroup) {
+		p.Groups = slices.DeleteFunc(p.Groups, func(g profile.Group) bool { return g.Name == appGroup })
 	}
 	if added != "" {
 		sm = sm.newGroup(added)
@@ -159,6 +198,15 @@ func (s *Service) RouteApp(req api.AppRoute) (api.Change, error) {
 		s.event("route", "%s; closed %d of its open connections so they reconnect", sm.text, n)
 	}
 	return ch, err
+}
+
+func appGroupReferenced(p *profile.Profile, group string) bool {
+	for _, line := range p.Rules {
+		if r, err := profile.ParseRule(line); err == nil && r.Policy == group {
+			return true
+		}
+	}
+	return slices.ContainsFunc(p.Groups, func(g profile.Group) bool { return g.Name != group && slices.Contains(g.Proxies, group) })
 }
 
 // policyFor turns a route choice into the policy a rule names, creating

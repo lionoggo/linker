@@ -263,8 +263,10 @@ type Service struct {
 	ovr    overrideView
 	// builtRules are the rule layers of the latest build (ruleLayers);
 	// runRules those of the config the core runs (startCore).
-	builtRules map[string]string
-	runRules   atomic.Pointer[map[string]string]
+	builtRules    map[string]string
+	runRules      atomic.Pointer[map[string]string]
+	builtIndexes  map[string]int
+	runReferences atomic.Pointer[ruleReferences]
 	// Named DNS lookup explanations must not describe a revision that
 	// failed to replace the running core. Protected by mu.
 	builtNamedDNS, runNamedDNS bool
@@ -331,6 +333,7 @@ type Service struct {
 	bg background
 
 	restorePreviews map[string]restorePreview
+	rulePreviews    map[string]ruleEditPreview
 	restoring       bool // guarded by mu; selections are supplied by a confirmed restore
 	mu              sync.Mutex
 	prof            *profile.Profile
@@ -703,6 +706,9 @@ func (s *Service) build(p *profile.Profile) (*profile.Resolved, *compile.Result,
 	s.builtRules = ruleLayers(names, res.RuleOrigin, func(i int) string {
 		id, _ := s.layers.layerOf(i, s.ovr.owner)
 		return id
+	})
+	s.builtIndexes = ruleIndexes(names, res.RuleOrigin, func(i int) (string, int) {
+		return s.layers.layerOf(i, s.ovr.owner)
 	})
 	s.builtNamedDNS = len(r.DNS.Servers) > 0
 	s.builtFiles = files
@@ -2112,36 +2118,10 @@ func (s *Service) AddRule(req api.RuleAdd) (api.Change, error) {
 		return s.addTemp(l, sum(api.SumRuleAddedTemp, "rule %q added before your rules", "rule", rule.Line), req.Temporary, req.DryRun)
 	}
 	p := s.prof.Clone()
-	// A rule for the same target replaces the old one instead of stacking
-	// a second, dead rule (rules match top-down, so only one would ever win).
-	var replaced []string
-	kept := p.Rules[:0]
-	for _, line := range p.Rules {
-		if old, err := profile.ParseRule(line); err == nil && old.Type == rule.Type &&
-			strings.EqualFold(old.Value, rule.Value) && old.Type != profile.RuleMatch {
-			replaced = append(replaced, line)
-			continue
-		}
-		kept = append(kept, line)
+	pos, replaced := upsertRule(p, rule, req.Position)
+	if slices.Equal(p.Rules, s.prof.Rules) {
+		return unchanged(sum(api.SumRuleUnchanged, "rule %d unchanged", "index", pos).change(api.Change{DryRun: req.DryRun, Revision: s.rev})), nil
 	}
-	p.Rules = kept
-	end := len(p.Rules)
-	if end > 0 {
-		if last, err := profile.ParseRule(p.Rules[end-1]); err == nil && last.Type == profile.RuleMatch {
-			end--
-		}
-	}
-	pos := req.Position
-	if pos < 0 || pos > end {
-		pos = end
-	}
-	// Device rules stay first: a device rule goes among them, others after.
-	if devs := deviceRun(p.Rules); isDeviceRule(rule) {
-		pos = min(pos, devs)
-	} else {
-		pos = max(pos, devs)
-	}
-	p.Rules = append(p.Rules[:pos], append([]string{rule.Line}, p.Rules[pos:]...)...)
 	sm := sum(api.SumRuleAdded, "rule %q added at %d", "rule", rule.Line, "pos", pos)
 	if len(replaced) > 0 {
 		sm = sum(api.SumRuleAddedReplacing, "rule %q added at %d, replacing %s", "rule", rule.Line, "pos", pos, "replaced", strings.Join(replaced, "; "))
@@ -2154,26 +2134,12 @@ func (s *Service) MoveRule(req api.RuleMove) (api.Change, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	p := s.prof.Clone()
-	n := len(p.Rules)
-	last := n // first index that may not move or be crossed
-	if n > 0 {
-		if r, err := profile.ParseRule(p.Rules[n-1]); err == nil && r.Type == profile.RuleMatch {
-			last = n - 1
-		}
+	if err := moveRuleInProfile(p, req); err != nil {
+		return api.Change{}, err
 	}
-	if req.From < 0 || req.From >= last || req.To < 0 || req.To >= last {
-		return api.Change{}, errorf(api.CodeBadRequest, fmt.Sprintf("indexes run 0-%d; the final MATCH rule stays last", last-1), "cannot move rule %d to %d", req.From, req.To)
-	}
-	line := p.Rules[req.From]
-	rest := append(append([]string{}, p.Rules[:req.From]...), p.Rules[req.From+1:]...)
-	p.Rules = append(append(append([]string{}, rest[:req.To]...), line), rest[req.To:]...)
-	if devicesFirst(s.prof.Rules) && !devicesFirst(p.Rules) {
-		devs := deviceRun(s.prof.Rules)
-		hint := fmt.Sprintf("device rules stay at 0-%d; move other rules to %d or below", devs-1, devs)
-		if devs == 0 {
-			hint = "device rules stay above other rules"
-		}
-		return api.Change{}, errorf(api.CodeBadRequest, hint, "cannot move rule %d to %d: device rules come first", req.From, req.To)
+	line := p.Rules[req.To]
+	if slices.Equal(p.Rules, s.prof.Rules) {
+		return unchanged(sum(api.SumRuleUnchanged, "rule %d unchanged", "index", req.From).change(api.Change{DryRun: req.DryRun, Revision: s.rev})), nil
 	}
 	return s.apply(p, req.DryRun, sum(api.SumRuleMoved, "rule %q moved to %d", "rule", line, "to", req.To))
 }

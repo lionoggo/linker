@@ -51,6 +51,7 @@ const (
 	SumRuleUnchanged       = "rule.unchanged"         // index
 	SumRuleListAdded       = "rulelist.added"         // name, rules, kind, via
 	SumRuleListAddedKind   = "rulelist.added_kind"    // name, kind, via
+	SumRuleListSubscribed  = "rulelist.subscribed"    // name
 	SumRuleListsRemoved    = "rulelist.removed"       // names
 	SumRuleListsUpdated    = "rulelist.updated"       //
 	SumSettingsSaved       = "settings.saved"         //
@@ -138,7 +139,8 @@ var Summaries = map[string][]string{
 	SumRuleReplaced: {"index", "old", "rule"}, SumRuleUnchanged: {"index"},
 	SumRuleListAdded: {"name", "rules", "kind", "via"}, SumRuleListAddedKind: {"name", "kind", "via"},
 	SumRuleListsRemoved: {"names"}, SumRuleListsUpdated: nil,
-	SumSettingsSaved: nil, SumSettingsLoginOn: nil, SumSettingsLoginOff: nil, SumSettingsUnchanged: nil,
+	SumRuleListSubscribed: {"name"},
+	SumSettingsSaved:      nil, SumSettingsLoginOn: nil, SumSettingsLoginOff: nil, SumSettingsUnchanged: nil,
 	SumSiteCategory: {"category", "via"}, SumSiteCategoryClear: {"category"},
 	SumSiteDomain: {"domain", "via"}, SumSiteDomainClear: {"domain"},
 	SumSiteList: {"list", "via"}, SumSiteListOff: {"list"}, SumSiteFinal: {"via"},

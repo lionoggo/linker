@@ -116,12 +116,15 @@ export function Empty({ icon, title, children }: { icon: ReactNode; title: strin
   );
 }
 
-export function Modal({ title, onClose, children, footer, wide }: { title: string; onClose: () => void; children: ReactNode; footer?: ReactNode; wide?: boolean }) {
+export function Modal({ title, onClose, children, footer, wide, side }: { title: string; onClose: () => void; children: ReactNode; footer?: ReactNode; wide?: boolean; side?: boolean }) {
   const { t } = useT();
   const box = useRef<HTMLDivElement>(null);
   const foot = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    const k = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    const k = (e: KeyboardEvent) => {
+      const dialogs = document.querySelectorAll('[role="dialog"]');
+      if (e.key === "Escape" && dialogs[dialogs.length - 1] === box.current) onClose();
+    };
     window.addEventListener("keydown", k);
     return () => window.removeEventListener("keydown", k);
   }, [onClose]);
@@ -156,14 +159,14 @@ export function Modal({ title, onClose, children, footer, wide }: { title: strin
   // Rendered into <body> so a dialog never inherits the page's layout
   // (a centred welcome screen made every line in it centred).
   return createPortal(
-    <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/30 p-6 text-left" onMouseDown={onClose}>
+    <div className={`fixed inset-0 z-40 flex items-center bg-black/30 text-left ${side ? "justify-end" : "justify-center p-6"}`} onMouseDown={onClose}>
       <div
         ref={box}
         role="dialog"
         aria-modal="true"
         aria-label={title}
         tabIndex={-1}
-        className={`card flex max-h-full w-full flex-col shadow-2xl outline-none ${wide ? "max-w-2xl" : "max-w-lg"}`}
+        className={`card flex max-h-full w-full flex-col shadow-2xl outline-none ${side ? "h-full max-w-[540px] rounded-none" : wide ? "max-w-2xl" : "max-w-lg"}`}
         onMouseDown={(e) => e.stopPropagation()}
         onKeyDown={onKeyDown}
       >
@@ -173,7 +176,7 @@ export function Modal({ title, onClose, children, footer, wide }: { title: strin
             <X size={15} />
           </button>
         </div>
-        <div className="min-h-0 overflow-y-auto p-4">{children}</div>
+        <div className={`min-h-0 overflow-y-auto p-4 ${side ? "flex-1" : ""}`}>{children}</div>
         {footer && (
           <div ref={foot} className="flex justify-end gap-2 border-t border-line px-4 py-3">
             {footer}
@@ -202,7 +205,7 @@ export interface ToastAction {
 }
 // info is a notification from Linker (a title and a line), shown a little
 // longer than ok. ok with an action (Undo) also says what it does (hint).
-const ToastCtx = createContext<{ ok: (t: string, more?: { hint?: string; action?: ToastAction }) => void; fail: (e: unknown) => void; info: (title: string, body?: string) => void }>({
+const ToastCtx = createContext<{ ok: (t: string, more?: { hint?: string; action?: ToastAction }) => void; fail: (e: unknown) => void; info: (title: string, body?: string, more?: { action?: ToastAction }) => void }>({
   ok: () => {},
   fail: () => {},
   info: () => {},
@@ -218,7 +221,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   }, []);
   const { t } = useT();
   const ok = useCallback((text: string, more?: { hint?: string; action?: ToastAction }) => push({ kind: "ok", text, ...more }), [push]);
-  const info = useCallback((title: string, body?: string) => push({ kind: "info", text: title, hint: body }), [push]);
+  const info = useCallback((title: string, body?: string, more?: { action?: ToastAction }) => push({ kind: "info", text: title, hint: body, ...more }), [push]);
   const fail = useCallback(
     (e: unknown) => {
       if (e instanceof LinkerError) {
