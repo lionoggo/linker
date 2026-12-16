@@ -281,6 +281,9 @@ func init() {
 				}
 				log.SetOutput(os.Stderr)
 				daemon.CaptureLog(s)
+				if err := daemon.KeepCrashOutput(e.Home); err != nil {
+					log.Printf("linkerd: crash log: %v", err)
+				}
 				return nil, daemon.Run(ctx, s, daemon.RunOptions{Addr: e.Str("addr"), WebAddr: e.Str("web-addr")})
 			},
 		},

@@ -6,6 +6,8 @@
 {"addr": "127.0.0.1:9097", "token": "…", "pid": 1234}
 ```
 
+On exit it removes that file only if it is still its own (same token): a daemon started while another one shuts down keeps its file. If the daemon dies of a panic or a fatal runtime error, the Go runtime's report also goes to `<home>/crash.log` (mode 0600; earlier reports are kept until the file passes 1 MiB), so a daemon whose stderr nobody kept still leaves a trace.
+
 Every request needs `Authorization: Bearer <token>`. The CLI reads this file for you; other clients (the app, agents' own tools) should do the same. The file is removed when the daemon exits.
 
 ## Errors

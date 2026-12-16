@@ -164,6 +164,9 @@ func run() error {
 	}
 	// Its own log lines go to app.log and to the Logs page.
 	daemon.CaptureLog(svc)
+	if err := daemon.KeepCrashOutput(home); err != nil {
+		log.Printf("linker: crash log: %v", err)
+	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	stop = cancel

@@ -44,6 +44,17 @@ func ReadEndpoint(home string) (Endpoint, error) {
 	return e, err
 }
 
+// removeEndpoint deletes the daemon file when it is still this daemon's
+// (its token). The API listener closes before the core has stopped, so a
+// new daemon can start and write its own file while this one shuts down;
+// that file must stay.
+func removeEndpoint(home, token string) {
+	if e, err := ReadEndpoint(home); err == nil && e.Token != token {
+		return
+	}
+	_ = os.Remove(EndpointPath(home))
+}
+
 // Handler returns the HTTP API for s, protected by token.
 func Handler(s *Service, token string) http.Handler {
 	return authorize(token, routes(s))
@@ -882,7 +893,7 @@ func Run(ctx context.Context, s *Service, opt RunOptions) error {
 		ln.Close()
 		return err
 	}
-	defer os.Remove(EndpointPath(s.home))
+	defer removeEndpoint(s.home, token)
 
 	// SUBNET rules and network-policy overlays need a snapshot before a
 	// saved running profile resumes. The watcher keeps this snapshot fresh.
