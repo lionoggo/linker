@@ -81,6 +81,40 @@ export function CardSlot(p: Props) {
   const sideways = w < p.cols;
   const Icon = def.icon;
   const Title = t(def.title);
+  const stacked = editing && w === 1 && p.cols > 1;
+  const controls = (
+    <>
+      {def.sizes.length > 1 && p.cols > 1 && (
+        <div role="radiogroup" aria-label={t("homecard.edit.size")} className="flex shrink-0 rounded-md bg-fg/[0.05] p-0.5">
+          {(["third", "twoThirds", "full"] as const)
+            .filter((s) => def.sizes.includes(s))
+            .map((s) => (
+              <button
+                key={s}
+                role="radio"
+                aria-checked={p.size === s}
+                title={t(`homecard.size.${s}`)}
+                className={`h-5 rounded px-1.5 text-[11px] tabular-nums ${p.size === s ? "bg-card font-medium shadow-sm" : "text-muted hover:text-fg"}`}
+                onClick={() => p.onResize?.(s)}
+              >
+                {t(`homecard.size.${s}.short`)}
+              </button>
+            ))}
+        </div>
+      )}
+      <div className="flex shrink-0 items-center gap-1.5">
+        <button className="btn-icon h-6 w-6 shrink-0" disabled={p.first} aria-label={t("homecard.edit.earlier", { name: Title })} title={t("homecard.edit.earlier", { name: Title })} onClick={() => p.onMove?.(-1)}>
+          <ChevronUp size={14} />
+        </button>
+        <button className="btn-icon h-6 w-6 shrink-0" disabled={p.last} aria-label={t("homecard.edit.later", { name: Title })} title={t("homecard.edit.later", { name: Title })} onClick={() => p.onMove?.(1)}>
+          <ChevronDown size={14} />
+        </button>
+        <button className="btn-icon h-6 w-6 shrink-0 hover:text-bad" aria-label={t("homecard.edit.remove", { name: Title })} title={t("homecard.edit.remove", { name: Title })} onClick={() => p.onRemove?.()}>
+          <X size={14} />
+        </button>
+      </div>
+    </>
+  );
   return (
     <section
       data-card={id}
@@ -111,37 +145,18 @@ export function CardSlot(p: Props) {
         />
       )}
       {editing && (
-        <div className="flex shrink-0 cursor-grab items-center gap-1.5 border-b border-line/70 px-2.5 py-1.5 text-[12px] active:cursor-grabbing">
-          <GripVertical size={14} className="shrink-0 text-muted" aria-hidden />
-          <Icon size={13} className="shrink-0 text-muted" aria-hidden />
-          <span className="min-w-0 flex-1 truncate font-medium">{Title}</span>
-          {def.sizes.length > 1 && p.cols > 1 && (
-            <div role="radiogroup" aria-label={t("homecard.edit.size")} className="flex shrink-0 rounded-md bg-fg/[0.05] p-0.5">
-              {(["third", "twoThirds", "full"] as const)
-                .filter((s) => def.sizes.includes(s))
-                .map((s) => (
-                  <button
-                    key={s}
-                    role="radio"
-                    aria-checked={p.size === s}
-                    title={t(`homecard.size.${s}`)}
-                    className={`h-5 rounded px-1.5 text-[11px] tabular-nums ${p.size === s ? "bg-card font-medium shadow-sm" : "text-muted hover:text-fg"}`}
-                    onClick={() => p.onResize?.(s)}
-                  >
-                    {t(`homecard.size.${s}.short`)}
-                  </button>
-                ))}
-            </div>
-          )}
-          <button className="btn-icon h-6 w-6 shrink-0" disabled={p.first} aria-label={t("homecard.edit.earlier", { name: Title })} title={t("homecard.edit.earlier", { name: Title })} onClick={() => p.onMove?.(-1)}>
-            <ChevronUp size={14} />
-          </button>
-          <button className="btn-icon h-6 w-6 shrink-0" disabled={p.last} aria-label={t("homecard.edit.later", { name: Title })} title={t("homecard.edit.later", { name: Title })} onClick={() => p.onMove?.(1)}>
-            <ChevronDown size={14} />
-          </button>
-          <button className="btn-icon h-6 w-6 shrink-0 hover:text-bad" aria-label={t("homecard.edit.remove", { name: Title })} title={t("homecard.edit.remove", { name: Title })} onClick={() => p.onRemove?.()}>
-            <X size={14} />
-          </button>
+        // A one-column card has no room for its name beside the controls:
+        // the name gets its own line, the controls the next.
+        <div className="shrink-0 cursor-grab border-b border-line/70 px-2.5 py-1.5 text-[12px] active:cursor-grabbing">
+          <div className="flex items-center gap-1.5">
+            <GripVertical size={14} className="shrink-0 text-muted" aria-hidden />
+            <Icon size={13} className="shrink-0 text-muted" aria-hidden />
+            <span data-card-title className="min-w-0 flex-1 truncate font-medium" title={Title}>
+              {Title}
+            </span>
+            {!stacked && controls}
+          </div>
+          {stacked && <div className="mt-1 flex items-center justify-between gap-1.5">{controls}</div>}
         </div>
       )}
       <div ref={content} className={`relative flex min-h-0 flex-1 flex-col ${editing ? `pointer-events-none select-none ${def.frameClass ?? "p-4"}` : ""}`}>

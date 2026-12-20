@@ -701,6 +701,10 @@ async function homeCards(browser, base, api, shots) {
         while (await dialog.locator("[data-card-option]").count()) await dialog.locator("[data-card-option]").first().getByRole("button", { name: "Add", exact: true }).click();
         await dialog.getByText("Every card is already on your home page.").waitFor();
         await dialog.getByRole("button", { name: "Close" }).click();
+        // While arranging, every card's name shows in full, also on the
+        // narrowest cards (their controls go on a line of their own).
+        const cut = await page.locator("main [data-card-title]").evaluateAll((els) => els.filter((e) => e.scrollWidth > e.clientWidth + 1).map((e) => e.textContent));
+        if (cut.length) throw new Error(`card names cut off while arranging: ${cut.join(", ")}`);
         await page.getByRole("button", { name: "Done", exact: true }).click();
         await until(async () => {
           const set = await api("GET", "/v1/settings");
