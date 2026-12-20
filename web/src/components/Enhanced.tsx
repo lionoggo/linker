@@ -2,7 +2,7 @@ import { useState } from "react";
 import { api, type NetworkAuditReport, type Status } from "../api";
 import { goTo, useApp } from "../state";
 import { useT } from "../i18n";
-import { Modal, Switch, useToast } from "./ui";
+import { errorMessage, Modal, Switch, useToast } from "./ui";
 
 // EnhancedSwitch turns enhanced mode (TUN) on and off. Turning it on the
 // first time installs the Linker Helper, which makes macOS ask for the
@@ -120,6 +120,70 @@ export function EnhancedState({ busy }: { busy?: boolean }) {
       </span>
     );
   }
-  const key = status.helper === "ready" ? "tun.helperReady" : status.helper === "outdated" ? "tun.helperOutdated" : "tun.helperMissing";
+  const key = status.helper === "ready" ? (status.helper_update ? "tun.helperUpdateAvailable" : "tun.helperReady") : status.helper === "outdated" ? "tun.helperOutdated" : "tun.helperMissing";
   return <span>{t(key)}</span>;
+}
+
+// The existing installer can update an already active Helper without
+// asking the person to toggle enhanced mode. Manual daemons show their
+// own setup command instead of invoking an unavailable installer.
+// useHelperInstall installs or upgrades the Linker Helper. Installing it
+// restarts the Helper, which also stops a core running inside it: what was
+// running before comes back once the Helper reports the core gone.
+function useHelperInstall(disabled: boolean | undefined, onBusyChange: (busy: boolean) => void) {
+  const { status, refresh } = useApp();
+  const { t } = useT();
+  const toast = useToast();
+  const [confirm, setConfirm] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [failure, setFailure] = useState<string>();
+  const install = async () => {
+    if (busy || disabled) return;
+    const wasRunning = !!status?.running;
+    // Only a proxy Linker set: never take over another app's.
+    const systemProxy = !!status?.system_proxy?.owned;
+    setBusy(true); onBusyChange(true); setFailure(undefined);
+    try {
+      const installed = await api.installHelper();
+      if (wasRunning && !installed.running) await api.start(systemProxy);
+      setConfirm(false); toast.ok(t("tun.helperReady"));
+    } catch (e) { setFailure(errorMessage(e, t)); toast.fail(e); }
+    finally { setBusy(false); onBusyChange(false); refresh(); }
+  };
+  const dialog = (label: string) => confirm && <Modal title={label} onClose={() => { if (!busy) setConfirm(false); }} footer={<>
+    <button className="btn-ghost" disabled={busy} onClick={() => setConfirm(false)}>{t("route.cancel")}</button>
+    <button className="btn-primary" disabled={busy || disabled} onClick={install}>{t(busy ? "tun.helperInstalling" : "tun.confirmHelper")}</button>
+  </>}><p className="text-[12px] leading-relaxed">{t("tun.helperInstallHint")}</p>{failure && <p role="alert" className="mt-3 text-[12px] text-bad">{failure}</p>}</Modal>;
+  return { busy, open: () => setConfirm(true), dialog };
+}
+
+export function HelperSetup({ disabled, onBusyChange }: { disabled?: boolean; onBusyChange: (busy: boolean) => void }) {
+  const { status } = useApp();
+  const { t } = useT();
+  const { busy, open, dialog } = useHelperInstall(disabled, onBusyChange);
+  if (!status?.helper || status.helper === "ready") return null;
+  const manual = needsManualHelper(status);
+  const label = t(status.helper === "outdated" ? "tun.upgradeHelper" : "tun.installHelper");
+  return <div className="space-y-2 rounded-lg border border-line p-3 text-[12px]" data-helper-setup>
+    <div className="flex flex-wrap items-center justify-between gap-3">
+      <div className="min-w-0 flex-1">{manual ? <EnhancedState /> : <><p className="font-medium">Linker Helper</p><p className="mt-1 text-[11px] text-muted">{t(status.helper === "outdated" ? "tun.helperNeedsUpdate" : "tun.helperNeedsInstall")}</p><p className="mt-1 text-[11px] text-muted">{t("tun.helperInstallHint")}</p></>}</div>
+      {!manual && <button className="btn-ghost" disabled={disabled || busy} onClick={open}>{label}</button>}
+    </div>
+    {dialog(label)}
+  </div>;
+}
+
+// HelperUpdate offers to update a working Helper from another Linker
+// release (status.helper_update). Nothing is required: it keeps working,
+// and turning enhanced mode on updates it anyway.
+export function HelperUpdate({ disabled }: { disabled?: boolean }) {
+  const { status } = useApp();
+  const { t } = useT();
+  const { busy, open, dialog } = useHelperInstall(disabled, () => {});
+  if (status?.helper !== "ready" || !status.helper_update || needsManualHelper(status)) return null;
+  const label = t("tun.updateHelper");
+  return <>
+    <button className="btn-ghost" disabled={disabled || busy} onClick={open} data-helper-update>{label}</button>
+    {dialog(label)}
+  </>;
 }

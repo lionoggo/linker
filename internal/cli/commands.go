@@ -359,7 +359,7 @@ func init() {
 		},
 		{
 			Noun: "helper", Verb: "status", Local: true,
-			Summary: "is the Linker Helper installed and answering?",
+			Summary: "is the Linker Helper installed, answering and compatible?",
 			Flags:   []FlagSpec{{Name: "label", Kind: KindString, Default: defaultHelperLabel(), Usage: "service label"}},
 			Run: func(ctx context.Context, e *Env) (any, error) {
 				p := helper.PathsFor(e.Str("label"))
@@ -372,6 +372,14 @@ func init() {
 						out["answering"] = true
 						out["core_running"] = c.Running()
 						out["version"], _ = c.LinkerVersionContext(pctx)
+						if NewCore != nil {
+							engine := NewCore()
+							compatible, err := c.CompatibleContext(pctx, engine.Name(), engine.Version())
+							out["compatible"] = compatible
+							if err != nil {
+								out["compatibility_error"] = err.Error()
+							}
+						}
 					} else {
 						out["error"] = err.Error()
 					}
@@ -506,8 +514,9 @@ func init() {
 		},
 		{
 			Noun: "core", Verb: "stop", Summary: "stop the proxy core and restore the OS proxy if Linker set it", DryRun: true,
+			Flags: []FlagSpec{{Name: "force", Kind: KindBool, Usage: "stop even if the OS proxy or DNS cannot be restored first"}},
 			Run: func(ctx context.Context, e *Env) (any, error) {
-				return do[api.Change](ctx, e, http.MethodPost, "/v1/core/stop", api.StopRequest{DryRun: dry(e)})
+				return do[api.Change](ctx, e, http.MethodPost, "/v1/core/stop", api.StopRequest{DryRun: dry(e), Force: e.Bool("force")})
 			},
 			Human: humanChange,
 		},
@@ -1459,17 +1468,18 @@ func init() {
 				{Name: "advertise-routes", Kind: KindStrings, Usage: "subnet this computer offers the tailnet, e.g. 192.168.1.0/24 (repeatable; '' clears the list)"},
 				{Name: "advertise-exit-node", Kind: KindOnOff, Usage: "offer this computer as an exit node"},
 				{Name: "advertise-tags", Kind: KindStrings, Usage: "ACL tag this node asks for, tag:name (repeatable; '' clears the list)"},
-				{Name: "allow-local-ports", Kind: KindStrings, Usage: "local port tailnet peers may reach (repeatable; '' clears the list)"},
+				{Name: "allow-local-ports", Kind: KindStrings, Usage: "restrict local service access to these ports (repeatable; '' restores native access; Linker's own ports stay blocked)"},
 				{Name: "taildrop-dir", Kind: KindString, Usage: "folder for received files (absolute, or starting with ~/)"},
 				{Name: "off", Kind: KindBool, Usage: "remove the tailscale block from the profile; the node's identity stays until `linker tailscale logout`"},
+				{Name: "preserve-external", Kind: KindOnOff, Usage: "change external Tailscale preservation in the same transaction (off with built-in Tailscale; on with --off)"},
 			},
-			Example: "linker tailscale set --accept-routes on --allow-local-ports 8080 --dry-run",
+			Example: "linker tailscale set --accept-routes on --dry-run",
 			Run: func(ctx context.Context, e *Env) (any, error) {
 				off := e.Bool("off")
 				for _, name := range []string{"control-url", "hostname", "ephemeral", "accept-routes", "accept-search-domain", "exit-node",
 					"exit-node-allow-lan-access", "advertise-routes", "advertise-exit-node", "advertise-tags", "allow-local-ports", "taildrop-dir"} {
 					if off && e.Has(name) {
-						return nil, &api.Error{Code: api.CodeBadRequest, Message: "--off removes the tailscale block; pass it alone",
+						return nil, &api.Error{Code: api.CodeBadRequest, Message: "--off removes the tailscale block; do not combine it with configuration flags",
 							Suggestion: "run `linker tailscale set --off`, or `linker tailscale logout` to delete this node's identity too"}
 					}
 				}
@@ -1479,6 +1489,14 @@ func init() {
 				}
 				status := st.(api.TailscaleStatus)
 				req := api.TailscaleSet{ProfileRevision: status.ProfileRevision, DryRun: dry(e)}
+				if e.Has("preserve-external") {
+					v := e.Str("preserve-external")
+					if v != "true" && v != "false" {
+						return nil, &api.Error{Code: api.CodeBadRequest, Message: "--preserve-external must be true or false"}
+					}
+					preserve := v == "true"
+					req.PreserveExternal = &preserve
+				}
 				if off {
 					req.Off = true
 					return do[api.Change](ctx, e, http.MethodPut, "/v1/tailscale", req)

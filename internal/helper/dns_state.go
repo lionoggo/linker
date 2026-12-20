@@ -20,6 +20,12 @@ type dnsSystem interface {
 	Read(string) ([]string, error)
 	Write(string, []string) error
 }
+
+// dnsProvider distinguishes an independent loopback DNS listener from the
+// Helper's own listener, which disappears when the core stops.
+type dnsProvider interface {
+	IndependentDNS(string) (bool, error)
+}
 type dnsManager struct {
 	dir string
 	sys dnsSystem
@@ -134,10 +140,14 @@ func (d dnsManager) apply(addr string) error {
 	for _, svc := range dnsKeys(v) {
 		e := v.Services[svc]
 		cur, rerr := d.sys.Read(svc)
+		baseline := e.Before
+		if e.Status == "restored" && e.RestoredDNS != nil {
+			baseline = *e.RestoredDNS
+		}
 		switch {
 		case e.Status == "external_change":
 			e.Error = "DNS changed outside Linker; not overwritten"
-		case e.Status == "restored" && rerr == nil && !slices.Equal(cur, e.Before):
+		case e.Status == "restored" && rerr == nil && !slices.Equal(cur, baseline):
 			e.Status = "external_change"
 			e.Error = "restored DNS changed outside Linker; not overwritten"
 		case rerr != nil:
@@ -146,7 +156,7 @@ func (d dnsManager) apply(addr string) error {
 		case slices.Equal(cur, e.Installed):
 			e.Status = "applied"
 			e.Error = ""
-		case e.Status == "applied" || e.Status == "external_change" || !slices.Equal(cur, e.Before):
+		case e.Status == "applied" || e.Status == "external_change" || !slices.Equal(cur, baseline):
 			e.Status = "external_change"
 			e.Error = "DNS changed outside Linker; not overwritten"
 		default:
@@ -183,6 +193,25 @@ func (d dnsManager) restore() error {
 		return err
 	}
 	var errs []error
+	var present map[string]bool // the services that exist, listed once on demand
+	listed, listFailed := false, false
+	gone := func(svc string) bool {
+		if !listed && !listFailed {
+			list := d.sys.Services
+			if all, ok := d.sys.(interface{ AllServices() ([]string, error) }); ok {
+				list = all.AllServices // a disabled service still exists
+			}
+			svcs, err := list()
+			if listFailed = err != nil; !listFailed {
+				listed, present = true, map[string]bool{}
+				for _, s := range svcs {
+					present[s] = true
+				}
+			}
+		}
+		// Unknown: never assume a service went away.
+		return listed && !present[svc]
+	}
 	for _, svc := range dnsKeys(v) {
 		e := v.Services[svc]
 		// A previous external modification must never be claimed on a later retry.
@@ -191,19 +220,36 @@ func (d dnsManager) restore() error {
 		}
 		cur, rerr := d.sys.Read(svc)
 		switch {
+		case rerr != nil && gone(svc):
+			// A removed network service has no DNS left to restore; a
+			// permanent read failure must not block every later stop.
+			e.Status = "external_change"
+			e.Error = "network service no longer exists; nothing to restore"
 		case rerr != nil:
 			e.Status = "failed"
 			e.Error = rerr.Error()
-		case slices.Equal(cur, e.Before):
+		case !slices.Equal(cur, e.Installed) && slices.Equal(cur, e.Before):
 			e.Status = "restored"
 			e.Error = ""
 		case !slices.Equal(cur, e.Installed):
 			e.Status = "external_change"
 			e.Error = "preserved DNS changed outside Linker"
 		default:
-			if rerr = d.sys.Write(svc, e.Before); rerr == nil {
+			target, targetErr := d.restoreTarget(e.Before, e.Installed[0])
+			if targetErr != nil {
+				e.Status, e.Error = "failed", targetErr.Error()
+				errs = append(errs, fmt.Errorf("restore DNS service %q: %s", svc, e.Error))
+				continue
+			}
+			if slices.Equal(cur, target) {
+				e.Status, e.Error = "restored", ""
+				restored := append([]string{}, target...)
+				e.RestoredDNS = &restored
+				continue
+			}
+			if rerr = d.sys.Write(svc, target); rerr == nil {
 				cur, rerr = d.sys.Read(svc)
-				if rerr == nil && !slices.Equal(cur, e.Before) {
+				if rerr == nil && !slices.Equal(cur, target) {
 					rerr = errors.New("DNS restore did not persist")
 				}
 			}
@@ -213,6 +259,8 @@ func (d dnsManager) restore() error {
 			} else {
 				e.Status = "restored"
 				e.Error = ""
+				restored := append([]string{}, target...)
+				e.RestoredDNS = &restored
 			}
 		}
 		if e.Status == "failed" {
@@ -229,6 +277,39 @@ func (d dnsManager) restore() error {
 	return os.Remove(dnsBackupPath(d.dir))
 }
 
+// restoreTarget removes only this Helper's orphaned resolver from the
+// original list. Other original servers and external changes stay intact.
+// An empty list restores automatic/DHCP DNS rather than pinning today's
+// DHCP address, which may change when the computer moves networks.
+func (d dnsManager) restoreTarget(before []string, installed string) ([]string, error) {
+	own := netip.MustParseAddr(installed).Unmap()
+	var target []string
+	checked, independent := false, false
+	for _, server := range before {
+		addr := netip.MustParseAddr(server).Unmap()
+		if addr != own {
+			target = append(target, server)
+			continue
+		}
+		if !checked {
+			provider, ok := d.sys.(dnsProvider)
+			if !ok {
+				return nil, errors.New("cannot verify the original loopback DNS provider")
+			}
+			var err error
+			independent, err = provider.IndependentDNS(installed)
+			if err != nil {
+				return nil, fmt.Errorf("verify original loopback DNS provider: %w", err)
+			}
+			checked = true
+		}
+		if independent {
+			target = append(target, server)
+		}
+	}
+	return target, nil
+}
+
 func validateDNSRecord(v *netaudit.DNSChanges) error {
 	for name, e := range v.Services {
 		if name == "" || e == nil || len(e.Installed) != 1 {
@@ -241,6 +322,13 @@ func validateDNSRecord(v *netaudit.DNSChanges) error {
 		for _, s := range e.Before {
 			if _, err := netip.ParseAddr(s); err != nil {
 				return errors.New("invalid original DNS in recovery entry")
+			}
+		}
+		if e.RestoredDNS != nil {
+			for _, s := range *e.RestoredDNS {
+				if _, err := netip.ParseAddr(s); err != nil {
+					return errors.New("invalid restored DNS in recovery entry")
+				}
 			}
 		}
 		switch e.Status {

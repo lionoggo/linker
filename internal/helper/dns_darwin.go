@@ -31,16 +31,42 @@ func (macDNS) Services() ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	return parseNetworkServices(string(out)), nil
+}
+
+// parseNetworkServices keeps service names byte-for-byte: macOS allows two
+// services whose names differ only by trailing whitespace, and networksetup
+// treats them as different services.
+func parseNetworkServices(out string) []string {
 	var svcs []string
-	for i, line := range strings.Split(string(out), "\n") {
-		line = strings.TrimSpace(line)
+	for i, line := range strings.Split(out, "\n") {
+		line = strings.TrimSuffix(line, "\r")
 		if i == 0 || line == "" || strings.HasPrefix(line, "*") {
 			continue
 		}
 		svcs = append(svcs, line)
 	}
+	return svcs
+}
+
+// AllServices also lists disabled services (marked "*" by networksetup):
+// they exist, so their recovery entries are kept.
+func (macDNS) AllServices() ([]string, error) {
+	out, err := dnsCommand("-listallnetworkservices")
+	if err != nil {
+		return nil, err
+	}
+	var svcs []string
+	for i, line := range strings.Split(string(out), "\n") {
+		line = strings.TrimSuffix(line, "\r")
+		if i == 0 || line == "" {
+			continue
+		}
+		svcs = append(svcs, strings.TrimPrefix(line, "*"))
+	}
 	return svcs, nil
 }
+
 func (macDNS) Read(svc string) ([]string, error) {
 	out, err := dnsCommand("-getdnsservers", svc)
 	if err != nil {

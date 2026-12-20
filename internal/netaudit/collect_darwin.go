@@ -60,7 +60,7 @@ func Collect(ctx context.Context, targets []string) Report {
 	}
 	if b, e := command(ctx, "/usr/sbin/networksetup", "-listallnetworkservices"); e == nil {
 		for i, svc := range strings.Split(string(b), "\n") {
-			svc = strings.TrimSpace(svc)
+			svc = strings.TrimSuffix(svc, "\r")
 			if i == 0 || svc == "" || strings.HasPrefix(svc, "*") {
 				continue
 			}

@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -317,24 +318,60 @@ func (s *Service) PreviewRestoreContext(ctx context.Context, req api.RestorePrev
 
 // writeStateLocked persists only the existing state with the desired personal
 // selections. No fields from state.json are ever read from a backup document.
-func (s *Service) writeStateLocked() error {
+// It is the durable write (synced to disk) for recovery and quit records.
+func (s *Service) writeStateLocked() error { return s.writeState(true) }
+
+// writeState replaces state.json atomically (a temporary file renamed over
+// it), so a later save never truncates a recovery record. Durable writes
+// also sync the file to disk first; routine ones (selections, reloads) skip
+// the sync, and skip writing when nothing changed since the last write.
+// This process is the file's only writer. Callers hold s.mu.
+func (s *Service) writeState(durable bool) error {
+	if s.home == "" {
+		return nil // in memory only; see saveState
+	}
 	b, err := json.MarshalIndent(s.st, "", "  ")
 	if err != nil {
 		return err
 	}
+	if !durable && s.stateWritten != nil && bytes.Equal(b, s.stateWritten) {
+		return nil
+	}
 	path := s.statePath()
 	temp := filepath.Join(s.home, ".restore-state-"+backup.ID())
-	if err = backup.WriteFile(temp, b); err != nil {
+	defer os.Remove(temp)
+	if durable {
+		err = backup.WriteFile(temp, b)
+	} else {
+		err = writeNewFile(temp, b)
+	}
+	if err != nil {
 		return err
 	}
 	if err = os.Rename(temp, path); err != nil {
 		os.Remove(temp)
 		return err
 	}
+	s.stateWritten = b
 	return nil
+}
+
+// writeNewFile creates path (mode 0600) and writes b without syncing it.
+func writeNewFile(path string, b []byte) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(b)
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	return err
 }
 func (s *Service) RestoreBackup(req api.RestoreRequest) (result api.RestoreResult, retErr error) {
 	defer func() { result.WarningDetails = backupMessages(result.Warnings) }()
+	s.proxyMu.Lock()
+	defer s.proxyMu.Unlock()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	v, ok := s.restorePreviews[req.PreviewID]
@@ -419,7 +456,10 @@ func (s *Service) RestoreBackup(req api.RestoreRequest) (result api.RestoreResul
 		}
 	}
 	if ch.Applied && s.st.SystemProxy && s.prof.Listen != oldListen {
-		if err := s.enableSystemProxy(); err != nil {
+		s.mu.Unlock()
+		err := s.enableSystemProxy()
+		s.mu.Lock()
+		if err != nil {
 			result.Warnings = append(result.Warnings, "The enabled system proxy could not be updated to the restored listener.")
 		}
 	}

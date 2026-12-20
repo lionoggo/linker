@@ -149,6 +149,8 @@ type filtered struct {
 	// own pins this process's own name lookups while a config with the
 	// tailnet and a TUN interface runs (selfdns.go); nil in tests.
 	own *ownDNS
+	// dnsRestore is an isolated test seam; production uses the DNS journal.
+	dnsRestore func() error
 }
 
 func (f *filtered) SupportsNamedDNS() bool {
@@ -183,7 +185,12 @@ func (f *filtered) flushCache() {
 // restoreTUNDNS clears ownership as soon as DNS recovery succeeds, even
 // if an unrelated input or route-journal cleanup fails.
 func (f *filtered) restoreTUNDNS() error {
-	err := restoreDNS(f.dir)
+	var err error
+	if f.dnsRestore != nil {
+		err = f.dnsRestore()
+	} else {
+		err = restoreDNS(f.dir)
+	}
 	if err == nil {
 		f.tunDNSActive, f.namedTUNDNSHeld = false, false
 	}
@@ -361,16 +368,29 @@ func (f *filtered) start(ctx context.Context, config []byte, st *core.TailnetSta
 	return nil
 }
 
-func (f *filtered) Stop() error {
+func (f *filtered) Stop() error { return f.stop(false) }
+
+// ForceStop stops the core even when DNS recovery fails: the person chose
+// to quit anyway, or the session ends. The DNS journal is kept, so the next
+// start or stop retries the recovery.
+func (f *filtered) ForceStop() error { return f.stop(true) }
+
+func (f *filtered) stop(force bool) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	err := f.Core.Stop()
+	// Keep the DNS provider alive if restoring system settings fails.
+	// Successful recovery removes dependence on this core before it closes.
+	restoreErr := f.restoreTUNDNS()
+	if restoreErr != nil && !force {
+		return restoreErr
+	}
+	err := errors.Join(restoreErr, f.Core.Stop())
 	if !f.Core.Running() {
 		f.tailnet = ""
 		f.unpinOwn("")
 		err = errors.Join(err, f.releaseInputs())
 	}
-	err = errors.Join(err, f.restoreTUNDNS(), finishNetwork(f.dir))
+	err = errors.Join(err, finishNetwork(f.dir))
 	f.flushCache()
 	return err
 }

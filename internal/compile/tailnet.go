@@ -13,7 +13,7 @@ import (
 // The embedded tailnet (profile.Tailscale): a sing-box Tailscale endpoint
 // tagged with the tailnet's policy name, its DNS server, the route rules
 // that send tailnet addresses and names to it, and the rules that keep
-// tailnet peers out of this machine's own services. Only official sing-box
+// tailnet peers out of Linker's own listeners. Only official sing-box
 // option fields are emitted: no Linker type is involved.
 
 // TagDNSTailnet is the tailnet's MagicDNS server.
@@ -100,14 +100,18 @@ func (c *compiler) tailnetDNSServer() obj {
 
 // tailnetGuardRules come before every other route rule: what tailnet peers
 // may reach through this node. Connections to this node's own tailnet
-// address arrive as loopback; only allow_local_ports get through there, and
-// Linker's own ports never. Beyond this machine, peers only reach what it
+// address arrive as loopback. An empty allow_local_ports uses the native
+// endpoint's local service access; a nonempty list keeps an explicit legacy
+// restriction. Linker's own ports never pass. Beyond this machine, peers reach what it
 // advertises (routes, or everything as an exit node).
 func (c *compiler) tailnetGuardRules() []any {
 	t := c.r.Tailscale
 	in := []string{c.tailnetTag()}
 	var rules []any
 	own := c.ownPorts()
+	if len(own) > 0 {
+		rules = append(rules, obj{"inbound": in, "port": own, "action": "reject"})
+	}
 	// The profile check knows only the listeners: the controller and the
 	// daemon's ports are left out here, so peers never reach them.
 	var allow []int
@@ -118,13 +122,15 @@ func (c *compiler) tailnetGuardRules() []any {
 		}
 		allow = append(allow, p)
 	}
-	if len(allow) > 0 {
-		rules = append(rules, obj{"inbound": in, "ip_cidr": loopbackRanges, "port": allow,
+	if len(t.AllowLocalPorts) == 0 {
+		rules = append(rules, obj{"inbound": in, "ip_cidr": loopbackRanges,
 			"action": "route", "outbound": profile.PolicyDirect})
-	}
-	rules = append(rules, obj{"inbound": in, "ip_cidr": loopbackRanges, "action": "reject"})
-	if len(own) > 0 {
-		rules = append(rules, obj{"inbound": in, "port": own, "action": "reject"})
+	} else {
+		if len(allow) > 0 {
+			rules = append(rules, obj{"inbound": in, "ip_cidr": loopbackRanges, "port": allow,
+				"action": "route", "outbound": profile.PolicyDirect})
+		}
+		rules = append(rules, obj{"inbound": in, "ip_cidr": loopbackRanges, "action": "reject"})
 	}
 	switch {
 	case t.AdvertiseExitNode:

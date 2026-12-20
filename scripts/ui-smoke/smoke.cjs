@@ -2102,6 +2102,11 @@ async function interactions(browser, base, api, shots) {
       const apply = async (dlg, line) => {
         await dlg.locator("[data-rule-apply]:enabled").waitFor();
         if (await dlg.locator("[data-rule-samples][open]").count()) throw new Error("example details are expanded by default");
+        const exposed = await dlg.locator("[data-rule-apply]").evaluate((button) => {
+          const b = button.getBoundingClientRect();
+          return document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2)?.closest('[role="dialog"]') === button.closest('[role="dialog"]');
+        });
+        if (!exposed) throw new Error("a notification obscures the dialog's apply button");
         await dlg.locator("[data-rule-apply]").click();
         await dlg.waitFor({ state: "detached" });
         if (!(await api("GET", "/v1/rules")).rules.some((r) => r.line === line)) throw new Error(`saved condition differs: ${line}`);
@@ -2183,7 +2188,15 @@ async function interactions(browser, base, api, shots) {
         await api("PUT", "/v1/profile", { yaml, revision: saved.revision });
         await go("rules");
         await page.locator("main [data-rules-table] th", { hasText: "Type" }).waitFor();
-        await page.locator("main [data-rules-table] tr").last().scrollIntoViewIfNeeded();
+        await page.locator("main [data-rules-table]").hover({ position: { x: 200, y: 60 } });
+        await page.mouse.wheel(0, 20000);
+        await page.waitForFunction(() => {
+          const table = document.querySelector("[data-rules-table]");
+          const scroller = table.parentElement.parentElement;
+          const last = table.querySelector("tbody tr:last-child").getBoundingClientRect();
+          const bounds = scroller.getBoundingClientRect();
+          return scroller.scrollTop > 0 && last.top >= bounds.top && last.bottom <= Math.min(bounds.bottom, innerHeight);
+        });
         const box = await page.locator("[data-rule-test]").boundingBox();
         if (!box || box.y < 0 || box.y + box.height > 800) throw new Error("testing leaves the viewport when the list scrolls");
         const tester = page.locator("[data-rule-test]");

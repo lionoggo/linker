@@ -120,6 +120,9 @@ func routes(s *Service) http.Handler {
 		if req.DryRun {
 			return s.StopPreview(), nil
 		}
+		if req.Force {
+			return s.ForceStop()
+		}
 		return s.Stop()
 	})
 	h("POST /v1/profile/backup", func(r *http.Request) (any, error) {
@@ -1005,14 +1008,14 @@ func Run(ctx context.Context, s *Service, opt RunOptions) error {
 	select {
 	case <-ctx.Done():
 	case err := <-errc:
-		s.Shutdown()
-		return err
+		return errors.Join(err, s.Shutdown())
 	}
 	sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	_ = srv.Shutdown(sctx)
-	s.Shutdown()
-	return nil
+	if err := srv.Shutdown(sctx); err != nil {
+		log.Printf("linkerd: API shutdown: %v", err)
+	}
+	return s.Shutdown()
 }
 
 // logQuery reads GET /v1/logs's parameters.

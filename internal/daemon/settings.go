@@ -287,6 +287,8 @@ func (s *Service) patchDNSAtRevision(req api.SettingsPatch) (api.Change, error) 
 }
 
 func (s *Service) setSettings(req api.Settings) (api.Change, error) {
+	s.proxyMu.Lock()
+	defer s.proxyMu.Unlock()
 	var loginWarning string
 	for field, v := range map[string]string{"listen": req.Listen, "browser_listen": req.BrowserListen, "socks_listen": deref(req.SOCKSListen), "http_listen": deref(req.HTTPListen)} {
 		if v == "" {
@@ -407,6 +409,7 @@ func (s *Service) setSettings(req api.Settings) (api.Change, error) {
 	}
 	s.mu.Lock()
 	p := s.prof.Clone()
+	prevListen := s.prof.Listen
 	if req.Listen != "" {
 		p.Listen = req.Listen
 	}
@@ -527,7 +530,9 @@ func (s *Service) setSettings(req api.Settings) (api.Change, error) {
 	)
 	if p.TUNPreserveTailscale == s.prof.TUNPreserveTailscale && p.Listen == s.prof.Listen && p.AllowLAN == s.prof.AllowLAN && p.BrowserListen == s.prof.BrowserListen &&
 		p.SOCKSListen == s.prof.SOCKSListen && p.HTTPListen == s.prof.HTTPListen &&
-		sameYAML(p.IPv6, s.prof.IPv6) && slices.Equal(p.FakeIPFilter, s.prof.FakeIPFilter) && p.TUNStack == s.prof.TUNStack && p.TUNMTU == s.prof.TUNMTU && sameYAML(p.TUNStrictRoute, s.prof.TUNStrictRoute) &&
+		p.IPv6Off() == s.prof.IPv6Off() && slices.Equal(p.FakeIPFilter, s.prof.FakeIPFilter) &&
+		cmp.Or(p.TUNStack, profile.TUNStackMixed) == cmp.Or(s.prof.TUNStack, profile.TUNStackMixed) &&
+		p.TUNMTU == s.prof.TUNMTU && tunStrictRoute(p) == tunStrictRoute(s.prof) &&
 		p.TestURL == s.prof.TestURL && strings.Join(p.DNS.Remote, ",") == strings.Join(s.prof.DNS.Remote, ",") &&
 		sameYAML(p.DNS, s.prof.DNS) && sameYAML(p.Android, s.prof.Android) {
 		ch = unchanged(sum(api.SumSettingsUnchanged, "settings unchanged").change(api.Change{DryRun: req.DryRun, Revision: s.rev}))
@@ -537,18 +542,16 @@ func (s *Service) setSettings(req api.Settings) (api.Change, error) {
 	} else {
 		ch, err = s.apply(p, req.DryRun, sum(api.SumSettingsSaved, "settings saved"))
 	}
-	listenChanged := err == nil && !req.DryRun && s.st.SystemProxy && p.Listen != ""
+	listenChanged := err == nil && !req.DryRun && s.st.SystemProxy && p.Listen != prevListen
 	s.mu.Unlock()
 	if err != nil {
 		return ch, err
 	}
 	if listenChanged {
 		// Keep the OS proxy pointing at the (maybe new) port.
-		s.mu.Lock()
 		if e := s.enableSystemProxy(); e != nil {
 			ch.Warnings = append(ch.Warnings, "system proxy: "+e.Error())
 		}
-		s.mu.Unlock()
 	}
 	if req.LaunchAtLogin != nil && !req.DryRun {
 		if err := autostart.Set(*req.LaunchAtLogin, s.appExe, s.LaunchSilently()); err != nil {
@@ -572,6 +575,10 @@ func sameYAML(a, b any) bool {
 	x, err1 := yaml.Marshal(a)
 	y, err2 := yaml.Marshal(b)
 	return err1 == nil && err2 == nil && string(x) == string(y)
+}
+
+func tunStrictRoute(p *profile.Profile) bool {
+	return p.TUNStrictRoute == nil || *p.TUNStrictRoute
 }
 
 func clean(xs []string) []string {

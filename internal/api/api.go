@@ -92,6 +92,10 @@ type Status struct {
 	// upgrades it), "missing" (not installed or not running), or empty
 	// where enhanced mode is not available.
 	Helper string `json:"helper,omitempty"`
+	// HelperUpdate: the Helper is "ready" but comes from another Linker
+	// release. It keeps working; the app offers to update it, and turning
+	// enhanced mode on updates it.
+	HelperUpdate bool `json:"helper_update,omitempty"`
 	// HelperSetup is set where enhanced mode is possible but this Linker
 	// cannot install the helper itself (the CLI daemon, Linux): what a
 	// person runs to start it. Clients ask for it while Helper is not
@@ -204,6 +208,9 @@ type StartRequest struct {
 // StopRequest is POST /v1/core/stop (an empty body stops).
 type StopRequest struct {
 	DryRun bool `json:"dry_run,omitempty"`
+	// Force stops the core even when the system proxy or DNS cannot be
+	// restored first; the error then says what was left behind.
+	Force bool `json:"force,omitempty"`
 }
 
 // SpeedRequest is POST /v1/speed.
@@ -579,6 +586,9 @@ type RuleAdd struct {
 	// Temporary rules go before the person's rules (after device rules);
 	// Position does not apply.
 	Temporary
+	// Ignored names request fields the daemon does not know; the reply
+	// warns about them. Not sent by clients.
+	Ignored []string `json:"-"`
 }
 
 // RuleRemove is POST /v1/rules/remove: by exact line or by index.
@@ -1255,6 +1265,8 @@ type TUNRequest struct {
 }
 
 // NetworkAudit is GET /v1/net/audit. Redacted by default; observations only.
+// NetworkAudit includes DNS ownership entries with an optional restored_dns
+// value, distinguishing automatic restoration from the original raw setting.
 type NetworkAudit = netaudit.Report
 
 // UpdateInfo is GET /v1/update: is a newer Linker released?

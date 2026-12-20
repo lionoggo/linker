@@ -16,6 +16,9 @@ type Status struct {
 	Server  string `json:"server,omitempty"` // host:port
 	// Services lists the network services changed (macOS).
 	Services []string `json:"services,omitempty"`
+	// Owned: Linker set the OS proxy and turns it off again (the daemon
+	// fills it in; another app's proxy reads as enabled but not owned).
+	Owned bool `json:"owned,omitempty"`
 }
 
 // Enable sets the OS proxy to host:port for HTTP, HTTPS and SOCKS.

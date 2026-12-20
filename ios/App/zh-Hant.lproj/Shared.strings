@@ -375,6 +375,7 @@
 "pol.viaSet" = "{name} 現在經由 {via}";
 "q.down" = "連不上";
 "q.timeout" = "逾時";
+"reason.app.open_url_failed" = "無法開啟系統瀏覽器，請重試或使用 QR 碼登入。";
 "reason.conn.closed" = "連線被中斷";
 "reason.conn.dns" = "網域解析失敗";
 "reason.conn.failed" = "連線失敗";

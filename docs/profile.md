@@ -572,9 +572,11 @@ that, see the next section. The two cannot be combined.
 
 ## Tailnet (built-in Tailscale)
 
-> Work in progress ([plan](embedded-tailscale-plan.md)): the tailnet runs in
-> normal and enhanced mode (macOS and Linux) and has API, CLI and MCP
-> commands; there is no app page for it yet.
+The tailnet runs in normal and enhanced mode (macOS and Linux) and has API,
+CLI and MCP commands. On supported desktop builds, open **Settings →
+Tailscale** to log in, then select **View devices**. Authentication and any
+required device approval complete joining; ordinary bidirectional access
+needs no additional inbound/outbound setup. See [desktop controls](tailscale-ui.md).
 
 A `tailscale` block makes Linker itself a node of a tailnet, without the
 Tailscale app. The tailnet is a policy, like `DIRECT`, not a line: it is not
@@ -594,7 +596,7 @@ tailscale:
   advertise_routes: []       # subnets this machine offers, e.g. [192.168.1.0/24]
   advertise_exit_node: false # offer this machine as an exit node
   advertise_tags: []         # e.g. ["tag:linker"]
-  allow_local_ports: []      # local ports tailnet peers may reach
+  allow_local_ports: []      # empty: native local access; nonempty: explicit restriction
   taildrop_dir: ""           # where Taildrop files go; absolute or ~/...
 ```
 
@@ -627,11 +629,14 @@ What the tailnet does, in every mode (rule, global, direct):
   addresses, never Fake IPs; names of other tailnets (`*.ts.net`) are not
   taken. Hosts in an accepted subnet reached by name need a rule for the
   name (`DOMAIN-SUFFIX,corp.lan,TAILNET`).
-- Through its tailnet address, peers reach this machine only on
-  `allow_local_ports`. Every other local port, and Linker's own ports (the
-  proxy ports, the core's controller, the app's API) on any address, are
-  refused to them; a port of Linker's own listed in `allow_local_ports` is
-  left out, with a warning. Beyond this machine they reach only what it
+- Through its tailnet address, peers reach this machine's running services
+  using the native endpoint behavior when `allow_local_ports` is empty.
+  A nonempty list keeps an explicit restriction: only its listed local
+  ports pass. Existing nonempty lists are retained on upgrade. Linker's own
+  ports (proxy listeners, core controller, daemon and web API) are refused
+  before either local-access rule, including when those ports are listed.
+  Applicable tailnet permissions and running services still determine
+  reachability. Beyond this machine peers reach only what it
   advertises: the `advertise_routes` subnets, or anything with
   `advertise_exit_node`, where their traffic follows this profile's rules
   and their DNS queries get real answers.

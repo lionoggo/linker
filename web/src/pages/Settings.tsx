@@ -1,11 +1,12 @@
 import { useEffect, useState } from "react";
 import { NetworkPolicies } from "../components/NetworkPolicies";
+import { TailscaleSettings } from "../components/TailscaleSettings";
 import { api, type Settings as S } from "../api";
 import { goTo, useApp } from "../state";
 import { setGuideState } from "../onboarding";
 import { useT, type LangPref } from "../i18n";
 import { PageHeader, PageLoad, Segmented, Switch, useToast } from "../components/ui";
-import { EnhancedState, EnhancedSwitch } from "../components/Enhanced";
+import { EnhancedState, EnhancedSwitch, HelperUpdate } from "../components/Enhanced";
 import { UpdateRow } from "../components/Update";
 import { DnsHosts, DnsLookup, DnsPolicyList, DnsResolverList } from "../components/DnsSettings";
 import { accents, chooseAccent, getAccent, getTheme, isAccent, setTheme, type Accent, type Theme } from "../theme";
@@ -259,6 +260,7 @@ export default function Settings() {
     <>
       <PageHeader title={t("set.title")} subtitle={t("set.subtitle")} />
       <div className="flex-1 space-y-4 overflow-y-auto px-10 pb-10">
+        {status?.features?.tailscale === true && <TailscaleSettings preserve={!!s.tun_preserve_tailscale} settingsBusy={busy} onChanged={() => { void load(); refresh(); }} />}
         {web && (
           <section className="card overflow-hidden">
             <Row title={t(server ? "web.session.server" : "web.session")} hint={t(server ? "web.session.serverHint" : "web.session.hint")}>
@@ -409,16 +411,19 @@ export default function Settings() {
                 </>
               }
             >
-              <EnhancedSwitch />
+              <div className="flex items-center gap-3">
+                <HelperUpdate disabled={busy} />
+                <EnhancedSwitch />
+              </div>
             </Row>
             {status?.features?.network_audit !== false && (
               <Row title={t("audit.title")} hint={t("audit.subtitle")}>
                 <button className="btn-ghost" onClick={() => goTo("audit")}>{t("audit.open")}</button>
               </Row>
             )}
-            <Row title={t("audit.bypass")} hint={t("audit.bypassHint")}>
+            {status?.features?.tailscale !== true && <Row title={t("audit.bypass")} hint={t("audit.bypassHint")}>
               <Switch label={t("audit.bypass")} on={!!s.tun_preserve_tailscale} disabled={busy} onChange={v => save({tun_preserve_tailscale: v})} />
-            </Row>
+            </Row>}
             </>
           )}
           <Row

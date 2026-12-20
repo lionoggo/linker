@@ -14,9 +14,14 @@ import (
 // shows its administrator password prompt), then saves the profile and
 // reloads a running core into the helper.
 func (s *Service) SetTUN(req api.TUNRequest) (api.Change, error) {
+	var updateWarning string
 	if req.Enabled && !req.DryRun {
 		s.mu.Lock()
-		state := s.helperState()
+		state, update := s.helperStatus()
+		// Updating restarts the Helper: only when nothing runs in it (after
+		// an update handoff the core can run there with TUN off).
+		sw, _ := s.core.(switcher)
+		turningOn := !s.prof.TUN && !(sw != nil && sw.Remoted() && s.core.Running()) && !s.st.HelperCore
 		s.mu.Unlock()
 		switch state {
 		case "":
@@ -24,6 +29,15 @@ func (s *Service) SetTUN(req api.TUNRequest) (api.Change, error) {
 		case "missing", "outdated":
 			if err := s.InstallHelper(); err != nil {
 				return api.Change{}, err
+			}
+		case "ready":
+			// A working Helper from another release: turning enhanced mode
+			// on (nothing runs in it yet) is the moment to update it. A
+			// failed update keeps the working Helper.
+			if update && turningOn && s.installHelper != nil {
+				if err := s.InstallHelper(); err != nil {
+					updateWarning = "the Linker Helper could not be updated (" + err.Error() + "); the installed one is used"
+				}
 			}
 		}
 	}
@@ -97,6 +111,9 @@ func (s *Service) SetTUN(req api.TUNRequest) (api.Change, error) {
 			hint = "another program answers DNS on this computer's port 53 (another Linker in enhanced mode, or a VPN or DNS tool): turn its enhanced/TUN mode or DNS server off and try again"
 		}
 		return api.Change{}, errorf(api.CodeUnavailable, hint, "enhanced mode could not start: %v", err)
+	}
+	if updateWarning != "" {
+		ch.Warnings = append(ch.Warnings, updateWarning)
 	}
 	return ch, err
 }

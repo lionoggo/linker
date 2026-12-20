@@ -1,8 +1,8 @@
 package api
 
 import (
-	"bytes"
 	"encoding/json"
+	"slices"
 	"time"
 
 	"github.com/chenhg5/linker/internal/profile"
@@ -10,18 +10,33 @@ import (
 )
 
 // UnmarshalJSON preserves explicit positions from old clients, while an
-// omitted position appends a new condition before MATCH.
+// omitted position appends a new condition before MATCH. Unknown fields are
+// ignored like on every other endpoint, but named in Ignored so the reply
+// can warn about them (a misspelt "for" would otherwise add a lasting rule
+// silently).
 func (r *RuleAdd) UnmarshalJSON(data []byte) error {
 	type plain RuleAdd
 	v := plain{Position: -1}
-	dec := json.NewDecoder(bytes.NewReader(data))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&v); err != nil {
+	if err := json.Unmarshal(data, &v); err != nil {
 		return err
 	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return err
+	}
+	v.Ignored = nil
+	for k := range fields {
+		if !ruleAddFields[k] {
+			v.Ignored = append(v.Ignored, k)
+		}
+	}
+	slices.Sort(v.Ignored)
 	*r = RuleAdd(v)
 	return nil
 }
+
+// ruleAddFields are the JSON fields RuleAdd reads.
+var ruleAddFields = map[string]bool{"rule": true, "position": true, "dry_run": true, "for": true, "until": true}
 
 // RuleEdit is one draft operation; indexes always refer to profile.rules.
 type RuleEdit struct {

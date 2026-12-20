@@ -95,6 +95,12 @@ func convertTailnetStatus(tag string, st *adapter.TailscaleEndpointStatus) core.
 	}
 	if st.Self != nil {
 		p := convertTailnetPeer(st.Self, "")
+		for _, g := range st.UserGroups {
+			if st.Self.UserID != 0 && g.UserID == st.Self.UserID {
+				p.Owner = g.LoginName
+				break
+			}
+		}
 		out.Self = &p
 	}
 	for _, g := range st.UserGroups {

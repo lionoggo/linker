@@ -24,6 +24,15 @@ type DNSReloadSuspender interface {
 	SuspendDNSReload() error
 }
 
+// ForceStopper stops the core even when the network it changed cannot be
+// restored first (a forced quit, a session ending, `core stop --force`).
+// Stop keeps a core that still serves the system's DNS running when its
+// recovery fails; ForceStop stops it anyway and reports the failure, leaving
+// the recovery record for a later start to retry.
+type ForceStopper interface {
+	ForceStop() error
+}
+
 // RunningQuerier distinguishes a stopped core from one whose status could
 // not be read, for changes that must not leave stale listeners serving.
 type RunningQuerier interface {
