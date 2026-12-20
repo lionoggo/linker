@@ -159,6 +159,7 @@ This is **best-effort session guarding, not a zero-leak firewall**. Manually ope
 | [linker:// links](docs/links.md) | Switch modes, choose lines and open pages from Shortcuts, AppleScript, Raycast, Alfred or a script. |
 | [Tunnel and route audit (macOS)](docs/network-audit.md) | Read-only routing/DNS observations, change records and recovery limits. |
 | [Appearance](docs/appearance.md) | Light and dark, the accent colours, their contrast, and where the choice is kept. |
+| [Home page](docs/home.md) | Arrange the cards on Home, and how to add a new card. |
 | [Terminology](docs/terminology.md) | The words the app uses, in English, Simplified and Traditional Chinese. |
 | [Browser extension](browser-extension/README.md) | Install, configure and test the launcher. |
 | [Architecture](docs/research-architecture.md) | Design and engineering background. |

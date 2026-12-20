@@ -278,6 +278,7 @@ rules:
     } else {
       for (const theme of THEMES) for (const width of WIDTHS) await sweep(browser, base, theme, width, shots);
       await accentChecks(browser, base, api, shots);
+      await homeCards(browser, base, api, shots);
       await interactions(browser, base, api, shots);
       await languageAndKeys(browser, base, api, shots);
       await ruleSets(browser, base, api, shots);
@@ -675,6 +676,64 @@ function viaLinker(listen, site) {
     req.setTimeout(3000, () => req.destroy(new Error("no answer in 3s")));
     req.end();
   });
+}
+
+// homeCards puts every card the UI offers on the home page through the
+// card picker, saves it, and checks each one draws without its error note,
+// in both widths; a screenshot of every card is kept for review
+// (home-card-<id>-<width>.png). New cards are covered without changes
+// here. Then the default page comes back.
+async function homeCards(browser, base, api, shots) {
+  for (const width of WIDTHS) {
+    let current = `home cards ${width}`;
+    const { ctx, page, problems } = await newPage(browser, base, "light", width, () => current);
+    try {
+      let ids = [];
+      await step(page, problems, shots, `home cards: add every card (${width})`, async () => {
+        await api("PATCH", "/v1/settings", { home_layout: { version: 1, cards: [] } });
+        await page.reload();
+        await page.getByText("Your home page has no cards.").waitFor();
+        await page.locator("main").getByRole("button", { name: "Add a card" }).last().click();
+        const dialog = page.getByRole("dialog");
+        await dialog.locator("[data-card-option]").first().waitFor();
+        ids = await dialog.locator("[data-card-option]").evaluateAll((els) => els.map((e) => e.getAttribute("data-card-option")));
+        if (ids.length < 8) throw new Error(`the picker offers ${ids.length} cards`);
+        while (await dialog.locator("[data-card-option]").count()) await dialog.locator("[data-card-option]").first().getByRole("button", { name: "Add", exact: true }).click();
+        await dialog.getByText("Every card is already on your home page.").waitFor();
+        await dialog.getByRole("button", { name: "Close" }).click();
+        await page.getByRole("button", { name: "Done", exact: true }).click();
+        await until(async () => {
+          const set = await api("GET", "/v1/settings");
+          return set.home_layout && set.home_layout.cards.map((c) => c.id).join() === ids.join();
+        }, "the layout to be saved");
+      });
+      await step(page, problems, shots, `home cards: every card draws (${width})`, async () => {
+        await page.reload();
+        await page.locator("main section[data-card]").first().waitFor();
+        await page.waitForLoadState("networkidle", { timeout: 4000 }).catch(() => {});
+        await sleep(400);
+        const failed = await page.locator("main [data-card-failed]").count();
+        if (failed) throw new Error(`${failed} card(s) show their error note`);
+        for (const id of ids) {
+          const card = page.locator(`main section[data-card="${id}"]`);
+          if (!(await card.count())) throw new Error(`card ${id} is not on the page`);
+          // A card with nothing to show is kept out of sight.
+          if (await card.isVisible()) await card.screenshot({ path: path.join(shots, `home-card-${id}-${width}.png`) });
+        }
+        const sideways = await overflow(page);
+        if (sideways.length) throw new Error(sideways.join("; "));
+      });
+      await step(page, problems, shots, `home cards: back to the default (${width})`, async () => {
+        await api("PATCH", "/v1/settings", { home_layout_reset: true });
+        await page.reload();
+        await page.locator('main section[data-card="connection"]').waitFor();
+        const set = await api("GET", "/v1/settings");
+        if (set.home_layout) throw new Error("reset kept a layout");
+      });
+    } finally {
+      await ctx.close();
+    }
+  }
 }
 
 async function until(fn, what, ms = 8000) {

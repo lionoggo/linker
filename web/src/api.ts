@@ -586,6 +586,15 @@ export interface Settings {
   quick_links_trusted?: string[]; // only in the app: linker:// kinds that run without asking
   accent?: string; // the UI's accent colour (mist, sage, mint, clay, mono)
   accent_chosen?: boolean;
+  // The home page's cards (home/layout.ts); absent while it is the default.
+  home_layout?: HomeLayoutData;
+  home_layout_reset?: boolean; // PATCH only: back to the default
+}
+
+export type HomeCardSize = "third" | "twoThirds" | "full";
+export interface HomeLayoutData {
+  version: number;
+  cards: { id: string; size?: HomeCardSize }[];
 }
 
 export interface NodeShare {
