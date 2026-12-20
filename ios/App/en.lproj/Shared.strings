@@ -375,6 +375,7 @@
 "pol.viaSet" = "{name} now connects via {via}";
 "q.down" = "Not reachable";
 "q.timeout" = "Timed out";
+"reason.app.open_url_failed" = "Could not open the system browser. Retry or use the QR code.";
 "reason.conn.closed" = "The connection was closed";
 "reason.conn.dns" = "Could not find the server (DNS)";
 "reason.conn.failed" = "Connection failed";

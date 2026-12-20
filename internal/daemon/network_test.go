@@ -307,3 +307,24 @@ func TestNetWatchStep(t *testing.T) {
 		t.Fatal("no read after waking up on the same addresses")
 	}
 }
+
+// Picking the profile's own mode by hand while a policy forces another one
+// must reach the core, although the YAML does not change.
+func TestNetworkPolicyHandPickOfTheProfileModeReloads(t *testing.T) {
+	s, c, _ := newPolicyService(t)
+	s.setNetwork(homeNet) // the policy runs direct; the profile says rule
+	starts := c.starts
+	if _, err := s.SetMode(api.ModeRequest{Mode: "rule"}); err != nil {
+		t.Fatal(err)
+	}
+	if c.starts != starts+1 {
+		t.Fatalf("the core kept the policy's mode: starts %d -> %d", starts, c.starts)
+	}
+	if st := s.Status(); st.Mode != "rule" {
+		t.Fatalf("status mode %q", st.Mode)
+	}
+	// Choosing it again changes nothing.
+	if _, err := s.SetMode(api.ModeRequest{Mode: "rule"}); err != nil || c.starts != starts+1 {
+		t.Fatalf("repeat: starts %d, %v", c.starts, err)
+	}
+}

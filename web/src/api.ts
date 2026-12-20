@@ -61,6 +61,7 @@ export interface GroupSwitch {
 export interface SystemProxy {
   enabled: boolean;
   server?: string;
+  owned?: boolean; // Linker set it (another app's proxy is enabled but not owned)
 }
 
 export interface Status {
@@ -83,6 +84,7 @@ export interface Status {
   via?: Record<string, string>; // proxy chains: node -> node or group it connects through
   tun?: boolean; // enhanced mode
   helper?: "ready" | "outdated" | "missing" | ""; // the Linker Helper enhanced mode needs
+  helper_update?: boolean; // a ready helper from another Linker release: an update is offered
   // Set when this Linker cannot install the helper itself (CLI daemon, Linux):
   // the command a person runs, and whether it installs a service or keeps running.
   helper_setup?: { command: string; mode: "install" | "run" };
@@ -90,7 +92,7 @@ export interface Status {
   network_policy?: string; // the network policy in force (it may set mode)
   // Optional parts this platform offers: unlock (service checks) is false
   // in the phone apps and absent from Linkers that do not have it.
-  features?: { network_audit: boolean; platform?: string; auto_backup?: boolean; unlock?: boolean };
+  features?: { network_audit: boolean; platform?: string; auto_backup?: boolean; unlock?: boolean; tailscale?: boolean };
   // The current subscription: the one source the main group takes lines
   // from ("profile", "subscription:<name>"); absent otherwise. Several
   // sources in use show as sources[].enabled.
@@ -464,6 +466,66 @@ export interface UsageSeries {
   up: number;
   down: number;
   items: UsageSeriesItem[];
+}
+
+// Built-in Tailscale configuration and status from /v1/tailscale.
+export interface TailscaleConfig {
+  name?: string;
+  control_url?: string;
+  hostname?: string;
+  ephemeral?: boolean;
+  accept_routes?: boolean;
+  accept_search_domain?: boolean;
+  exit_node?: string;
+  exit_node_allow_lan_access?: boolean;
+  advertise_routes?: string[];
+  advertise_exit_node?: boolean;
+  advertise_tags?: string[];
+  allow_local_ports?: number[];
+  taildrop_dir?: string;
+}
+
+export interface TailnetPeer {
+  id: string;
+  host_name?: string;
+  dns_name?: string;
+  ips?: string[];
+  owner?: string;
+  os?: string;
+  expired?: boolean;
+  online?: boolean;
+  exit_node?: boolean;
+  exit_node_option?: boolean;
+}
+
+export interface TailscaleStatus {
+  configured: boolean;
+  running: boolean;
+  policy?: string;
+  tailnet?: string;
+  state?: string;
+  auth_url?: string;
+  self?: TailnetPeer;
+  peers?: TailnetPeer[];
+  exit_node?: TailnetPeer;
+  exit_node_want: string;
+  exit_node_from: string;
+  exit_node_error?: string;
+  exit_node_error_code?: string;
+  joined: boolean;
+  key_saved: boolean;
+  external_client?: string;
+  config?: TailscaleConfig;
+  profile_revision?: string;
+  error?: string;
+}
+
+export interface TailscaleSet {
+  config?: TailscaleConfig;
+  off?: boolean;
+  preserve_external?: boolean;
+  profile_revision: string;
+  dry_run?: boolean;
 }
 
 // Network is GET /v1/network: the network this computer is on and the
@@ -952,6 +1014,11 @@ export interface NetworkAuditReport {
 }
 
 export const api = {
+  tailscale: () => call<TailscaleStatus>("GET", "/v1/tailscale"),
+  setTailscale: (req: TailscaleSet) => call<Change>("PUT", "/v1/tailscale", req),
+  tailscaleLogin: () => call<Change & { state?: string; auth_url?: string }>("POST", "/v1/tailscale/login", {}, 30000),
+  tailscaleLogout: () => call<Change>("POST", "/v1/tailscale/logout", {}, 60000),
+  tailscaleExitNode: (peer: string) => call<Change>("PUT", "/v1/tailscale/exit-node", { peer }, 20000),
   exportBackup: (include_secrets = false, backup_id?: string) => call<{data: string; filename: string; includes_secrets: boolean}>("POST", "/v1/profile/backup", {include_secrets, backup_id}),
   webdav: () => call<WebDAVSettings>("GET", "/v1/backups/webdav"),
   setWebDAV: (p: WebDAVPatch) => call<WebDAVSettings>("PATCH", "/v1/backups/webdav", p),
@@ -976,7 +1043,8 @@ export const api = {
   status: () => call<Status>("GET", "/v1/status", undefined, 5000),
   // The desktop app answers these itself (not the daemon): null outside it.
   // web: the LAN web UI of `linker daemon run --web-addr` (a router).
-  appInfo: () => call<{ app: boolean; restart: boolean; notifications?: boolean; web?: boolean; server?: boolean }>("GET", "/v1/app", undefined, 3000).catch(() => null),
+  appInfo: () => call<{ app: boolean; restart: boolean; open_url?: boolean; notifications?: boolean; web?: boolean; server?: boolean }>("GET", "/v1/app", undefined, 3000).catch(() => null),
+  openBrowser: (url: string) => call<{ opened: boolean }>("POST", "/v1/app/open-url", { url }),
   webLogout: () => call<{ signed_in: boolean }>("POST", "/v1/web/logout"),
   // The desktop app only (null elsewhere): whether clash:// links (providers'
   // one-click import) open Linker; docs/links.md.
@@ -1060,6 +1128,7 @@ export const api = {
   stop: () => call<Change>("POST", "/v1/core/stop"),
   setMode: (mode: string) => call<Change>("POST", "/v1/mode", { mode }),
   setTUN: (enabled: boolean) => call<Change>("POST", "/v1/tun", { enabled }),
+  installHelper: () => call<Status>("POST", "/v1/helper/install", {}, 120000),
   update: (force = false) => call<UpdateInfo>("GET", force ? "/v1/update?force=1" : "/v1/update"),
   installUpdate: () => call<UpdateInfo>("POST", "/v1/update/install", {}),
   downloadUpdate: () => call<UpdateInfo>("POST", "/v1/update/download", {}),

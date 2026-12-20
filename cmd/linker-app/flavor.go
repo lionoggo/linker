@@ -1,8 +1,10 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/chenhg5/linker/internal/autostart"
 	"github.com/chenhg5/linker/internal/daemon"
@@ -14,6 +16,10 @@ import (
 // it never touches the official Linker.
 var flavor string
 
+// previewHome is a build-time override for isolated native acceptance. It is
+// ignored by production builds and cannot name a user's configuration folder.
+var previewHome string
+
 func isPreview() bool { return flavor == "preview" }
 
 func appName() string {
@@ -23,8 +29,23 @@ func appName() string {
 	return "Linker"
 }
 
-// appHome is the data directory (LINKER_HOME still wins, for tests).
+// appHome honors LINKER_HOME in ordinary builds. An explicitly isolated
+// acceptance build pins its private directory before inherited environment.
 func appHome() (string, error) {
+	if isPreview() && previewHome != "" {
+		tmp, err := filepath.EvalSymlinks(os.TempDir())
+		if err != nil {
+			return "", err
+		}
+		home, err := filepath.EvalSymlinks(previewHome)
+		if err != nil {
+			return "", err
+		}
+		if filepath.Dir(home) != tmp || !strings.HasPrefix(filepath.Base(home), "linker-exit-acceptance-") {
+			return "", fmt.Errorf("invalid isolated Preview home")
+		}
+		return home, nil
+	}
 	if h := os.Getenv("LINKER_HOME"); h != "" || !isPreview() {
 		return daemon.DefaultHome()
 	}

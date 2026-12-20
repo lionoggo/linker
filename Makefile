@@ -88,6 +88,7 @@ gateway-e2e: build
 # npx playwright install chromium. See scripts/ui-smoke/README.md.
 ui-smoke: build
 	node scripts/ui-smoke/smoke.cjs
+	node scripts/ui-smoke/tailscale.cjs
 
 # `linker server install` for real: systemd service, web UI password, upgrade,
 # uninstall --purge (scripts/server-e2e). Linux with systemd, root; it

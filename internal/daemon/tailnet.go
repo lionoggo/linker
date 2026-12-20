@@ -365,7 +365,7 @@ func tailnetNotConfigured() *api.Error {
 func (s *Service) Tailscale(ctx context.Context) api.TailscaleStatus {
 	s.mu.Lock()
 	p := s.prof
-	out := api.TailscaleStatus{Configured: p.Tailscale != nil}
+	out := api.TailscaleStatus{Configured: p.Tailscale != nil, ProfileRevision: s.rev}
 	if p.Tailscale == nil {
 		s.mu.Unlock()
 		return out
@@ -562,7 +562,7 @@ func (s *Service) SetTailscale(req api.TailscaleSet) (api.Change, error) {
 	p := s.prof.Clone()
 	var m summary
 	if req.Off {
-		if p.Tailscale == nil {
+		if p.Tailscale == nil && req.PreserveExternal == nil {
 			return api.Change{}, tailnetNotConfigured()
 		}
 		p.Tailscale = nil
@@ -573,6 +573,15 @@ func (s *Service) SetTailscale(req api.TailscaleSet) (api.Change, error) {
 		}
 		p.Tailscale = cloneTailscale(req.Config)
 		m = sum(api.SumTailscaleSettings, "saved the tailnet's settings")
+	}
+	if req.PreserveExternal != nil {
+		p.TUNPreserveTailscale = *req.PreserveExternal
+		if !req.Off {
+			var warnings []string
+			if err := tailnetExternalCheck(p, p.TUN, &warnings); err != nil {
+				return api.Change{}, err
+			}
+		}
 	}
 	return s.apply(p, req.DryRun, m)
 }

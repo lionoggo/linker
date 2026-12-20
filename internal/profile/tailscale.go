@@ -49,8 +49,9 @@ type Tailscale struct {
 	// AdvertiseTags are ACL tags ("tag:name") this node asks for.
 	AdvertiseTags []string `yaml:"advertise_tags,omitempty" json:"advertise_tags,omitempty"`
 	// AllowLocalPorts are the local ports tailnet peers may reach on this
-	// machine. Anything else on this machine is refused to peers, and
-	// Linker's own ports can never be listed.
+	// machine when an explicit restriction is wanted. Empty uses native
+	// endpoint access to local services. Linker's own ports are always
+	// blocked, and this restriction does not cover advertised LAN addresses.
 	AllowLocalPorts []int `yaml:"allow_local_ports,omitempty" json:"allow_local_ports,omitempty"`
 	// TaildropDir is where files sent with Taildrop go; empty: a folder in
 	// Linker's data directory. Absolute, or starting with "~/".

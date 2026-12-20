@@ -139,6 +139,43 @@ func (d *Core) HelperReady(ctx context.Context) bool {
 	return d.Remote != nil && d.Remote.Ping(ctx) == nil
 }
 
+// HelperCompatible checks RPC and core compatibility without coupling the
+// installed helper to the desktop application's release number.
+func (d *Core) HelperCompatible(ctx context.Context) (bool, error) {
+	ok, _, err := d.HelperCompatibility(ctx)
+	return ok, err
+}
+
+// HelperCompatibility is HelperCompatible plus the Linker release the
+// Helper comes from ("" when it cannot say), read at once.
+func (d *Core) HelperCompatibility(ctx context.Context) (bool, string, error) {
+	if h, ok := d.Remote.(interface {
+		CompatibilityContext(context.Context, string, string) (bool, string, error)
+	}); ok {
+		return h.CompatibilityContext(ctx, d.Local.Name(), d.Local.Version())
+	}
+	ok, err := d.helperCompatible(ctx)
+	return ok, "", err
+}
+
+func (d *Core) helperCompatible(ctx context.Context) (bool, error) {
+	if h, ok := d.Remote.(interface {
+		CompatibleContext(context.Context, string, string) (bool, error)
+	}); ok {
+		return h.CompatibleContext(ctx, d.Local.Name(), d.Local.Version())
+	}
+	if d.Remote == nil {
+		return false, ErrNoHelper
+	}
+	// In-process adapters already implement the Go core contract directly.
+	// Network-backed clients above additionally verify the wire generation.
+	if err := d.Remote.Ping(ctx); err != nil {
+		return false, err
+	}
+	return d.Remote.Name() == d.Local.Name() && d.Remote.Version() != "" &&
+		strings.TrimPrefix(d.Remote.Version(), "v") == strings.TrimPrefix(d.Local.Version(), "v"), nil
+}
+
 func (d *Core) HelperSupportsNamedDNS(ctx context.Context) bool {
 	supported, err := d.HelperSupportsNamedDNSContext(ctx)
 	return err == nil && supported
@@ -229,6 +266,18 @@ func (d *Core) Stop() error {
 		h.BeforeHelperStop(d.Remote)
 	}
 	return d.cur().Stop()
+}
+
+// ForceStop is Stop for a core that cannot restore the network first.
+func (d *Core) ForceStop() error {
+	if h := d.helperHooks(); h != nil {
+		h.BeforeHelperStop(d.Remote)
+	}
+	c := d.cur()
+	if fs, ok := c.(core.ForceStopper); ok {
+		return fs.ForceStop()
+	}
+	return c.Stop()
 }
 func (d *Core) Running() bool                      { return d.cur().Running() }
 func (d *Core) Groups() ([]core.GroupState, error) { return d.cur().Groups() }

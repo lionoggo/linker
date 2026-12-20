@@ -123,7 +123,7 @@ rules: ["MATCH,Proxy"]
 	if sniff != 4 {
 		t.Fatalf("want four guard rules before sniffing, sniff at %d: %v", sniff, rs)
 	}
-	allow, loop, own := rs[0], rs[1], rs[2]
+	own, allow, loop := rs[0], rs[1], rs[2]
 	if strs(allow["inbound"])[0] != "TAILNET" || allow["outbound"] != "DIRECT" || mustJSON(t, allow["port"]) != "[8080,9000]" ||
 		!slices.Contains(strs(allow["ip_cidr"]), "127.0.0.0/8") {
 		t.Fatalf("allowed ports rule %v", allow)
@@ -150,7 +150,7 @@ func TestTailnetAllowLocalPortsSkipsOwnPorts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	allow := rules(res.Config)[0]
+	allow := rules(res.Config)[1]
 	if allow["action"] != "route" || mustJSON(t, allow["port"]) != "[8080]" {
 		t.Fatalf("allowed ports rule %v", allow)
 	}

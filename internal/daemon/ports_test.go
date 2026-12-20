@@ -35,13 +35,15 @@ func portsService(t *testing.T) (*Service, *[]int) {
 // on the main port and follows it when it moves.
 func TestExtraPortsSettings(t *testing.T) {
 	s, ports := portsService(t)
-	_, mainPort, err := net.SplitHostPort(s.Settings().Listen)
-	if err != nil {
+	if _, _, err := net.SplitHostPort(s.Settings().Listen); err != nil {
 		t.Fatal(err)
 	}
 	s.mu.Lock()
 	s.st.SystemProxy = true
 	s.mu.Unlock()
+	if len(*ports) != 0 {
+		t.Fatalf("system proxy applied before any listen change: %v", *ports)
+	}
 	socks, httpL := "127.0.0.1:17892", "127.0.0.1:17893"
 	if _, err := s.PatchSettings(api.SettingsPatch{SOCKSListen: &socks, DryRun: true}); err != nil {
 		t.Fatal(err)
@@ -55,12 +57,8 @@ func TestExtraPortsSettings(t *testing.T) {
 	if st := s.Settings(); *st.SOCKSListen != socks || *st.HTTPListen != httpL {
 		t.Fatalf("settings %v %v", *st.SOCKSListen, *st.HTTPListen)
 	}
-	for _, p := range *ports {
-		// This home may have picked a free port above 7890 when
-		// another proxy was already listening on the default.
-		if strconv.Itoa(p) != mainPort {
-			t.Fatalf("the system proxy moved off the main port: %v", *ports)
-		}
+	if len(*ports) != 0 {
+		t.Fatalf("changing SOCKS/HTTP ports reapplied the system proxy: %v", *ports)
 	}
 	// An older client's PUT, without the new fields, keeps them.
 	old := s.Settings()
@@ -71,6 +69,9 @@ func TestExtraPortsSettings(t *testing.T) {
 	}
 	if st := s.Settings(); *st.SOCKSListen != socks || *st.HTTPListen != httpL {
 		t.Fatal("a PUT without them cleared them")
+	}
+	if len(*ports) != 0 {
+		t.Fatalf("an unchanged listen reapplied the system proxy: %v", *ports)
 	}
 	// Refused: a clash with another of Linker's ports, or a bad address.
 	for _, c := range []struct {
@@ -117,6 +118,9 @@ func TestExtraPortsSettings(t *testing.T) {
 	if _, err := s.PatchSettings(api.SettingsPatch{AllowLAN: &on, HTTPListen: ptrTo("0.0.0.0:17895")}); err != nil {
 		t.Fatal(err)
 	}
+	if len(*ports) != 0 {
+		t.Fatalf("turning LAN access on reapplied the system proxy: %v", *ports)
+	}
 	off := false
 	if _, err := s.PatchSettings(api.SettingsPatch{AllowLAN: &off}); err == nil {
 		t.Fatal("LAN access turned off with 0.0.0.0 still set")
@@ -128,7 +132,7 @@ func TestExtraPortsSettings(t *testing.T) {
 	if _, err := s.PatchSettings(api.SettingsPatch{Listen: ptrTo("127.0.0.1:17899")}); err != nil {
 		t.Fatal(err)
 	}
-	if n := len(*ports); n == 0 || (*ports)[n-1] != 17899 {
+	if len(*ports) != 1 || (*ports)[0] != 17899 {
 		t.Fatalf("system proxy: %v", *ports)
 	}
 	// "" turns one off.

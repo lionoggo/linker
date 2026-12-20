@@ -6,7 +6,7 @@ import { useT, type T } from "../../i18n";
 import { changeText, delayFailure, reasonText } from "../../errors";
 import { countryName, placeOf } from "../../region";
 import { autoMember, exitPath, mainGroup } from "../../simple";
-import { Modal, PageHeader, Segmented, Switch, usePoll, useToast } from "../../components/ui";
+import { ago, Modal, PageHeader, Segmented, Switch, usePoll, useToast } from "../../components/ui";
 import { ActiveFilters, count, CurrentTag, DelayCell, FilterChips, FilterPopover, FilterSection, FilterSummary, popoverClass, SearchToggle, useDebounced, usePopover, useStored } from "../../components/filters";
 import { Flag } from "../../components/Flag";
 import { AddSubscriptionDialog, ImportDialog } from "../../components/dialogs";
@@ -37,14 +37,7 @@ type Row = {
   text: string;
 };
 
-function ago(t: T, iso?: string) {
-  if (!iso) return t("sub.never");
-  const s = (Date.now() - new Date(iso).getTime()) / 1000;
-  if (s < 60) return t("sub.justNow");
-  if (s < 3600) return t("sub.min", { n: Math.floor(s / 60) });
-  if (s < 86400) return t("sub.hour", { n: Math.floor(s / 3600) });
-  return t("sub.day", { n: Math.floor(s / 86400) });
-}
+const updatedAgo = (t: T, iso?: string) => (iso ? ago(iso, t) : t("sub.never"));
 
 const subName = (id: string) => id.replace(/^subscription:/, "");
 
@@ -435,9 +428,9 @@ export default function NodesTab({ tabs }: { tabs: ReactNode }) {
             ? t("ln.manualBody", { n: s.lines })
             : sb?.last_error
               ? sb.updated_at
-                ? t("sub.usingCache", { n: s.lines, ago: ago(t, sb.updated_at) })
+                ? t("sub.usingCache", { n: s.lines, ago: updatedAgo(t, sb.updated_at) })
                 : t("sub.neverOk")
-              : t("sub.line", { nodes: s.lines, ago: ago(t, sb?.updated_at) })}
+              : t("sub.line", { nodes: s.lines, ago: updatedAgo(t, sb?.updated_at) })}
         </div>
         {sb?.usage && (sb.usage.total > 0 || sb.usage.expire) && <PlanBar usage={sb.usage} compact />}
         {isSub && inScope(s.id).length > 0 && (

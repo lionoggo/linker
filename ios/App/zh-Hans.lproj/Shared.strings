@@ -375,6 +375,7 @@
 "pol.viaSet" = "{name} 现在经由 {via}";
 "q.down" = "连不上";
 "q.timeout" = "超时";
+"reason.app.open_url_failed" = "无法打开系统浏览器，请重试或使用二维码登录。";
 "reason.conn.closed" = "连接被断开";
 "reason.conn.dns" = "域名解析失败";
 "reason.conn.failed" = "连接失败";

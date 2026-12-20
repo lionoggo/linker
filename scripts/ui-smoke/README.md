@@ -54,6 +54,23 @@ stand-in (`LINKER_UPDATE_API`). It does not touch your real profile.
   updates only the original condition at its refreshed index.
 - Live selection preserves configured rule identity while invalidating a
   hypothetical rule-test result and retaining its input.
+- Real wheel input reaches both ends of a 300-rule list while the rule
+  tester stays visible. The focused `tailscale.cjs` suite covers the same
+  regression at 1100×800 and 860×600.
+- Built-in Tailscale controls: compact card with one primary action, one
+  read-only device panel, copied-address feedback and local-only More actions.
+  Login opens the native browser once, reuses its URL for QR and copy, shows
+  failures, and transitions directly to devices. Machine approval does not
+  trigger another login. Optional network functions replace inbound/outbound
+  tabs: exit selection applies live and retains the old choice on failure;
+  network drafts preserve hidden fields, reject stale revisions, retain
+  explicit legacy restrictions and send one request only when applied.
+  Cancellation, atomic external/built-in switching, explicit core start,
+  accurate stopped state, repair during failed reads and build capability
+  are covered. Device details restore list scroll and closing restores focus.
+  All endpoints in `tailscale.cjs` are
+  local fixtures; it never connects to a tailnet. It checks English,
+  Simplified Chinese and Traditional Chinese in light and dark themes.
 - Certain shadowing, effective numbering, inactive profile rows, source
   management and rule-list subscription removal. Legacy app/site commands
   remain covered through the API, and retired URLs redirect to Rules/Requests.
@@ -72,3 +89,7 @@ runs it in the `ui-smoke` job and uploads them when it fails.
 Environment: `LINKER_BIN` (default `bin/linker`), `UI_SMOKE_DIR`,
 `UI_SMOKE_SHOTS=all`, `UI_SMOKE_DIST` (another built UI, e.g. to check that
 the test catches a broken one).
+
+Run the focused suite separately with `node scripts/ui-smoke/tailscale.cjs`.
+It defaults to Chromium. Set `UI_SMOKE_ENGINES=chromium,webkit` to run both
+engines when their Playwright binaries are installed.

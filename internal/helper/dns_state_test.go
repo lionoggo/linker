@@ -12,7 +12,11 @@ type testDNS struct {
 	values                         map[string][]string
 	readFail, writeFail, noPersist string
 	writes                         []string
+	independent                    bool
+	providerErr                    error
 }
+
+func (f *testDNS) IndependentDNS(string) (bool, error) { return f.independent, f.providerErr }
 
 func (f *testDNS) Services() ([]string, error) {
 	keys := []string{}
@@ -269,5 +273,51 @@ func TestDNSApplyAfterPartialRecoveryDoesNotReclaimExternal(t *testing.T) {
 	}
 	if f.values["Wi-Fi"][0] != "127.0.0.1" {
 		t.Fatal("external DNS overwritten")
+	}
+}
+
+// A network service removed while Linker owned its DNS has nothing left
+// to restore; it must not fail every later restore (and so every stop).
+func TestDNSRestoreSkipsARemovedService(t *testing.T) {
+	d, f := fixtureDNS(t)
+	if err := d.apply("127.0.0.1"); err != nil {
+		t.Fatal(err)
+	}
+	delete(f.values, "Ethernet")
+	if err := d.restore(); err != nil {
+		t.Fatalf("restore with a removed service: %v", err)
+	}
+	if !slices.Equal(f.values["Wi-Fi"], []string{"9.9.9.9"}) {
+		t.Fatal(f.values)
+	}
+	// A read failure of a service that still exists is still a failure.
+	d, f = fixtureDNS(t)
+	if err := d.apply("127.0.0.1"); err != nil {
+		t.Fatal(err)
+	}
+	f.readFail = "Ethernet"
+	if err := d.restore(); err == nil {
+		t.Fatal("a failing existing service was treated as removed")
+	}
+}
+
+type allServicesDNS struct {
+	*testDNS
+	all []string
+}
+
+func (a allServicesDNS) AllServices() ([]string, error) { return a.all, nil }
+
+// A disabled service is not listed by Services, but it exists: a read
+// failure there is a failure, not a removed service.
+func TestDNSRestoreKeepsADisabledService(t *testing.T) {
+	d, f := fixtureDNS(t)
+	if err := d.apply("127.0.0.1"); err != nil {
+		t.Fatal(err)
+	}
+	delete(f.values, "Ethernet")                             // no longer listed as enabled...
+	d.sys = allServicesDNS{f, []string{"Wi-Fi", "Ethernet"}} // ...but it exists
+	if err := d.restore(); err == nil {
+		t.Fatal("a disabled service's entry was dropped as removed")
 	}
 }

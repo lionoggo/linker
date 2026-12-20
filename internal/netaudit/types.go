@@ -50,8 +50,11 @@ type Snapshot struct {
 type DNSEntry struct {
 	Before    []string `json:"before"`
 	Installed []string `json:"installed"`
-	Status    string   `json:"status"` // pending, applied, restored, external_change, failed
-	Error     string   `json:"error,omitempty"`
+	// RestoredDNS records the actual verified restore target. An explicit
+	// empty list means automatic DNS after removing an orphaned self-resolver.
+	RestoredDNS *[]string `json:"restored_dns,omitempty"`
+	Status      string    `json:"status"` // pending, applied, restored, external_change, failed
+	Error       string    `json:"error,omitempty"`
 }
 type DNSChanges struct {
 	Version  int                  `json:"version"`

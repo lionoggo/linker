@@ -15,6 +15,7 @@ import (
 	"net"
 	"net/http"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -32,7 +33,10 @@ type (
 		Tailnet *core.TailnetState `json:",omitempty"`
 	}
 	selectReq struct{ Group, Member string }
-	testReq   struct {
+	// stopReq is the optional /stop body; a Helper that predates Force
+	// ignores it and stops the usual way.
+	stopReq struct{ Force bool }
+	testReq struct {
 		Names     []string
 		URL       string
 		TimeoutMS int64
@@ -64,8 +68,9 @@ type (
 	infoResp struct {
 		Name, Version string
 		Running       bool
-		// Linker is the helper's Linker version: an app of another
-		// version reinstalls it.
+		// Protocol is independent of the application's release version.
+		Protocol int `json:",omitempty"`
+		// Linker is the helper's release version, for diagnostics only.
 		Linker   string
 		NamedDNS bool `json:",omitempty"`
 		// Tailscale: the helper runs the embedded tailnet (state hand-over,
@@ -94,6 +99,9 @@ type (
 const (
 	HelperLogLines = 2000
 	HelperLogBytes = 1 << 20
+	// NamedDNS and Tailscale establish the legacy generation, even if a
+	// future incompatible contract increments HelperProtocolVersion.
+	legacyHelperProtocolVersion = 1
 )
 
 // requestConfigCore is optional. The ordinary Core interface and wire schema
@@ -132,7 +140,7 @@ func Handler(c core.Core) http.Handler {
 	h("/info", func(*http.Request) (any, error) {
 		dns, ok := c.(core.NamedDNSCapability)
 		tn, tok := c.(core.TailnetCapability)
-		return infoResp{Name: c.Name(), Version: c.Version(), Running: c.Running(), Linker: version.Version, NamedDNS: ok && dns.SupportsNamedDNS(),
+		return infoResp{Name: c.Name(), Version: c.Version(), Running: c.Running(), Protocol: core.HelperProtocolVersion, Linker: version.Version, NamedDNS: ok && dns.SupportsNamedDNS(),
 			Tailscale: tok && tn.SupportsTailnet()}, nil
 	})
 	h("/network-state", func(*http.Request) (any, error) {
@@ -172,7 +180,16 @@ func Handler(c core.Core) http.Handler {
 		}
 		return struct{}{}, c.Start(q.Config)
 	})
-	h("/stop", func(*http.Request) (any, error) { return struct{}{}, c.Stop() })
+	h("/stop", func(r *http.Request) (any, error) {
+		var q stopReq
+		if err := dec(r, &q); err != nil && !errors.Is(err, io.EOF) {
+			return nil, err
+		}
+		if fs, ok := c.(core.ForceStopper); ok && q.Force {
+			return struct{}{}, fs.ForceStop()
+		}
+		return struct{}{}, c.Stop()
+	})
 	h("/suspend-dns-reload", func(*http.Request) (any, error) {
 		if s, ok := c.(core.DNSReloadSuspender); ok {
 			return struct{}{}, s.SuspendDNSReload()
@@ -439,6 +456,36 @@ func (c *Client) LinkerVersionContext(ctx context.Context) (string, error) {
 	return i.Linker, err
 }
 
+// CompatibleContext checks the core and wire contract in a single bounded
+// read. Legacy helpers predate Protocol, but advertise the named-DNS and
+// tailnet RPCs that establish this contract's baseline. A release-number
+// difference alone never requires replacing a running helper.
+func (c *Client) CompatibleContext(ctx context.Context, name, version string) (bool, error) {
+	ok, _, err := c.CompatibilityContext(ctx, name, version)
+	return ok, err
+}
+
+// CompatibilityContext is CompatibleContext that also says which Linker
+// release the Helper comes from ("" when it does not say), from the same
+// single read: a compatible Helper of another release still works, and the
+// app offers to update it.
+func (c *Client) CompatibilityContext(ctx context.Context, name, version string) (bool, string, error) {
+	var i infoResp
+	if err := c.call(ctx, "/info", nil, &i); err != nil {
+		return false, "", err
+	}
+	return compatibleInfo(i, name, version), i.Linker, nil
+}
+
+func compatibleInfo(i infoResp, name, version string) bool {
+	protocol := i.Protocol
+	if protocol == 0 && i.NamedDNS && i.Tailscale {
+		protocol = legacyHelperProtocolVersion
+	}
+	return protocol == core.HelperProtocolVersion && i.Name == name &&
+		i.Version != "" && strings.TrimPrefix(i.Version, "v") == strings.TrimPrefix(version, "v")
+}
+
 // Logs returns the helper core's log lines after since at level and
 // above (and makes level the least the helper keeps), the cursor for the
 // next call, and the helper's log boot: a new boot numbers its lines from
@@ -521,6 +568,9 @@ func (c *Client) Start(config []byte) error {
 }
 
 func (c *Client) Stop() error { return c.quick("/stop", nil, nil) }
+
+// ForceStop asks the Helper to stop even if it cannot restore DNS first.
+func (c *Client) ForceStop() error { return c.quick("/stop", stopReq{Force: true}, nil) }
 
 func (c *Client) SuspendDNSReload() error { return c.quick("/suspend-dns-reload", nil, nil) }
 

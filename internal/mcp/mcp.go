@@ -788,7 +788,7 @@ var tools = []tool{
 		InputSchema: schema(map[string]any{"system_proxy": boolean("also point the OS proxy at Linker"), "dry_run": boolean("build and check the config only")}),
 		Annotations: changes, call: post("/v1/core/start")},
 	{Name: "stop", Description: "Turn Linker off and restore the OS proxy if Linker set it. Interrupts the user's traffic through Linker.",
-		InputSchema: schema(map[string]any{"dry_run": boolean("say what stopping would do")}), Annotations: destructive, call: post("/v1/core/stop")},
+		InputSchema: schema(map[string]any{"dry_run": boolean("say what stopping would do"), "force": boolean("stop even if the OS proxy or DNS cannot be restored first")}), Annotations: destructive, call: post("/v1/core/stop")},
 	{Name: "close_connections", Description: "Close one open connection (id from list_connections) or all (all=true), so apps reconnect on the current route. Interrupts downloads and calls; only when the user wants it.",
 		InputSchema: schema(map[string]any{"id": str("connection id"), "all": boolean("close every connection"), "dry_run": boolean("check the id only")}),
 		Annotations: destructive, call: post("/v1/connections/close")},
