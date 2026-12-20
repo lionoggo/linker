@@ -121,6 +121,33 @@ var Accents = []string{"mist", "sage", "mint", "clay", "mono"}
 // DefaultAccent is the accent colour nobody picked.
 const DefaultAccent = "mist"
 
+// HomeLayout is which cards the UI's home page shows, in order, and how
+// wide each one is: a preference of this computer, shared by the app and
+// the LAN web UI. The daemon keeps it without knowing the cards (the UI
+// owns them and drops ids it does not know), so a newer UI can add cards
+// an older daemon stores as they are.
+type HomeLayout struct {
+	Version int        `json:"version"`
+	Cards   []HomeCard `json:"cards"`
+}
+
+// HomeCard is one card on the home page. Size is one of HomeCardSizes,
+// or empty for the card's default.
+type HomeCard struct {
+	ID   string `json:"id"`
+	Size string `json:"size,omitempty"`
+}
+
+// HomeCardSizes are the widths a card can take on the home page's
+// three-column grid.
+var HomeCardSizes = []string{"third", "twoThirds", "full"}
+
+// HomeLayoutVersion is the layout format this Linker writes.
+const HomeLayoutVersion = 1
+
+// MaxHomeCards bounds the cards a layout may name.
+const MaxHomeCards = 64
+
 // Features says which optional parts of Linker work here.
 type Features struct {
 	// NetworkAudit: the tunnel audit (GET /v1/network/audit) inspects this
@@ -898,7 +925,14 @@ type Settings struct {
 	// was); on PUT, leaving it out keeps it.
 	Accent       string `json:"accent,omitempty"`
 	AccentChosen bool   `json:"accent_chosen,omitempty"`
-	DryRun       bool   `json:"dry_run,omitempty"`
+	// HomeLayout is the UI's home page layout, a preference of this
+	// computer kept in state.json like Accent. GET leaves it out while
+	// nobody changed the home page (the UI shows its default); on PUT,
+	// leaving it out keeps it. HomeLayoutReset (PUT and PATCH) forgets
+	// it, back to the default.
+	HomeLayout      *HomeLayout `json:"home_layout,omitempty"`
+	HomeLayoutReset bool        `json:"home_layout_reset,omitempty"`
+	DryRun          bool        `json:"dry_run,omitempty"`
 }
 
 // SettingsPatch is PATCH /v1/settings: only the fields given change, so
@@ -936,7 +970,11 @@ type SettingsPatch struct {
 	Android *profile.Android `json:"android,omitempty"`
 	// Accent is the UI's accent colour, one of Accents.
 	Accent *string `json:"accent,omitempty"`
-	DryRun bool    `json:"dry_run,omitempty"`
+	// HomeLayout replaces the home page layout as a whole;
+	// HomeLayoutReset forgets it (not both).
+	HomeLayout      *HomeLayout `json:"home_layout,omitempty"`
+	HomeLayoutReset bool        `json:"home_layout_reset,omitempty"`
+	DryRun          bool        `json:"dry_run,omitempty"`
 }
 
 // DNSHostSet is POST /v1/dns/hosts/set: map one name (router.lan,

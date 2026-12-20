@@ -33,6 +33,7 @@ func (s *Service) Settings() api.Settings {
 		LogLevel:   s.logLevel(),
 	}
 	out.Accent, out.AccentChosen = s.accentLocked()
+	out.HomeLayout = cloneHomeLayout(s.st.HomeLayout)
 	for k, v := range p.DNS.Hosts {
 		out.DNSHosts[k] = append(profile.HostValue{}, v...)
 	}
@@ -201,6 +202,7 @@ func (s *Service) PatchSettings(p api.SettingsPatch) (api.Change, error) {
 		}
 		req.Accent = *p.Accent
 	}
+	req.HomeLayout, req.HomeLayoutReset = p.HomeLayout, p.HomeLayoutReset
 	if p.TUNPreserveTailscale != nil {
 		req.TUNPreserveTailscale = p.TUNPreserveTailscale
 	}
@@ -317,6 +319,15 @@ func (s *Service) setSettings(req api.Settings) (api.Change, error) {
 			return api.Change{}, err
 		}
 	}
+	if req.HomeLayout != nil && req.HomeLayoutReset {
+		return api.Change{}, errorf(api.CodeBadRequest, "send home_layout or home_layout_reset", "home_layout and home_layout_reset together")
+	}
+	if req.HomeLayout != nil {
+		req.HomeLayout = cloneHomeLayout(req.HomeLayout)
+		if err := checkHomeLayout(req.HomeLayout); err != nil {
+			return api.Change{}, err
+		}
+	}
 	if req.LaunchAtLogin != nil && s.appExe == "" {
 		return api.Change{}, errorf(api.CodeUnsupported, "launch at login is set from the Linker app", "not running inside the Linker app")
 	}
@@ -374,7 +385,16 @@ func (s *Service) setSettings(req api.Settings) (api.Change, error) {
 		s.st.Accent = req.Accent
 		s.saveState()
 	}
-	logChanged = logChanged || accentChanged
+	// The home page layout is one too: kept in the state, no reload.
+	layoutChanged := (req.HomeLayoutReset && s.st.HomeLayout != nil) || (req.HomeLayout != nil && !sameHomeLayout(req.HomeLayout, s.st.HomeLayout))
+	if layoutChanged && !req.DryRun {
+		s.st.HomeLayout = nil
+		if !req.HomeLayoutReset {
+			s.st.HomeLayout = req.HomeLayout
+		}
+		s.saveState()
+	}
+	logChanged = logChanged || accentChanged || layoutChanged
 	s.mu.Unlock()
 	if req.MenuBarSpeed != nil && !req.DryRun {
 		s.mu.Lock()

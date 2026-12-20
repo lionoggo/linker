@@ -157,6 +157,9 @@ type state struct {
 	// api.DefaultAccent. A preference of this computer, so not in the
 	// profile.
 	Accent string `json:"accent,omitempty"`
+	// HomeLayout is the UI's home page (home_layout); nil: the UI's
+	// default. A preference of this computer, like Accent.
+	HomeLayout *api.HomeLayout `json:"home_layout,omitempty"`
 	// AutoBackup is the backup schedule and what it last did.
 	AutoBackup autoBackupState `json:"auto_backup,omitzero"`
 	// WebDAV is where backups are uploaded (the password is in the
