@@ -1366,6 +1366,27 @@ func init() {
 			},
 		},
 		{
+			Noun: "performance", Verb: "show", Summary: "memory and CPU Linker's own processes use: the app or daemon, and the Linker Helper while enhanced mode runs",
+			Aliases: []string{"perf show"},
+			Run:     get[api.Performance]("/v1/performance"),
+			Human: func(w io.Writer, v any) {
+				p := v.(api.Performance)
+				fmt.Fprintf(w, "memory %s\n", bytes(int64(p.Memory)))
+				for _, x := range p.Processes {
+					if x.Unreported {
+						fmt.Fprintf(w, "  %-7s not reported (update the Linker Helper)\n", x.Role)
+						continue
+					}
+					cpu := "—"
+					if x.CPUPercent != nil {
+						cpu = fmt.Sprintf("%.1f%%", *x.CPUPercent)
+					}
+					fmt.Fprintf(w, "  %-7s pid %-7d memory %-9s cpu %-7s go heap %-9s goroutines %d  up %s\n", x.Role, x.PID, bytes(int64(x.Memory)), cpu,
+						bytes(int64(x.GoHeap)), x.Goroutines, time.Since(x.Started).Round(time.Second))
+				}
+			},
+		},
+		{
 			Noun: "conn", Verb: "list", Summary: "open connections: host, app, rule and route, newest first",
 			Aliases: []string{"connection list"},
 			Run:     get[api.ConnectionList]("/v1/connections"),

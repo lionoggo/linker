@@ -348,6 +348,8 @@ var tools = []tool{
 		InputSchema: schema(map[string]any{"brief": boolean("leave out each group's member list")}), Annotations: readOnly, call: query("/v1/status")},
 	{Name: "traffic", Description: "Current upload/download speed (bytes/s), totals and number of open connections.",
 		InputSchema: schema(map[string]any{}), Annotations: readOnly, call: get("/v1/traffic")},
+	{Name: "get_performance", Description: "Memory and CPU Linker's own processes use: the app (or daemon) and, while enhanced mode runs, the Linker Helper. memory is the total; each process has the OS's memory figure, the Go heap, goroutines, CPU percent of one processor since the previous call (absent on the first) and when it started.",
+		InputSchema: schema(map[string]any{}), Annotations: readOnly, call: get("/v1/performance")},
 	{Name: "list_connections", Description: "Open connections now with host, app (process path), matched rule and route chain (group → node), newest first. For connections that already ended use list_requests.",
 		InputSchema: schema(map[string]any{}), Annotations: readOnly, call: get("/v1/connections")},
 	{Name: "list_devices", Description: "Devices grouped by source IP: LAN proxy clients and peers of the built-in tailnet (source: lan or tailnet), with retained 90-day traffic, active connections, up to five recent requests and the exact device rule. A tailnet peer is listed whether or not it ever used this computer; tailnet.uses_this_machine says whether it did. Not a LAN scan; recent activity shares the 1000-closed-request window.", InputSchema: schema(map[string]any{}), Annotations: readOnly, call: get("/v1/devices")},

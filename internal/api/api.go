@@ -709,6 +709,36 @@ type ClashReplaced struct {
 }
 
 // Traffic is GET /v1/traffic.
+// Performance is GET /v1/performance: what Linker's own processes use.
+// Processes lists this one (role "linker": the app, or the daemon the
+// CLI runs) and, while enhanced mode runs the core there, the Linker
+// Helper (role "helper"). Memory is the sum of their memory.
+type Performance struct {
+	At        time.Time      `json:"at"`
+	Memory    uint64         `json:"memory"`
+	Processes []ProcessStats `json:"processes"`
+}
+
+// ProcessStats is one process. Memory is the OS's figure (the footprint
+// Activity Monitor shows on macOS, the working set on Windows, the
+// resident set on Linux; MemorySource "os"), or where the OS does not
+// say, what the Go runtime holds ("go"). CPUPercent is the share of one
+// processor used since the previous request a second or more before
+// (above 100 when several were busy); absent on the first. Unreported: a
+// helper too old to measure itself (only Role is set).
+type ProcessStats struct {
+	Role         string    `json:"role"`
+	PID          int       `json:"pid,omitempty"`
+	Memory       uint64    `json:"memory,omitempty"`
+	MemorySource string    `json:"memory_source,omitempty"`
+	GoMemory     uint64    `json:"go_memory,omitempty"`
+	GoHeap       uint64    `json:"go_heap,omitempty"`
+	Goroutines   int       `json:"goroutines,omitempty"`
+	CPUPercent   *float64  `json:"cpu_percent,omitempty"`
+	Started      time.Time `json:"started,omitzero"`
+	Unreported   bool      `json:"unreported,omitempty"`
+}
+
 type Traffic struct {
 	Running     bool           `json:"running"`
 	UpBPS       int64          `json:"up_bps"`

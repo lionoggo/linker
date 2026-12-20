@@ -38,6 +38,15 @@ front. Agents and scripts can read and set it too: `linker settings show`,
 | Plan usage | `plan` | full, two thirds, third |
 | Countries | `countries` | full, two thirds, third |
 | Fastest lines (fills the height left) | `fastest` | full, two thirds, third |
+| Performance: memory and CPU of Linker's processes, memory over the last 5 minutes (not on the default page) | `performance` | third, two thirds, full |
+
+The performance card adds up the memory the system counts for Linker's own
+processes: the app (or the daemon) and, while enhanced mode runs the core
+there, the Linker Helper. On macOS the figure is the one Activity Monitor shows.
+The web view that draws the window belongs to the system (WebKit on macOS,
+WebView2 on Windows) and is not counted. CPU is the share of one processor over
+the last few seconds. The same figures come from `linker performance show`
+and `GET /v1/performance`.
 
 The first width is the card's default. Ids Linker does not know (written by a
 newer Linker, or a card that was retired) are skipped, so an older and a newer

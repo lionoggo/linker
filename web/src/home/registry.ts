@@ -8,11 +8,12 @@ import { overviewCard } from "./cards/Overview";
 import { planCard } from "./cards/Plan";
 import { countriesCard } from "./cards/Countries";
 import { fastestCard } from "./cards/Fastest";
+import { performanceCard } from "./cards/Performance";
 
 // Every card the home page can show, in the order the card picker lists
 // them. A new card: write cards/<Name>.tsx exporting a HomeCardDef, add
 // it here and its homecard.<id> texts to i18n.tsx (docs/home.md).
-export const CARDS: readonly HomeCardDef[] = [connectionCard, locationCard, modeCard, netCheckCard, overviewCard, planCard, countriesCard, fastestCard];
+export const CARDS: readonly HomeCardDef[] = [connectionCard, locationCard, modeCard, netCheckCard, overviewCard, planCard, countriesCard, fastestCard, performanceCard];
 
 // DEFAULT_LAYOUT is the home page nobody arranged: the page as it was
 // before it could be arranged.

@@ -24,7 +24,7 @@ describe("registry", () => {
   it("puts every card on the default page", () => {
     // A card left out of the default is only found through the picker;
     // say so here on purpose when adding one.
-    const optional: string[] = [];
+    const optional: string[] = ["performance"];
     for (const c of CARDS) if (!optional.includes(c.id)) expect(DEFAULT_LAYOUT.map((l) => l.id)).toContain(c.id);
   });
 });

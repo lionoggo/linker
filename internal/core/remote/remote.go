@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/chenhg5/linker/internal/core"
+	"github.com/chenhg5/linker/internal/procstat"
 	"github.com/chenhg5/linker/internal/version"
 )
 
@@ -71,6 +72,9 @@ type (
 		// Tailscale: the helper runs the embedded tailnet (state hand-over,
 		// Taildrop over this socket).
 		Tailscale bool `json:",omitempty"`
+		// Process is the helper process's memory and CPU time; helpers
+		// before it leave it out.
+		Process *procstat.Sample `json:",omitempty"`
 	}
 	errResp struct {
 		Error string
@@ -132,8 +136,9 @@ func Handler(c core.Core) http.Handler {
 	h("/info", func(*http.Request) (any, error) {
 		dns, ok := c.(core.NamedDNSCapability)
 		tn, tok := c.(core.TailnetCapability)
+		self := procstat.Self()
 		return infoResp{Name: c.Name(), Version: c.Version(), Running: c.Running(), Linker: version.Version, NamedDNS: ok && dns.SupportsNamedDNS(),
-			Tailscale: tok && tn.SupportsTailnet()}, nil
+			Tailscale: tok && tn.SupportsTailnet(), Process: &self}, nil
 	})
 	h("/network-state", func(*http.Request) (any, error) {
 		if n, ok := c.(interface {
@@ -463,6 +468,14 @@ func (c *Client) info() infoResp {
 	var i infoResp
 	_ = c.quick("/info", nil, &i)
 	return i
+}
+
+// ProcessStats is the helper process's own measurement; nil from a
+// helper released before it reported one.
+func (c *Client) ProcessStats(ctx context.Context) (*procstat.Sample, error) {
+	var i infoResp
+	err := c.call(ctx, "/info", nil, &i)
+	return i.Process, err
 }
 
 func (c *Client) Name() string {

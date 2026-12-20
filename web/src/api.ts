@@ -591,6 +591,25 @@ export interface Settings {
   home_layout_reset?: boolean; // PATCH only: back to the default
 }
 
+// GET /v1/performance: what Linker's own processes use (docs/api.md).
+export interface ProcessStats {
+  role: "linker" | "helper" | string;
+  pid?: number;
+  memory?: number; // bytes: the OS's figure (memory_source "os") or the Go runtime's ("go")
+  memory_source?: "os" | "go";
+  go_memory?: number;
+  go_heap?: number;
+  goroutines?: number;
+  cpu_percent?: number; // of one processor, since the previous request; absent on the first
+  started?: string;
+  unreported?: boolean; // a helper too old to measure itself
+}
+export interface Performance {
+  at: string;
+  memory: number;
+  processes: ProcessStats[];
+}
+
 export type HomeCardSize = "third" | "twoThirds" | "full";
 export interface HomeLayoutData {
   version: number;
@@ -1115,6 +1134,7 @@ export const api = {
   explain: (host: string, process?: string, port?: number) =>
     call<Explanation>("POST", "/v1/route/explain", { host, process: process || undefined, port: port || undefined }),
   subscriptions: () => call<Subscription[]>("GET", "/v1/subscriptions"),
+  performance: () => call<Performance>("GET", "/v1/performance"),
   addSubscription: (s: { name: string; url: string; filter?: string; interval?: string; group?: string }) =>
     call<Change>("POST", "/v1/subscriptions/add", { ...s, update: true }),
   updateSubscriptions: (names?: string[]) =>
