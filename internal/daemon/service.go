@@ -201,8 +201,9 @@ type subCache struct {
 
 // Service implements the daemon's operations. It is safe for concurrent use.
 type Service struct {
-	cpu      cpuMeter // GET /v1/performance
-	logs     *logRing // the latest log lines (logs.go)
+	cpu      cpuMeter  // GET /v1/performance
+	perf     perfWatch // memory samples and alert, core starts
+	logs     *logRing  // the latest log lines (logs.go)
 	logState logState
 	// fallbackNow is the member each fallback group used at the last look
 	// (WatchFallback), to log switches.

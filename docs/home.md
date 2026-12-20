@@ -38,15 +38,29 @@ front. Agents and scripts can read and set it too: `linker settings show`,
 | Plan usage | `plan` | full, two thirds, third |
 | Countries | `countries` | full, two thirds, third |
 | Fastest lines (fills the height left) | `fastest` | full, two thirds, third |
-| Performance: memory and CPU of Linker's processes, memory over the last 5 minutes (not on the default page) | `performance` | third, two thirds, full |
+| Performance: memory and CPU of Linker's processes, memory over the last hour, core restarts (not on the default page) | `performance` | third, two thirds, full |
 
 The performance card adds up the memory the system counts for Linker's own
 processes: the app (or the daemon) and, while enhanced mode runs the core
 there, the Linker Helper. On macOS the figure is the one Activity Monitor shows.
 The web view that draws the window belongs to the system (WebKit on macOS,
 WebView2 on Windows) and is not counted. CPU is the share of one processor over
-the last few seconds. The same figures come from `linker performance show`
-and `GET /v1/performance`.
+the last few seconds. Linker samples memory every 10 seconds whether the card
+is shown or not, so the curve covers the last hour.
+
+The card turns amber with a note when memory looks wrong: above 1 GB, or
+rising for half an hour without the core being restarted (a leak is the usual
+reason; restarting Linker gives the memory back). Linker also sends a
+notification then, at most once an hour; turn it off under Settings,
+Notifications, **Performance**.
+
+**Core restarts** says how long the latest start of the proxy core took, and
+on a wider card the average and longest of the latest ones. Most changes to
+rules, lines or modes restart the core: while it restarts, open connections
+end and new ones wait, so this is how long such a change cuts the network.
+
+The same figures come from `linker performance show` (`--history` for the
+hour of memory) and `GET /v1/performance`.
 
 The first width is the card's default. Ids Linker does not know (written by a
 newer Linker, or a card that was retired) are skipped, so an older and a newer

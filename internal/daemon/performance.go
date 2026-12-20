@@ -53,9 +53,18 @@ func processStats(role string, s procstat.Sample, cpu *float64) api.ProcessStats
 	return p
 }
 
-// Performance reports what Linker's processes use: this one, and the
-// Linker Helper while enhanced mode runs the core there.
-func (s *Service) Performance(ctx context.Context) api.Performance {
+// Performance reports what Linker's processes use (this one, and the
+// Linker Helper while enhanced mode runs the core there), the alert the
+// memory watch raised, the latest core starts and, with history, the
+// last hour of memory.
+func (s *Service) Performance(ctx context.Context, history bool) api.Performance {
+	p := s.measure(ctx)
+	p.Alert, p.History, p.CoreStarts = s.perf.snapshot(history)
+	return p
+}
+
+// measure is the processes' figures now.
+func (s *Service) measure(ctx context.Context) api.Performance {
 	self := procstat.Self()
 	out := api.Performance{At: self.At, Processes: []api.ProcessStats{processStats("linker", self, s.cpu.percent("linker", self))}}
 	if h, ok := s.helperRemote().(interface {

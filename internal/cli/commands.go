@@ -1136,6 +1136,7 @@ func init() {
 				{Name: "smart", Kind: KindOnOff, Usage: "a smart group moved to a member that scores better"},
 				{Name: "backup", Kind: KindOnOff, Usage: "scheduled backups keep failing (said once, until one works)"},
 				{Name: "tailnet", Kind: KindOnOff, Usage: "a file arrived over the tailnet, or the tailnet waits for a login"},
+				{Name: "performance", Kind: KindOnOff, Usage: "Linker uses more than 1 GB of memory, or its memory keeps rising for half an hour"},
 			},
 			Example: "linker notification set --failover --no-temporary",
 			Run: func(ctx context.Context, e *Env) (any, error) {
@@ -1366,12 +1367,26 @@ func init() {
 			},
 		},
 		{
-			Noun: "performance", Verb: "show", Summary: "memory and CPU Linker's own processes use: the app or daemon, and the Linker Helper while enhanced mode runs",
+			Noun: "performance", Verb: "show", Summary: "memory and CPU Linker's own processes use (the app or daemon, and the Linker Helper while enhanced mode runs), a memory alert, and how long the latest core restarts took",
 			Aliases: []string{"perf show"},
-			Run:     get[api.Performance]("/v1/performance"),
+			Flags:   []FlagSpec{{Name: "history", Kind: KindBool, Usage: "include the memory sampled every 10 seconds over the last hour"}},
+			Run: func(ctx context.Context, e *Env) (any, error) {
+				path := "/v1/performance"
+				if e.Bool("history") {
+					path += "?history=true"
+				}
+				return get[api.Performance](path)(ctx, e)
+			},
 			Human: func(w io.Writer, v any) {
 				p := v.(api.Performance)
 				fmt.Fprintf(w, "memory %s\n", bytes(int64(p.Memory)))
+				switch {
+				case p.Alert == nil:
+				case p.Alert.Kind == "high":
+					fmt.Fprintf(w, "  ! above %s since %s\n", bytes(api.MemoryHighLimit), p.Alert.Since.Local().Format("15:04"))
+				default:
+					fmt.Fprintf(w, "  ! kept rising over the last half hour, from %s\n", bytes(int64(p.Alert.From)))
+				}
 				for _, x := range p.Processes {
 					if x.Unreported {
 						fmt.Fprintf(w, "  %-7s not reported (update the Linker Helper)\n", x.Role)
@@ -1383,6 +1398,29 @@ func init() {
 					}
 					fmt.Fprintf(w, "  %-7s pid %-7d memory %-9s cpu %-7s go heap %-9s goroutines %d  up %s\n", x.Role, x.PID, bytes(int64(x.Memory)), cpu,
 						bytes(int64(x.GoHeap)), x.Goroutines, time.Since(x.Started).Round(time.Second))
+				}
+				if len(p.History) > 1 {
+					lo, hi := p.History[0].Memory, p.History[0].Memory
+					for _, h := range p.History {
+						lo, hi = min(lo, h.Memory), max(hi, h.Memory)
+					}
+					fmt.Fprintf(w, "last %s: %s – %s\n", p.History[len(p.History)-1].At.Sub(p.History[0].At).Round(time.Minute), bytes(int64(lo)), bytes(int64(hi)))
+				}
+				if len(p.CoreStarts) > 0 {
+					fmt.Fprintln(w, "core starts (latest last):")
+				}
+				for _, c := range p.CoreStarts {
+					kind := "start"
+					if c.Reload {
+						kind = "restart"
+					}
+					if c.Enhanced {
+						kind += ", enhanced"
+					}
+					if c.Failed {
+						kind += ", failed"
+					}
+					fmt.Fprintf(w, "  %s  %-8s %s\n", c.At.Local().Format("15:04:05"), (time.Duration(c.TookMS) * time.Millisecond).String(), kind)
 				}
 			},
 		},

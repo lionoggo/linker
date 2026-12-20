@@ -608,6 +608,20 @@ export interface Performance {
   at: string;
   memory: number;
   processes: ProcessStats[];
+  // "high": above 1 GB for half a minute; "growing": kept rising over the
+  // last half hour (from: the memory it began at). Absent when fine.
+  alert?: { kind: "high" | "growing" | string; since: string; from?: number };
+  history?: { at: string; memory: number }[]; // ?history=true: every 10 s, the last hour
+  core_starts?: CoreStart[]; // the latest, oldest first; absent from older Linkers
+}
+// One start of the proxy core: reload when it replaced a running one (open
+// connections ended), enhanced when the Linker Helper runs it.
+export interface CoreStart {
+  at: string;
+  took_ms: number;
+  reload?: boolean;
+  enhanced?: boolean;
+  failed?: boolean;
 }
 
 export type HomeCardSize = "third" | "twoThirds" | "full";
@@ -1134,7 +1148,7 @@ export const api = {
   explain: (host: string, process?: string, port?: number) =>
     call<Explanation>("POST", "/v1/route/explain", { host, process: process || undefined, port: port || undefined }),
   subscriptions: () => call<Subscription[]>("GET", "/v1/subscriptions"),
-  performance: () => call<Performance>("GET", "/v1/performance"),
+  performance: (history = false) => call<Performance>("GET", `/v1/performance${history ? "?history=true" : ""}`),
   addSubscription: (s: { name: string; url: string; filter?: string; interval?: string; group?: string }) =>
     call<Change>("POST", "/v1/subscriptions/add", { ...s, update: true }),
   updateSubscriptions: (names?: string[]) =>

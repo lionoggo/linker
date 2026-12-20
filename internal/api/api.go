@@ -713,10 +713,52 @@ type ClashReplaced struct {
 // Processes lists this one (role "linker": the app, or the daemon the
 // CLI runs) and, while enhanced mode runs the core there, the Linker
 // Helper (role "helper"). Memory is the sum of their memory.
+//
+// Alert says memory looks wrong: "high" (above MemoryHighLimit for half a
+// minute) or "growing" (it kept rising over the last half hour with the
+// core left alone); absent when nothing looks wrong. History, with
+// ?history=true only, is the memory sampled every 10 seconds over the last
+// hour, oldest first. CoreStarts are the latest core starts and restarts
+// (at most 20), oldest first: how long each took is how long connections
+// were cut.
 type Performance struct {
-	At        time.Time      `json:"at"`
-	Memory    uint64         `json:"memory"`
-	Processes []ProcessStats `json:"processes"`
+	At         time.Time      `json:"at"`
+	Memory     uint64         `json:"memory"`
+	Processes  []ProcessStats `json:"processes"`
+	Alert      *MemoryAlert   `json:"alert,omitempty"`
+	History    []MemoryPoint  `json:"history,omitempty"`
+	CoreStarts []CoreStart    `json:"core_starts"`
+}
+
+// MemoryHighLimit is the memory, all of Linker's processes together,
+// above which the performance alert is "high".
+const MemoryHighLimit = 1 << 30
+
+// MemoryAlert is a performance alert: Kind "high" or "growing", since
+// when, and for "growing" the memory at the start of the half hour it
+// looked at (From).
+type MemoryAlert struct {
+	Kind  string    `json:"kind"`
+	Since time.Time `json:"since"`
+	From  uint64    `json:"from,omitempty"`
+}
+
+// MemoryPoint is Linker's memory at one time.
+type MemoryPoint struct {
+	At     time.Time `json:"at"`
+	Memory uint64    `json:"memory"`
+}
+
+// CoreStart is one start of the proxy core: Reload when it replaced a
+// running one (open connections ended), Enhanced when the Linker Helper
+// runs it, Failed when it did not come up. TookMS is how long it took, in
+// milliseconds.
+type CoreStart struct {
+	At       time.Time `json:"at"`
+	TookMS   int64     `json:"took_ms"`
+	Reload   bool      `json:"reload,omitempty"`
+	Enhanced bool      `json:"enhanced,omitempty"`
+	Failed   bool      `json:"failed,omitempty"`
 }
 
 // ProcessStats is one process. Memory is the OS's figure (the footprint

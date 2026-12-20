@@ -23,6 +23,8 @@ const (
 	EvUploadFailed     = "backup.upload_failed"   // count: WebDAV uploads failed this many times in a row (said once, until one works)
 	EvTaildropReceived = "taildrop.received"      // name, sender: a file arrived over the tailnet
 	EvTailnetLogin     = "tailscale.login_needed" // the tailnet waits for a login (its page, or a key)
+	EvMemoryHigh       = "perf.memory_high"       // memory: Linker's processes use more than MemoryHighLimit
+	EvMemoryGrowing    = "perf.memory_growing"    // from, to, minutes: Linker's memory kept rising
 )
 
 // Events lists every event code with the names of its values.
@@ -36,6 +38,7 @@ var Events = map[string][]string{
 	EvTempExpired: {"subject"}, EvModuleUpdate: {"name"},
 	EvBackupFailed: {"count"}, EvUploadFailed: {"count"},
 	EvTaildropReceived: {"name", "sender"}, EvTailnetLogin: nil,
+	EvMemoryHigh: {"memory"}, EvMemoryGrowing: {"from", "to", "minutes"},
 }
 
 // Notification categories: each can be turned on or off.
@@ -50,13 +53,14 @@ const (
 	NoteSmart        = "smart"        // a smart group moved to a member that scores better
 	NoteBackup       = "backup"       // scheduled backups or their WebDAV uploads keep failing
 	NoteTailnet      = "tailnet"      // a file arrived over the tailnet, or it waits for a login
+	NotePerformance  = "performance"  // Linker's memory is high or keeps rising
 )
 
 // NoteCategories are the categories in display order, and NoteDefaults
 // whether each is on when the person has not chosen.
 var (
-	NoteCategories = []string{NoteSubscription, NoteEnhanced, NoteUpdate, NoteFailover, NoteNetwork, NoteTemporary, NoteModules, NoteSmart, NoteBackup, NoteTailnet}
-	NoteDefaults   = map[string]bool{NoteSubscription: true, NoteEnhanced: true, NoteUpdate: true, NoteFailover: false, NoteNetwork: false, NoteTemporary: false, NoteModules: true, NoteSmart: false, NoteBackup: true, NoteTailnet: true}
+	NoteCategories = []string{NoteSubscription, NoteEnhanced, NoteUpdate, NoteFailover, NoteNetwork, NoteTemporary, NoteModules, NoteSmart, NoteBackup, NoteTailnet, NotePerformance}
+	NoteDefaults   = map[string]bool{NoteSubscription: true, NoteEnhanced: true, NoteUpdate: true, NoteFailover: false, NoteNetwork: false, NoteTemporary: false, NoteModules: true, NoteSmart: false, NoteBackup: true, NoteTailnet: true, NotePerformance: true}
 )
 
 // Notification is something Linker tells people about: made from a coded

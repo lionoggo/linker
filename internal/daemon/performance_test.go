@@ -47,7 +47,7 @@ func TestPerformance(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p := s.Performance(context.Background())
+	p := s.Performance(context.Background(), false)
 	if len(p.Processes) != 1 {
 		t.Fatalf("processes: %+v", p.Processes)
 	}
