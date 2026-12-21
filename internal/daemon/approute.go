@@ -52,7 +52,7 @@ func (s *Service) RouteApp(req api.AppRoute) (api.Change, error) {
 		name = matches[0]
 	}
 	appGroup := appGroupName(name)
-	sm := sum(api.SumAppFollow, "%s follows the home page choice", "app", name)
+	sm := sum(api.SumAppFollow, "%s follows the current line", "app", name)
 	if policy != "" {
 		sm = sum(api.SumAppRoute, "%s goes through %s", "app", name, "via", policy)
 	}
@@ -61,7 +61,7 @@ func (s *Service) RouteApp(req api.AppRoute) (api.Change, error) {
 		// A temporary route: PROCESS-NAME rules laid over the profile
 		// (temp.go), not the app's own group.
 		if policy == "" {
-			return api.Change{}, tempSubjectErr("following the home page choice")
+			return api.Change{}, tempSubjectErr("following the current line")
 		}
 		l := layer{Subject: "app:" + name, Via: policy, Groups: newGroups(s.prof, p)}
 		for _, m := range matches {

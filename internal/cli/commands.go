@@ -730,7 +730,7 @@ func init() {
 			Human: humanTest,
 		},
 		{
-			Noun: "settings", Verb: "show", Summary: "everyday settings: local proxy port, LAN access, test URL, DNS, launch at login, the app's accent colour and home page",
+			Noun: "settings", Verb: "show", Summary: "everyday settings: local proxy port, LAN access, test URL, DNS, launch at login, the app's accent colour and Overview page",
 			Run: get[api.Settings]("/v1/settings"),
 		},
 		{
@@ -759,8 +759,8 @@ func init() {
 				{Name: "android-per-app", Kind: KindString, Usage: "Linker for Android: off, include (only --android-app apps use the VPN) or exclude (they go around it)", Enum: []string{"off", "include", "exclude"}},
 				{Name: "android-app", Kind: KindStrings, Usage: "an Android package for the per-app VPN (repeatable; replaces the list)"},
 				{Name: "accent", Kind: KindString, Usage: "the accent colour of the app and the LAN web UI on this computer (default mist)", Enum: api.Accents},
-				{Name: "home-layout", Kind: KindString, Usage: `the home page's cards, in order, as JSON: {"cards":[{"id":"connection","size":"full"},...]} (size third, twoThirds or full; replaces the layout)`},
-				{Name: "home-layout-reset", Kind: KindBool, Usage: "back to the default home page"},
+				{Name: "home-layout", Kind: KindString, Usage: `the Overview page's cards, in order, as JSON: {"cards":[{"id":"connection","size":"full"},...]} (size third, twoThirds or full; replaces the layout)`},
+				{Name: "home-layout-reset", Kind: KindBool, Usage: "back to the default Overview page"},
 			},
 			Example:  "linker settings set --listen 127.0.0.1:7899",
 			Examples: []string{"linker settings set --socks-listen 127.0.0.1:7892 --dry-run", "linker settings set --http-listen ''"},
@@ -957,7 +957,7 @@ func init() {
 				urlFlags[0],
 				{Name: "file", Kind: KindString, Usage: "a module file (- for stdin)"},
 				{Name: "name", Kind: KindString, Usage: "name it (default: the module's own)"},
-				{Name: "via", Kind: KindString, Usage: "where rules with a policy Linker lacks go: proxy (default, the home page choice), auto, a country code, node:<name>, direct"},
+				{Name: "via", Kind: KindString, Usage: "where rules with a policy Linker lacks go: proxy (default, the current line), auto, a country code, node:<name>, direct"},
 				{Name: "interval", Kind: KindString, Usage: "how often an address is checked (default 24h; at least 1h)"},
 				{Name: "yes", Kind: KindBool, Usage: "add it right after showing the preview"},
 			},
@@ -1352,7 +1352,7 @@ func init() {
 		},
 		{
 			Noun: "app", Verb: "route", DryRun: true,
-			Summary: "choose how one app's traffic goes: follow (home page and rules), auto (fastest node), a country code (fastest node exiting there), node:<name> (that node), proxy or direct",
+			Summary: "choose how one app's traffic goes: follow (the current line and rules), auto (fastest node), a country code (fastest node exiting there), node:<name> (that node), proxy or direct",
 			Flags: []FlagSpec{
 				{Name: "name", Kind: KindString, Required: true, Usage: "app name as `linker app list` shows it"},
 				{Name: "via", Kind: KindString, Required: true, Usage: "follow, auto, proxy, direct, a country code such as US, or one node: node:<name>"},
@@ -2422,7 +2422,7 @@ func init() {
 				{Name: "exact", Kind: KindBool, Usage: "with --domain: only this exact name, not subdomains"},
 				{Name: "list", Kind: KindString, Usage: "a rule list name from `linker site list`"},
 				{Name: "final", Kind: KindBool, Usage: "everything no other rule matches"},
-				{Name: "via", Kind: KindString, Required: true, Usage: "proxy (home page choice), auto, a country code such as US, node:<name>, direct, reject, or off (remove the rule)"},
+				{Name: "via", Kind: KindString, Required: true, Usage: "proxy (the current line), auto, a country code such as US, node:<name>, direct, reject, or off (remove the rule)"},
 				{Name: "for", Kind: KindString, Usage: "temporary: for how long (30m, 2h, 1d); undone by itself, without changing your rules"},
 				{Name: "until", Kind: KindString, Usage: "temporary: until this time (RFC 3339, e.g. 2026-12-01T23:59:00+08:00)"},
 			},

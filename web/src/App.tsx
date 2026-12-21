@@ -49,7 +49,7 @@ const pages = [
   { id: "requests", label: "nav.requests", icon: Radio, el: Requests },
   { id: "stats", label: "nav.stats", icon: BarChart3, el: Stats },
   { id: "logs", label: "nav.logs", icon: ScrollText, el: Logs },
-  { id: "overview", label: "nav.diagnostics", icon: Activity, el: Overview },
+  { id: "diagnostics", label: "nav.diagnostics", icon: Activity, el: Overview },
   { id: "audit", label: "audit.title", icon: Network, el: NetworkAudit },
   { id: "agents", label: "nav.ai", icon: Bot, el: Agents },
   { id: "profile", label: "nav.profile", icon: FileCode2, el: Profile },
@@ -65,7 +65,7 @@ const sections: { label?: Key; ids: PageId[] }[] = [
   { ids: ["home"] },
   { label: "nav.groupProxy", ids: ["locations", "rules", "devices"] },
   { label: "nav.groupActivity", ids: ["requests", "stats", "logs"] },
-  { label: "nav.groupTools", ids: ["overview", "audit", "agents"] },
+  { label: "nav.groupTools", ids: ["diagnostics", "audit", "agents"] },
   { label: "nav.groupConfig", ids: ["profile", "backups"] },
 ];
 
@@ -79,6 +79,8 @@ const moved: Record<string, LinesTab> = { subscriptions: "nodes", policies: "gro
 function openMoved(id: string): string {
   const [page, sub] = id.split(":");
   if (page === "apps") return "requests";
+  // "overview" named Diagnostics until the home page took the name.
+  if (page === "overview") return "home";
   if (page === "sites") return "rules";
   const tab = moved[id] ?? (page === "locations" && (sub === "nodes" || sub === "groups") ? sub : undefined);
   if (!tab) return id;

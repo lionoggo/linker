@@ -50,7 +50,7 @@ const WEB = !DNS_ONLY && process.env.UI_SMOKE_WEB === "1";
 const WEB_PASSWORD = "ui-smoke-password"; // a fixture, not a secret
 
 // Pages in sidebar order (web/src/App.tsx).
-const PAGES = ["home", "locations", "rules", "requests", "devices", "agents", "settings", "policies", "stats", "logs", "subscriptions", "overview", "backups", "profile", "audit"];
+const PAGES = ["home", "locations", "rules", "requests", "devices", "agents", "settings", "policies", "stats", "logs", "subscriptions", "diagnostics", "backups", "profile", "audit"];
 const WIDTHS = [1100, 860];
 const THEMES = ["light", "dark"];
 
@@ -689,7 +689,7 @@ async function homeCards(browser, base, api, shots) {
       await step(page, problems, shots, `home cards: add every card (${width})`, async () => {
         await api("PATCH", "/v1/settings", { home_layout: { version: 1, cards: [] } });
         await page.reload();
-        await page.getByText("Your home page has no cards.").waitFor();
+        await page.getByText("Overview has no cards.").waitFor();
         await page.locator("main").getByRole("button", { name: "Add a card" }).last().click();
         const dialog = page.getByRole("dialog");
         await dialog.locator("[data-card-option]").first().waitFor();
@@ -2794,7 +2794,7 @@ async function languageAndKeys(browser, base, api, shots) {
     });
     await step(page, problems, shots, "a server's service (linker server install): desktop-only items give way to a note", async () => {
       await page.route("**/v1/app", (r) => r.fulfill({ json: { app: false, restart: false, server: true } }));
-      await page.goto(`${base}/#overview`);
+      await page.goto(`${base}/#diagnostics`);
       await page.reload();
       await page.locator("[data-server-proxy]").waitFor({ timeout: 8000 });
       if (await page.getByRole("switch", { name: "System proxy" }).count()) throw new Error("the system proxy switch shows on a server");

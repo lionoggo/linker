@@ -16,7 +16,7 @@
     <string name="mode_global">全局</string>
     <string name="mode_direct">直连</string>
     <string name="mode_rule_body">按规则分流：国内网站直连，国外网站走线路；各 App 的单独设置生效。</string>
-    <string name="mode_global_body">所有网站都走首页选的线路；规则和各 App 的单独设置暂不生效。</string>
+    <string name="mode_global_body">所有网站都走当前线路；规则和各 App 的单独设置暂不生效。</string>
     <string name="home_line">当前线路</string>
     <string name="home_auto">自动（选最快的）</string>
     <string name="home_change">更换</string>
@@ -189,7 +189,7 @@
     <string name="mod_pasted">粘贴</string>
     <string name="mod_update_available">有更新</string>
     <string name="mod_via">规则里不认识的策略走</string>
-    <string name="mod_via_proxy">跟首页</string>
+    <string name="mod_via_proxy">跟当前线路</string>
     <string name="mod_via_auto">最快</string>
     <string name="mod_via_direct">直连</string>
     <string name="mod_show_rules">展开「%1$s」的规则</string>
