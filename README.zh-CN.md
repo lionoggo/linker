@@ -116,7 +116,7 @@ claude mcp add linker -- linker mcp
 | **发现命令** | `linker schema` 以 JSON 列出命令、参数和退出码。 |
 | **解释分流** | `linker route explain --host example.com` 显示匹配的规则和线路。 |
 | **编辑规则** | `linker rule check --rule ...` 只校验不保存；`linker rule set --index N --rule ...` 原地修改一条；`linker rule types` 列出规则类型和可用策略。 |
-| **查看流量** | `linker traffic show`、`linker conn list`、`linker request list`（最近的请求记录）、`linker stats show`（按天、按月统计流量，可以按 App 或线路看）、`linker network show`（当前网络和生效的网络策略）、`linker event list`，以及 `linker log list` / `linker log tail`（内核和 Linker 的日志，密钥已隐藏）。`linker diag export` 导出一份不含密钥、可以发给支持人员的诊断报告。 |
+| **查看流量** | `linker traffic show`、`linker performance show`（Linker 自身占用的内存和 CPU，以及核心重启耗时）、`linker conn list`、`linker request list`（最近的请求记录）、`linker stats show`（按天、按月统计流量，可以按 App 或线路看）、`linker network show`（当前网络和生效的网络策略）、`linker event list`，以及 `linker log list` / `linker log tail`（内核和 Linker 的日志，密钥已隐藏）。`linker diag export` 导出一份不含密钥、可以发给支持人员的诊断报告。 |
 | **检查实际出口** | `linker node locate` 测量出口国家与城市。 |
 | **预览修改** | 修改类命令支持 `--dry-run`；配置编辑支持版本检查。 |
 | **本地 API** | 详见 [HTTP API 参考](docs/api.md)，凭据应只保留在本机。 |

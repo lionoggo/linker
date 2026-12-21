@@ -556,6 +556,9 @@ func routes(s *Service) http.Handler {
 		return s.SetSettings(req)
 	})
 	h("GET /v1/traffic", func(r *http.Request) (any, error) { return s.Traffic(), nil })
+	h("GET /v1/performance", func(r *http.Request) (any, error) {
+		return s.Performance(r.Context(), r.URL.Query().Get("history") == "true"), nil
+	})
 	h("GET /v1/connections", func(r *http.Request) (any, error) { return s.Connections() })
 	h("GET /v1/requests", func(r *http.Request) (any, error) { return s.Requests(r.URL.Query()) })
 	h("GET /v1/devices", func(r *http.Request) (any, error) { return s.Devices() })
@@ -926,15 +929,17 @@ type RunOptions struct {
 // Background starts the loops a running daemon keeps going until ctx
 // ends: traffic samples, the request history, the network watch, speed
 // picks, subscription and rule set updates, alerts, temporary rules,
-// modules, fallback groups and the update check. Run starts them; an app
-// that serves the API in process (the phone apps) calls it itself.
+// modules, fallback groups, the update check and the memory watch. Run
+// starts them; an app that serves the API in process (the phone apps)
+// calls it itself.
 // Shutdown stops them and waits.
 func (s *Service) Background(ctx context.Context) {
 	loops := []func(context.Context){s.SampleTraffic, s.TrackRequests, s.WatchNetwork,
 		s.PickBySpeedLoop, s.UpdateLoop, s.WatchAlerts, s.TempLoop, s.ModuleLoop, s.WatchFallback, s.AutoBackupLoop, s.LoadWebDAVSecrets}
 	if !s.mobile() {
-		// Phone VPNs learn no process for a connection.
-		loops = append(loops, s.TrackApps, s.TailnetLoop)
+		// Phone VPNs learn no process for a connection; their memory
+		// is watched by the system, which ends them past a limit.
+		loops = append(loops, s.TrackApps, s.TailnetLoop, s.WatchPerformance)
 	}
 	for _, loop := range loops {
 		s.goBackground(ctx, loop)

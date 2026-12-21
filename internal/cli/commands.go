@@ -730,7 +730,7 @@ func init() {
 			Human: humanTest,
 		},
 		{
-			Noun: "settings", Verb: "show", Summary: "everyday settings: local proxy port, LAN access, test URL, DNS, launch at login, the app's accent colour",
+			Noun: "settings", Verb: "show", Summary: "everyday settings: local proxy port, LAN access, test URL, DNS, launch at login, the app's accent colour and home page",
 			Run: get[api.Settings]("/v1/settings"),
 		},
 		{
@@ -759,6 +759,8 @@ func init() {
 				{Name: "android-per-app", Kind: KindString, Usage: "Linker for Android: off, include (only --android-app apps use the VPN) or exclude (they go around it)", Enum: []string{"off", "include", "exclude"}},
 				{Name: "android-app", Kind: KindStrings, Usage: "an Android package for the per-app VPN (repeatable; replaces the list)"},
 				{Name: "accent", Kind: KindString, Usage: "the accent colour of the app and the LAN web UI on this computer (default mist)", Enum: api.Accents},
+				{Name: "home-layout", Kind: KindString, Usage: `the home page's cards, in order, as JSON: {"cards":[{"id":"connection","size":"full"},...]} (size third, twoThirds or full; replaces the layout)`},
+				{Name: "home-layout-reset", Kind: KindBool, Usage: "back to the default home page"},
 			},
 			Example:  "linker settings set --listen 127.0.0.1:7899",
 			Examples: []string{"linker settings set --socks-listen 127.0.0.1:7892 --dry-run", "linker settings set --http-listen ''"},
@@ -811,6 +813,15 @@ func init() {
 					v := e.Str("accent")
 					req.Accent = &v
 				}
+				if e.Has("home-layout") {
+					var l api.HomeLayout
+					if err := json.Unmarshal([]byte(e.Str("home-layout")), &l); err != nil {
+						return nil, &api.Error{Code: api.CodeBadRequest, Message: "--home-layout: " + err.Error(),
+							Suggestion: `pass JSON such as {"cards":[{"id":"connection","size":"full"}]}; linker settings show prints the current one`}
+					}
+					req.HomeLayout = &l
+				}
+				req.HomeLayoutReset = e.Bool("home-layout-reset")
 				if v := e.Strs("quick-links-trusted"); len(v) > 0 {
 					kinds := []string{}
 					for _, k := range v {
@@ -1134,6 +1145,7 @@ func init() {
 				{Name: "smart", Kind: KindOnOff, Usage: "a smart group moved to a member that scores better"},
 				{Name: "backup", Kind: KindOnOff, Usage: "scheduled backups keep failing (said once, until one works)"},
 				{Name: "tailnet", Kind: KindOnOff, Usage: "a file arrived over the tailnet, or the tailnet waits for a login"},
+				{Name: "performance", Kind: KindOnOff, Usage: "Linker uses more than 1 GB of memory, or its memory keeps rising for half an hour"},
 			},
 			Example: "linker notification set --failover --no-temporary",
 			Run: func(ctx context.Context, e *Env) (any, error) {
@@ -1361,6 +1373,64 @@ func init() {
 				t := v.(api.Traffic)
 				fmt.Fprintf(w, "↑ %s/s  ↓ %s/s  · total ↑ %s ↓ %s · %d connections\n",
 					bytes(t.UpBPS), bytes(t.DownBPS), bytes(t.UpTotal), bytes(t.DownTotal), t.Connections)
+			},
+		},
+		{
+			Noun: "performance", Verb: "show", Summary: "memory and CPU Linker's own processes use (the app or daemon, and the Linker Helper while enhanced mode runs), a memory alert, and how long the latest core restarts took",
+			Aliases: []string{"perf show"},
+			Flags:   []FlagSpec{{Name: "history", Kind: KindBool, Usage: "include the memory sampled every 10 seconds over the last hour"}},
+			Run: func(ctx context.Context, e *Env) (any, error) {
+				path := "/v1/performance"
+				if e.Bool("history") {
+					path += "?history=true"
+				}
+				return get[api.Performance](path)(ctx, e)
+			},
+			Human: func(w io.Writer, v any) {
+				p := v.(api.Performance)
+				fmt.Fprintf(w, "memory %s\n", bytes(int64(p.Memory)))
+				switch {
+				case p.Alert == nil:
+				case p.Alert.Kind == "high":
+					fmt.Fprintf(w, "  ! above %s since %s\n", bytes(api.MemoryHighLimit), p.Alert.Since.Local().Format("15:04"))
+				default:
+					fmt.Fprintf(w, "  ! kept rising over the last half hour, from %s\n", bytes(int64(p.Alert.From)))
+				}
+				for _, x := range p.Processes {
+					if x.Unreported {
+						fmt.Fprintf(w, "  %-7s not reported (update the Linker Helper)\n", x.Role)
+						continue
+					}
+					cpu := "—"
+					if x.CPUPercent != nil {
+						cpu = fmt.Sprintf("%.1f%%", *x.CPUPercent)
+					}
+					fmt.Fprintf(w, "  %-7s pid %-7d memory %-9s cpu %-7s go heap %-9s goroutines %d  up %s\n", x.Role, x.PID, bytes(int64(x.Memory)), cpu,
+						bytes(int64(x.GoHeap)), x.Goroutines, time.Since(x.Started).Round(time.Second))
+				}
+				if len(p.History) > 1 {
+					lo, hi := p.History[0].Memory, p.History[0].Memory
+					for _, h := range p.History {
+						lo, hi = min(lo, h.Memory), max(hi, h.Memory)
+					}
+					fmt.Fprintf(w, "last %s: %s – %s\n", p.History[len(p.History)-1].At.Sub(p.History[0].At).Round(time.Minute), bytes(int64(lo)), bytes(int64(hi)))
+				}
+				if len(p.CoreStarts) > 0 {
+					fmt.Fprintln(w, "core starts (latest last):")
+				}
+				for _, c := range p.CoreStarts {
+					kind := "start"
+					if c.Reload {
+						kind = "restart"
+					}
+					if c.Enhanced {
+						kind += ", enhanced"
+					}
+					if c.Failed {
+						kind += ", failed"
+					}
+					fmt.Fprintf(w, "  %s  %-8s %s\n", c.At.Local().Format("15:04:05"), (time.Duration(c.TookMS) * time.Millisecond).String(), kind)
+				}
 			},
 		},
 		{

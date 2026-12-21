@@ -648,6 +648,48 @@ export interface Settings {
   quick_links_trusted?: string[]; // only in the app: linker:// kinds that run without asking
   accent?: string; // the UI's accent colour (mist, sage, mint, clay, mono)
   accent_chosen?: boolean;
+  // The home page's cards (home/layout.ts); absent while it is the default.
+  home_layout?: HomeLayoutData;
+  home_layout_reset?: boolean; // PATCH only: back to the default
+}
+
+// GET /v1/performance: what Linker's own processes use (docs/api.md).
+export interface ProcessStats {
+  role: "linker" | "helper" | string;
+  pid?: number;
+  memory?: number; // bytes: the OS's figure (memory_source "os") or the Go runtime's ("go")
+  memory_source?: "os" | "go";
+  go_memory?: number;
+  go_heap?: number;
+  goroutines?: number;
+  cpu_percent?: number; // of one processor, since the previous request; absent on the first
+  started?: string;
+  unreported?: boolean; // a helper too old to measure itself
+}
+export interface Performance {
+  at: string;
+  memory: number;
+  processes: ProcessStats[];
+  // "high": above 1 GB for half a minute; "growing": kept rising over the
+  // last half hour (from: the memory it began at). Absent when fine.
+  alert?: { kind: "high" | "growing" | string; since: string; from?: number };
+  history?: { at: string; memory: number }[]; // ?history=true: every 10 s, the last hour
+  core_starts?: CoreStart[]; // the latest, oldest first; absent from older Linkers
+}
+// One start of the proxy core: reload when it replaced a running one (open
+// connections ended), enhanced when the Linker Helper runs it.
+export interface CoreStart {
+  at: string;
+  took_ms: number;
+  reload?: boolean;
+  enhanced?: boolean;
+  failed?: boolean;
+}
+
+export type HomeCardSize = "third" | "twoThirds" | "full";
+export interface HomeLayoutData {
+  version: number;
+  cards: { id: string; size?: HomeCardSize }[];
 }
 
 export interface NodeShare {
@@ -1175,6 +1217,7 @@ export const api = {
   explain: (host: string, process?: string, port?: number) =>
     call<Explanation>("POST", "/v1/route/explain", { host, process: process || undefined, port: port || undefined }),
   subscriptions: () => call<Subscription[]>("GET", "/v1/subscriptions"),
+  performance: (history = false) => call<Performance>("GET", `/v1/performance${history ? "?history=true" : ""}`),
   addSubscription: (s: { name: string; url: string; filter?: string; interval?: string; group?: string }) =>
     call<Change>("POST", "/v1/subscriptions/add", { ...s, update: true }),
   updateSubscriptions: (names?: string[]) =>

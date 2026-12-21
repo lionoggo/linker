@@ -109,7 +109,7 @@ func ruleLayers(names []string, origin []int, layerOf func(int) string) map[stri
 // it, so its lines do not come back failed (and cached so) mid-reload.
 func (s *Service) startCore(cfg []byte, previous ...*profile.Profile) error {
 	s.stopUnlockRun()
-	if err := s.core.Start(cfg); err != nil {
+	if err := s.timeStart(func() error { return s.core.Start(cfg) }); err != nil {
 		return s.failDNSReload(err, s.builtNamedDNS, previous...)
 	}
 	s.noteGeoSets(s.builtGeo)

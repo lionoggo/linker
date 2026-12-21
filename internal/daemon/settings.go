@@ -33,6 +33,7 @@ func (s *Service) Settings() api.Settings {
 		LogLevel:   s.logLevel(),
 	}
 	out.Accent, out.AccentChosen = s.accentLocked()
+	out.HomeLayout = cloneHomeLayout(s.st.HomeLayout)
 	for k, v := range p.DNS.Hosts {
 		out.DNSHosts[k] = append(profile.HostValue{}, v...)
 	}
@@ -201,6 +202,7 @@ func (s *Service) PatchSettings(p api.SettingsPatch) (api.Change, error) {
 		}
 		req.Accent = *p.Accent
 	}
+	req.HomeLayout, req.HomeLayoutReset = p.HomeLayout, p.HomeLayoutReset
 	if p.TUNPreserveTailscale != nil {
 		req.TUNPreserveTailscale = p.TUNPreserveTailscale
 	}
@@ -319,6 +321,20 @@ func (s *Service) setSettings(req api.Settings) (api.Change, error) {
 			return api.Change{}, err
 		}
 	}
+	if req.HomeLayout != nil && req.HomeLayoutReset {
+		return api.Change{}, errorf(api.CodeBadRequest, "send home_layout or home_layout_reset", "home_layout and home_layout_reset together")
+	}
+	if req.HomeLayout != nil {
+		// No cards at all is a mistake ({} or null), not a request for an
+		// empty home page: that is "cards": [].
+		if req.HomeLayout.Cards == nil {
+			return api.Change{}, errorf(api.CodeBadRequest, `send {"cards": [...]}, or home_layout_reset for the default`, "home_layout without cards")
+		}
+		req.HomeLayout = cloneHomeLayout(req.HomeLayout)
+		if err := checkHomeLayout(req.HomeLayout); err != nil {
+			return api.Change{}, err
+		}
+	}
 	if req.LaunchAtLogin != nil && s.appExe == "" {
 		return api.Change{}, errorf(api.CodeUnsupported, "launch at login is set from the Linker app", "not running inside the Linker app")
 	}
@@ -368,15 +384,6 @@ func (s *Service) setSettings(req api.Settings) (api.Change, error) {
 		s.saveState()
 		s.applyLogLevel()
 	}
-	// The accent colour is this computer's UI preference: kept in the
-	// state, shared by the app and the LAN web UI (they read it from the
-	// status), no reload. Choosing the default counts as a choice.
-	accentChanged := req.Accent != "" && req.Accent != s.st.Accent
-	if accentChanged && !req.DryRun {
-		s.st.Accent = req.Accent
-		s.saveState()
-	}
-	logChanged = logChanged || accentChanged
 	s.mu.Unlock()
 	if req.MenuBarSpeed != nil && !req.DryRun {
 		s.mu.Lock()
@@ -524,6 +531,14 @@ func (s *Service) setSettings(req api.Settings) (api.Change, error) {
 		s.mu.Unlock()
 		return api.Change{}, err
 	}
+	// The accent colour and the home page layout are this computer's UI
+	// preferences: kept in the state, shared by the app and the LAN web UI
+	// (they read them from the status and settings), no reload. Choosing
+	// the default accent counts as a choice. They are saved below, only
+	// when the rest of the request is accepted.
+	accentChanged := req.Accent != "" && req.Accent != s.st.Accent
+	layoutChanged := (req.HomeLayoutReset && s.st.HomeLayout != nil) || (req.HomeLayout != nil && !sameHomeLayout(req.HomeLayout, s.st.HomeLayout))
+	logChanged = logChanged || accentChanged || layoutChanged
 	var (
 		ch  api.Change
 		err error
@@ -543,6 +558,18 @@ func (s *Service) setSettings(req api.Settings) (api.Change, error) {
 		ch, err = s.apply(p, req.DryRun, sum(api.SumSettingsSaved, "settings saved"))
 	}
 	listenChanged := err == nil && !req.DryRun && s.st.SystemProxy && p.Listen != prevListen
+	if err == nil && !req.DryRun && (accentChanged || layoutChanged) {
+		if accentChanged {
+			s.st.Accent = req.Accent
+		}
+		if layoutChanged {
+			s.st.HomeLayout = nil
+			if !req.HomeLayoutReset {
+				s.st.HomeLayout = req.HomeLayout
+			}
+		}
+		s.saveState()
+	}
 	s.mu.Unlock()
 	if err != nil {
 		return ch, err

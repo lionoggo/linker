@@ -90,7 +90,7 @@ function Row({ title, hint, children }: { title: string; hint: React.ReactNode; 
   );
 }
 
-const noteKinds = ["subscription", "enhanced", "update", "failover", "network", "temporary"] as const;
+const noteKinds = ["subscription", "enhanced", "update", "failover", "network", "temporary", "performance"] as const;
 
 // NotificationSettings turns kinds of notifications on or off. Turning one
 // on in the app asks the system for permission (macOS asks once).
@@ -227,6 +227,11 @@ export default function Settings() {
       if (!("lightweight_window" in patch)) delete body.lightweight_window;
       if (!("dns_servers" in patch)) delete body.dns_servers;
       if (!("dns_policy" in patch)) delete body.dns_policy;
+      // The home page and the accent are changed elsewhere (the home page,
+      // another window, an agent): sending back what this page loaded
+      // would undo those changes.
+      delete body.home_layout;
+      delete (body as { accent?: string }).accent;
       // Do not optimistically render a resolver's private URL in the
       // list. Load the masked response after saving the DNS collections.
       // A daemon that reports no profile revision predates named resolvers

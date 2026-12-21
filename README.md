@@ -129,7 +129,7 @@ Other MCP clients can run `linker mcp` as a stdio server. The [agent setup guide
 | **Share nodes** | `linker node share --name "HK 01"` prints a share link; `linker node export --format clash\|singbox\|links` exports nodes. Secrets are placeholders unless `--secrets`. |
 | **Explain DNS** | `linker dns query --name example.com` shows which DNS server answers, what it answers and whether it is a fake IP. |
 | **Edit rules** | `linker rule check --rule ...` validates a rule without saving it; `linker rule set --index N --rule ...` edits one in place; `linker rule types` lists types and policies. |
-| **Inspect traffic** | `linker traffic show`, `linker conn list`, `linker request list` (history of recent connections), `linker stats show` (data used per day and month, by app and line), `linker network show` (the network you are on and its policy) `linker event list`, and `linker log list` / `linker log tail` (the proxy core's and Linker's log, secrets masked). `linker diag export` saves a report for support with no secrets in it. |
+| **Inspect traffic** | `linker traffic show`, `linker performance show` (memory and CPU Linker itself uses, and how long core restarts take), `linker conn list`, `linker request list` (history of recent connections), `linker stats show` (data used per day and month, by app and line), `linker network show` (the network you are on and its policy) `linker event list`, and `linker log list` / `linker log tail` (the proxy core's and Linker's log, secrets masked). `linker diag export` saves a report for support with no secrets in it. |
 | **Check exits** | `linker node locate` measures exit country and city. |
 | **Check services** | `linker node unlock --node "JP 01"` asks Netflix, Disney+, YouTube Premium, ChatGPT, Claude and Gemini through a line whether they work there, and in which region; see [Service checks](docs/service-checks.md). |
 | **Preview changes** | State-changing commands support `--dry-run`; profile edits support revision checks. |
@@ -164,6 +164,7 @@ This is **best-effort session guarding, not a zero-leak firewall**. Manually ope
 | [linker:// links](docs/links.md) | Switch modes, choose lines and open pages from Shortcuts, AppleScript, Raycast, Alfred or a script. |
 | [Tunnel and route audit (macOS)](docs/network-audit.md) | Read-only routing/DNS observations, change records and recovery limits. |
 | [Appearance](docs/appearance.md) | Light and dark, the accent colours, their contrast, and where the choice is kept. |
+| [Home page](docs/home.md) | Arrange the cards on Home, and how to add a new card. |
 | [Terminology](docs/terminology.md) | The words the app uses, in English, Simplified and Traditional Chinese. |
 | [Browser extension](browser-extension/README.md) | Install, configure and test the launcher. |
 | [Architecture guide](docs/architecture.md) | Current processes, control plane, core selection, Helper and data flows. |

@@ -25,6 +25,7 @@ a group): follow the suggestion. MCP tools report the same as an error result.
 |---|---|---|
 | On/off, mode, proxy address, groups and what each uses | `linker status` (`--brief`: no member lists, for thousands of lines) | `status` (`brief`) |
 | Speed, totals, open connections | `linker traffic show` | `traffic` |
+| Memory and CPU Linker itself uses, memory alerts, how long core restarts take | `linker performance show` | `get_performance` |
 | Live connections: host, app, rule, route | `linker conn list` | `list_connections` |
 | Request history (also closed), by app/host/route | `linker request list --app Chrome` | `list_requests` |
 | Data used per day/month, by app and line | `linker stats show --days 7` | `get_stats` |

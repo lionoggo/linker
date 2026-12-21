@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/chenhg5/linker/internal/core"
+	"github.com/chenhg5/linker/internal/procstat"
 	"github.com/chenhg5/linker/internal/version"
 )
 
@@ -65,6 +66,10 @@ type (
 		N      int64
 		TookNS int64
 	}
+	// infoReq asks /info for more than the basics: Process, the helper's
+	// own measurement, which costs a little and only the performance
+	// figures want. Earlier helpers ignore it.
+	infoReq  struct{ Process bool }
 	infoResp struct {
 		Name, Version string
 		Running       bool
@@ -76,6 +81,9 @@ type (
 		// Tailscale: the helper runs the embedded tailnet (state hand-over,
 		// Taildrop over this socket).
 		Tailscale bool `json:",omitempty"`
+		// Process is the helper process's memory and CPU time, when
+		// asked for (infoReq); helpers before it leave it out.
+		Process *procstat.Sample `json:",omitempty"`
 	}
 	errResp struct {
 		Error string
@@ -137,11 +145,18 @@ func Handler(c core.Core) http.Handler {
 		}
 		return s, nil
 	}
-	h("/info", func(*http.Request) (any, error) {
+	h("/info", func(r *http.Request) (any, error) {
+		var q infoReq
+		_ = dec(r, &q) // an empty or {} body: the basics
 		dns, ok := c.(core.NamedDNSCapability)
 		tn, tok := c.(core.TailnetCapability)
-		return infoResp{Name: c.Name(), Version: c.Version(), Running: c.Running(), Protocol: core.HelperProtocolVersion, Linker: version.Version, NamedDNS: ok && dns.SupportsNamedDNS(),
-			Tailscale: tok && tn.SupportsTailnet()}, nil
+		out := infoResp{Name: c.Name(), Version: c.Version(), Running: c.Running(), Protocol: core.HelperProtocolVersion, Linker: version.Version, NamedDNS: ok && dns.SupportsNamedDNS(),
+			Tailscale: tok && tn.SupportsTailnet()}
+		if q.Process {
+			self := procstat.Self()
+			out.Process = &self
+		}
+		return out, nil
 	})
 	h("/network-state", func(*http.Request) (any, error) {
 		if n, ok := c.(interface {
@@ -510,6 +525,14 @@ func (c *Client) info() infoResp {
 	var i infoResp
 	_ = c.quick("/info", nil, &i)
 	return i
+}
+
+// ProcessStats is the helper process's own measurement; nil from a
+// helper released before it reported one.
+func (c *Client) ProcessStats(ctx context.Context) (*procstat.Sample, error) {
+	var i infoResp
+	err := c.call(ctx, "/info", infoReq{Process: true}, &i)
+	return i.Process, err
 }
 
 func (c *Client) Name() string {
