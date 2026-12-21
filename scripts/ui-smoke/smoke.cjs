@@ -696,7 +696,7 @@ async function homeCards(browser, base, api, shots) {
         ids = await dialog.locator("[data-card-option]").evaluateAll((els) => els.map((e) => e.getAttribute("data-card-option")));
         if (ids.length < 8) throw new Error(`the picker offers ${ids.length} cards`);
         while (await dialog.locator("[data-card-option]").count()) await dialog.locator("[data-card-option]").first().getByRole("button", { name: "Add", exact: true }).click();
-        await dialog.getByText("Every card is already on your home page.").waitFor();
+        await dialog.getByText("Every card is already on Overview.").waitFor();
         await dialog.getByRole("button", { name: "Close" }).click();
         // While arranging, every card's name shows in full, also on the
         // narrowest cards (their controls go on a line of their own).
