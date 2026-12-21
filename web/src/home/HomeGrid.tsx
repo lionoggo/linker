@@ -38,7 +38,10 @@ export function HomeGrid() {
   }, []);
   const [draft, setDraft] = useState<Layout>();
   const editing = draft !== undefined;
-  const { layout, save } = useHomeLayout(editing);
+  // saving: Done was pressed and Linker has not answered yet. The page
+  // stays as arranged (and is not read again) until it has.
+  const [saving, setSaving] = useState(false);
+  const { layout, save } = useHomeLayout(editing || saving);
   const [empty, setEmpty] = useState<Set<string>>(new Set());
   const onEmpty = useCallback((id: string, e: boolean) => {
     setEmpty((cur) => {
@@ -56,11 +59,11 @@ export function HomeGrid() {
 
   // Escape leaves arranging without saving.
   useEffect(() => {
-    if (!editing) return;
+    if (!editing || saving) return;
     const k = (e: KeyboardEvent) => e.key === "Escape" && !document.querySelector('[role="dialog"]') && setDraft(undefined);
     window.addEventListener("keydown", k);
     return () => window.removeEventListener("keydown", k);
-  }, [editing]);
+  }, [editing, saving]);
 
   if (!layout) return null;
   const current = draft ?? layout;
@@ -70,10 +73,20 @@ export function HomeGrid() {
   const inGrid = editing ? shown : shown.filter((c) => !empty.has(c.id));
   const rows = pack(inGrid, cols);
   const shownIds = shown.map((c) => c.id);
-  const hiddenEmpty = editing ? [] : shown.filter((c) => empty.has(c.id));
+  // One grid holds every card, each placed in its packed row, so a card
+  // keeps its state (is not mounted again) when the rows change around
+  // it or it leaves the grid for having nothing to show.
+  const rowOf = new Map<string, number>();
+  rows.forEach((row, i) => row.forEach((c) => rowOf.set(c.id, i + 1)));
+  const fills = rows.map((row) => row.some((c) => cardById(c.id)?.fill));
 
   const done = async () => {
-    if (draft && !same(draft, layout) && !(await save(draft))) return;
+    if (draft && !same(draft, layout)) {
+      setSaving(true);
+      const ok = await save(draft);
+      setSaving(false);
+      if (!ok) return;
+    }
     setDraft(undefined);
   };
   const finishDrag = () => {
@@ -81,7 +94,7 @@ export function HomeGrid() {
     setDragging(undefined);
     setDrop(undefined);
   };
-  const slot = (def: HomeCardDef, size: (typeof current)[number]["size"], i: number, hidden = false) => (
+  const slot = (def: HomeCardDef, size: (typeof current)[number]["size"], i: number, row: number | undefined) => (
     <CardSlot
       key={def.id}
       def={def}
@@ -89,7 +102,8 @@ export function HomeGrid() {
       cols={cols}
       editing={editing}
       empty={empty.has(def.id)}
-      hidden={hidden}
+      hidden={row === undefined}
+      row={row}
       onEmpty={onEmpty}
       first={i === 0}
       last={i === shownIds.length - 1}
@@ -131,10 +145,10 @@ export function HomeGrid() {
                 <button className="btn-ghost h-8 px-3 text-[12.5px]" disabled={same(current, DEFAULT_LAYOUT)} onClick={() => setDraft(DEFAULT_LAYOUT)}>
                   <RotateCcw size={13} /> {t("homecard.edit.reset")}
                 </button>
-                <button className="btn-ghost h-8 px-3 text-[12.5px]" onClick={() => setDraft(undefined)}>
+                <button className="btn-ghost h-8 px-3 text-[12.5px]" disabled={saving} onClick={() => setDraft(undefined)}>
                   {t("homecard.edit.cancel")}
                 </button>
-                <button className="btn-primary h-8 px-4 text-[12.5px]" onClick={done}>
+                <button className="btn-primary h-8 px-4 text-[12.5px]" disabled={saving} onClick={done}>
                   {t("homecard.edit.done")}
                 </button>
               </div>
@@ -147,15 +161,15 @@ export function HomeGrid() {
                 </button>
               </div>
             )}
-            {rows.map((row) => {
-              const fill = row.some((c) => cardById(c.id)?.fill);
-              return (
-                <div key={row.map((c) => c.id).join(",")} className={`grid gap-3.5 ${cols === 3 ? "grid-cols-3" : "grid-cols-1"} ${fill ? "min-h-[220px] flex-1" : "shrink-0"}`}>
-                  {row.map((c) => slot(cardById(c.id)!, c.size, shownIds.indexOf(c.id)))}
-                </div>
-              );
-            })}
-            {hiddenEmpty.length > 0 && <div hidden>{hiddenEmpty.map((c) => slot(cardById(c.id)!, c.size, shownIds.indexOf(c.id), true))}</div>}
+            {shown.length > 0 && (
+              <div
+                className={`grid gap-3.5 ${cols === 3 ? "grid-cols-3" : "grid-cols-1"} ${fills.some(Boolean) ? "flex-1" : "shrink-0"}`}
+                // A row with a card that fills takes the height left over.
+                style={{ gridTemplateRows: fills.map((f) => (f ? "minmax(220px, 1fr)" : "auto")).join(" ") }}
+              >
+                {shown.map((c, i) => slot(cardById(c.id)!, c.size, i, rowOf.get(c.id)))}
+              </div>
+            )}
           </div>
         </div>
       </div>

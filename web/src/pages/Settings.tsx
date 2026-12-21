@@ -226,6 +226,11 @@ export default function Settings() {
       if (!("lightweight_window" in patch)) delete body.lightweight_window;
       if (!("dns_servers" in patch)) delete body.dns_servers;
       if (!("dns_policy" in patch)) delete body.dns_policy;
+      // The home page and the accent are changed elsewhere (the home page,
+      // another window, an agent): sending back what this page loaded
+      // would undo those changes.
+      delete body.home_layout;
+      delete (body as { accent?: string }).accent;
       // Do not optimistically render a resolver's private URL in the
       // list. Load the masked response after saving the DNS collections.
       // A daemon that reports no profile revision predates named resolvers

@@ -42,10 +42,12 @@ export const HomeEnvCtx = createContext<HomeEnv>({ server: false });
 export const useHomeEnv = () => useContext(HomeEnvCtx);
 
 // sharedPoll: one poll however many cards read the same thing, running
-// only while one of them is on the page.
+// only while one of them is on the page, and read again when the window
+// comes back to the front (as usePoll does).
 function sharedPoll<T>(fn: () => Promise<T>, ms: number) {
   let data: T | undefined;
   let timer: ReturnType<typeof setInterval> | undefined;
+  const onShow = () => document.visibilityState === "visible" && load();
   const listeners = new Set<(v: T | undefined) => void>();
   const load = () =>
     fn().then(
@@ -62,12 +64,14 @@ function sharedPoll<T>(fn: () => Promise<T>, ms: number) {
       if (listeners.size === 1) {
         load();
         timer = setInterval(() => document.visibilityState !== "hidden" && load(), ms);
+        document.addEventListener("visibilitychange", onShow);
       }
       return () => {
         listeners.delete(setV);
         if (!listeners.size && timer) {
           clearInterval(timer);
           timer = undefined;
+          document.removeEventListener("visibilitychange", onShow);
         }
       };
     }, []);

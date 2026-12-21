@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api, type HomeLayoutData } from "../api";
 import { useToast } from "../components/ui";
-import { normalize, same, toData, type Layout } from "./layout";
+import { normalize, same, toData, withUnknown, type Layout } from "./layout";
 import { CARDS, DEFAULT_LAYOUT } from "./registry";
 
 // The home page layout is Linker's (settings home_layout), shared by the
@@ -33,10 +33,15 @@ function writeCache(v: HomeLayoutData | null) {
 export function useHomeLayout(paused: boolean) {
   const toast = useToast();
   const [saved, setSaved] = useState<Saved>(readCache);
+  // Bumped by every save: an answer to a read sent before it may hold
+  // the layout from before the save, and is dropped.
+  const gen = useRef(0);
   const load = useCallback(() => {
+    const g = gen.current;
     api
       .settings()
       .then((s) => {
+        if (g !== gen.current) return;
         const v = s.home_layout ?? null;
         setSaved(v);
         writeCache(v);
@@ -62,12 +67,16 @@ export function useHomeLayout(paused: boolean) {
   const layout: Layout | undefined = saved === undefined ? undefined : normalize(saved, CARDS, DEFAULT_LAYOUT);
 
   // save keeps the layout; the default one is saved as "no layout", so a
-  // later Linker's default applies.
+  // later Linker's default applies. Cards a newer Linker added, which
+  // this UI does not show, are kept.
   const save = useCallback(
     async (next: Layout) => {
-      const isDefault = same(next, DEFAULT_LAYOUT);
-      const data = isDefault ? null : toData(next);
+      // Cards of a newer Linker this UI skips stay in what is saved.
+      const kept = withUnknown(next, saved, CARDS);
+      const isDefault = !kept && same(next, DEFAULT_LAYOUT);
+      const data = isDefault ? null : (kept ?? toData(next));
       const before = saved;
+      gen.current++;
       setSaved(data);
       try {
         await api.patchSettings(isDefault ? { home_layout_reset: true } : { home_layout: data! });

@@ -39,6 +39,7 @@ interface Props {
   editing: boolean;
   empty: boolean; // the card said it has nothing to show right now
   hidden?: boolean; // kept mounted, out of sight (empty, not arranging)
+  row?: number; // the grid row it is in, from 1
   onEmpty: (id: string, empty: boolean) => void;
   // Arranging only.
   first?: boolean;
@@ -120,6 +121,8 @@ export function CardSlot(p: Props) {
       data-card={id}
       aria-label={Title}
       hidden={p.hidden}
+      // display: the class's flex would show it despite hidden.
+      style={{ gridRow: p.row, display: p.hidden ? "none" : undefined }}
       draggable={editing}
       onDragStart={(e) => {
         if (!editing) return;

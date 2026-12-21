@@ -13,7 +13,7 @@ let lastCheck: Diagnosis | undefined;
 
 // NetCheck tells whether slowness comes from this computer's own network
 // (Wi-Fi, mobile data) or from the node, so people know what to change.
-function NetCheck(_: CardProps) {
+function NetCheck({ editing }: CardProps) {
   const { status, delays } = useApp();
   const { t } = useT();
   const on = !!status?.running;
@@ -33,13 +33,14 @@ function NetCheck(_: CardProps) {
       setBusy(false);
     }
   }, []);
+  // Not while the page is being arranged: the card shows the last check.
   useEffect(() => {
-    if (!on) return;
+    if (!on || editing) return;
     const stale = !lastCheck || Date.now() - Date.parse(lastCheck.checked_at) > 60_000;
     if (stale) run();
     const id = setInterval(() => document.visibilityState !== "hidden" && run(), 90_000);
     return () => clearInterval(id);
-  }, [on, run]);
+  }, [on, editing, run]);
 
   // The current line answering nothing at all is not "unstable": say it is
   // down, whether the check found it or the home page's speed test did.

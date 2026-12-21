@@ -514,7 +514,7 @@ var tools = []tool{
 			"quick_links_trusted": map[string]any{"type": "array", "items": map[string]any{"type": "string", "enum": []string{"mode", "select", "route"}}, "description": "app only: the kinds of linker:// link that keep running without asking; only a subset of those trusted now (taking trust back), never more"},
 			"accent":              map[string]any{"type": "string", "enum": api.Accents, "description": "accent colour of the app and the LAN web UI on this computer (default mist)"},
 			"home_layout": map[string]any{"type": "object", "description": "the home page's cards in order, replacing the layout: {cards: [{id, size}]} (size third, twoThirds or full; get_settings shows the current one, absent while it is the default)",
-				"properties": map[string]any{"cards": map[string]any{"type": "array", "items": map[string]any{"type": "object", "properties": map[string]any{"id": str("card id"), "size": map[string]any{"type": "string", "enum": api.HomeCardSizes}}, "required": []string{"id"}}}}},
+				"properties": map[string]any{"cards": map[string]any{"type": "array", "items": map[string]any{"type": "object", "properties": map[string]any{"id": str("card id"), "size": map[string]any{"type": "string", "enum": api.HomeCardSizes}}, "required": []string{"id"}}}}, "required": []string{"cards"}},
 			"home_layout_reset": boolean("back to the default home page"),
 			"dry_run":           boolean("validate only"),
 		}), Annotations: changes, call: patch("/v1/settings")},

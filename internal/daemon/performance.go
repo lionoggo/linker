@@ -58,15 +58,23 @@ func processStats(role string, s procstat.Sample, cpu *float64) api.ProcessStats
 // memory watch raised, the latest core starts and, with history, the
 // last hour of memory.
 func (s *Service) Performance(ctx context.Context, history bool) api.Performance {
-	p := s.measure(ctx)
+	p := s.measure(ctx, true)
 	p.Alert, p.History, p.CoreStarts = s.perf.snapshot(history)
 	return p
 }
 
-// measure is the processes' figures now.
-func (s *Service) measure(ctx context.Context) api.Performance {
+// measure is the processes' figures now. Without cpu (the memory watch's
+// samples) the CPU share is not worked out: the meter measures from one
+// request of a viewer to the next.
+func (s *Service) measure(ctx context.Context, cpu bool) api.Performance {
+	percent := func(role string, v procstat.Sample) *float64 {
+		if !cpu {
+			return nil
+		}
+		return s.cpu.percent(role, v)
+	}
 	self := procstat.Self()
-	out := api.Performance{At: self.At, Processes: []api.ProcessStats{processStats("linker", self, s.cpu.percent("linker", self))}}
+	out := api.Performance{At: self.At, Processes: []api.ProcessStats{processStats("linker", self, percent("linker", self))}}
 	if h, ok := s.helperRemote().(interface {
 		ProcessStats(context.Context) (*procstat.Sample, error)
 	}); ok {
@@ -79,7 +87,7 @@ func (s *Service) measure(ctx context.Context) api.Performance {
 		case hs == nil:
 			out.Processes = append(out.Processes, api.ProcessStats{Role: "helper", Unreported: true})
 		default:
-			out.Processes = append(out.Processes, processStats("helper", *hs, s.cpu.percent("helper", *hs)))
+			out.Processes = append(out.Processes, processStats("helper", *hs, percent("helper", *hs)))
 		}
 	}
 	for _, p := range out.Processes {

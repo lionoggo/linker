@@ -147,3 +147,31 @@ export function checkRegistry(defs: readonly HomeCardDef[], fallback: Layout): s
   }
   return problems;
 }
+
+// withUnknown is the layout to save over raw, the one saved before:
+// cards this UI does not know (a newer Linker's) are kept, each after
+// the known card it followed, so an older UI arranging the page does not
+// remove them. null: nothing to keep (the layout alone).
+export function withUnknown(layout: Layout, raw: HomeLayoutData | undefined | null, defs: readonly HomeCardDef[]): HomeLayoutData | null {
+  if (!raw || !Array.isArray(raw.cards)) return null;
+  const known = new Set(defs.map((d) => d.id));
+  const kept = new Set(layout.map((c) => c.id));
+  const after = new Map<string, HomeLayoutData["cards"]>();
+  let anchor = "";
+  let any = false;
+  const seen = new Set<string>();
+  for (const c of raw.cards) {
+    if (!c || typeof c.id !== "string" || seen.has(c.id)) continue;
+    seen.add(c.id);
+    if (known.has(c.id)) {
+      if (kept.has(c.id)) anchor = c.id;
+      continue;
+    }
+    after.set(anchor, [...(after.get(anchor) ?? []), c.size ? { id: c.id, size: c.size } : { id: c.id }]);
+    any = true;
+  }
+  if (!any) return null;
+  const cards: HomeLayoutData["cards"] = [...(after.get("") ?? [])];
+  for (const c of layout) cards.push({ id: c.id, size: c.size }, ...(after.get(c.id) ?? []));
+  return { version: LAYOUT_VERSION, cards };
+}

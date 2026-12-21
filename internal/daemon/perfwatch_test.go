@@ -24,7 +24,7 @@ func TestJudgeMemory(t *testing.T) {
 	t0 := time.Unix(1_000_000, 0)
 	halfHour := int(growWindow/perfEvery) + 1
 	steady := func(int) uint64 { return 120 }
-	climb := func(i int) uint64 { return 100 + uint64(i)*2/3 } // +120 MB in 30 min
+	climb := func(i int) uint64 { return 100 + uint64(i)*2 } // +360 MB in 30 min
 	cases := []struct {
 		name   string
 		points []api.MemoryPoint
@@ -35,6 +35,14 @@ func TestJudgeMemory(t *testing.T) {
 		{"nothing", nil, time.Time{}, "", 0},
 		{"steady", series(t0, halfHour, steady), time.Time{}, "", 0},
 		{"climbing", series(t0, halfHour, climb), time.Time{}, "growing", 100 * mb},
+		// The garbage collector's saw: 200 to 400 MB at first, never below
+		// 401 MB late. Measured from the first part's highest, not lowest.
+		{"a saw that settles a little higher", series(t0, halfHour, func(i int) uint64 {
+			if i >= halfHour-60 {
+				return 401
+			}
+			return 200 + uint64(i%2)*200
+		}), time.Time{}, "", 0},
 		{"climbing, not half an hour yet", series(t0, halfHour-10, climb), time.Time{}, "", 0},
 		{"climbing since the core started", series(t0, halfHour, climb), t0.Add(time.Minute), "", 0},
 		{"too little", series(t0, halfHour, func(i int) uint64 { return 100 + uint64(i)/8 }), time.Time{}, "", 0},
@@ -48,13 +56,13 @@ func TestJudgeMemory(t *testing.T) {
 			if i == halfHour-5 {
 				return 100
 			}
-			return 100 + uint64(i)*2/3
+			return 100 + uint64(i)*2
 		}), time.Time{}, "", 0},
 		{"high", series(t0, 3, func(int) uint64 { return 1100 }), time.Time{}, "high", 0},
 		{"high once", series(t0, 3, func(i int) uint64 { return 900 + uint64(i%2)*300 }), time.Time{}, "", 0},
 	}
 	for _, c := range cases {
-		kind, from := judgeMemory(c.points, c.quiet)
+		kind, from, _ := judgeMemory(c.points, c.quiet)
 		if kind != c.kind || from != c.from {
 			t.Errorf("%s: %q from %d MB, want %q from %d MB", c.name, kind, from/mb, c.kind, c.from/mb)
 		}
@@ -87,6 +95,50 @@ func TestPerfWatchAlert(t *testing.T) {
 	}
 	if _, h, _ := w.snapshot(true); len(h) != perfKeep {
 		t.Fatalf("kept %d samples", len(h))
+	}
+}
+
+// Memory hovering at a line raises its alert once, not at every crossing.
+func TestPerfWatchHovering(t *testing.T) {
+	t0 := time.Unix(1_000_000, 0)
+	var w perfWatch
+	raised := 0
+	for _, p := range series(t0, 60, func(i int) uint64 { return []uint64{1030, 1050, 1070, 1010}[i%4] }) {
+		if w.add(p) != nil {
+			raised++
+		}
+	}
+	if raised != 1 {
+		t.Fatalf("high raised %d times", raised)
+	}
+	if w.add(api.MemoryPoint{At: t0.Add(time.Hour), Memory: 800 * mb}); w.alert != nil {
+		t.Fatalf("still up: %+v", w.alert)
+	}
+
+	// Growing: up after half an hour of climbing; the late part dipping
+	// back and forth does not drop it while memory stays above where the
+	// window's first part peaked.
+	w = perfWatch{}
+	raised = 0
+	halfHour := int(growWindow/perfEvery) + 1
+	for i, p := range series(t0, halfHour+120, func(i int) uint64 {
+		if i < halfHour {
+			return 100 + uint64(i)*2
+		}
+		return 300 + uint64(i%2)*200
+	}) {
+		if a := w.add(p); a != nil {
+			raised++
+			if a.Kind != "growing" || i < halfHour-5 {
+				t.Fatalf("sample %d raised %+v", i, a)
+			}
+		}
+	}
+	if raised != 1 || w.alert == nil {
+		t.Fatalf("growing raised %d times, up %+v", raised, w.alert)
+	}
+	if w.add(api.MemoryPoint{At: t0.Add(2 * time.Hour), Memory: 150 * mb}); w.alert != nil {
+		t.Fatalf("still up: %+v", w.alert)
 	}
 }
 

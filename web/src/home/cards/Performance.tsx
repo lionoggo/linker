@@ -3,6 +3,7 @@ import { Cpu, TriangleAlert } from "lucide-react";
 import { api, type CoreStart, type Performance as Perf, type ProcessStats } from "../../api";
 import { useT, type T } from "../../i18n";
 import { bytes } from "../../format";
+import { ago } from "../../components/ui";
 import { CardHeader } from "../kit";
 import type { CardProps, HomeCardDef } from "../types";
 
@@ -15,11 +16,13 @@ const HISTORY_EVERY = 4;
 let last: Perf | undefined;
 let lastHistory: { at: string; memory: number }[] = [];
 
-function usePerformance() {
+// paused: the page is being arranged; the card shows what it last had.
+function usePerformance(paused: boolean) {
   const [data, setData] = useState<Perf | undefined>(last);
   const [history, setHistory] = useState(lastHistory);
   const [failed, setFailed] = useState(false);
   useEffect(() => {
+    if (paused) return;
     let live = true;
     let n = 0;
     const load = () => {
@@ -39,20 +42,12 @@ function usePerformance() {
       live = false;
       clearInterval(id);
     };
-  }, []);
+  }, [paused]);
   return { data, failed, history };
 }
 
 // took: "850 ms", "1.2 s".
 const took = (ms: number, t: T) => (ms < 1000 ? t("homecard.performance.ms", { n: ms }) : t("homecard.performance.seconds", { s: (ms / 1000).toFixed(1) }));
-
-// ago: "just now", "5 min ago", "3 h ago".
-function ago(at: string, t: T): string {
-  const min = Math.floor((Date.now() - Date.parse(at)) / 60000);
-  if (min < 1) return t("homecard.performance.agoNow");
-  const span = min < 60 ? t("homecard.performance.minutes", { m: min }) : t("homecard.performance.hours", { h: Math.floor(min / 60) });
-  return t("homecard.performance.ago", { t: span });
-}
 
 // CoreRestarts: how long the core's latest start took and, on a wider
 // card, the starts before it.
@@ -133,9 +128,9 @@ function MemoryLine({ points, waiting, warn }: { points: { at: string; memory: n
 
 // Performance: the memory and CPU Linker's own processes use, and how
 // memory moved over the last few minutes.
-function Performance({ size }: CardProps) {
+function Performance({ size, editing }: CardProps) {
   const { t } = useT();
-  const { data, failed, history } = usePerformance();
+  const { data, failed, history } = usePerformance(editing);
   const label = (p: ProcessStats) => (p.role === "helper" ? t("homecard.performance.helper") : t("homecard.performance.app"));
   const cpu = data?.processes.reduce<number | undefined>((sum, p) => (p.cpu_percent === undefined ? sum : (sum ?? 0) + p.cpu_percent), undefined);
   const self = data?.processes.find((p) => p.role === "linker");

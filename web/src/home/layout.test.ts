@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { Activity } from "lucide-react";
-import { add, checkRegistry, moveBy, normalize, pack, place, remove, resize, same, span, toData, unused, visible, type Layout } from "./layout";
+import { add, checkRegistry, moveBy, normalize, pack, place, remove, resize, same, span, toData, unused, visible, withUnknown, type Layout } from "./layout";
 import type { HomeCardDef } from "./types";
 
 const card = (id: string, sizes: HomeCardDef["sizes"] = ["third", "full"], extra: Partial<HomeCardDef> = {}): HomeCardDef => ({
@@ -108,6 +108,37 @@ describe("edits", () => {
     expect(same(def, [...def])).toBe(true);
     expect(same(def, resize(def, "a", "full"))).toBe(false);
     expect(toData(def)).toEqual({ version: 1, cards: def });
+  });
+});
+
+describe("withUnknown", () => {
+  it("keeps cards this UI does not know where they were", () => {
+    const raw = {
+      version: 1,
+      cards: [
+        { id: "new-first", size: "full" as const },
+        { id: "a", size: "third" as const },
+        { id: "new-after-a" },
+        { id: "b", size: "full" as const },
+        { id: "new-after-b", size: "third" as const },
+      ],
+    };
+    // b removed, c added, a moved to the end.
+    const next: Layout = [
+      { id: "c", size: "third" },
+      { id: "a", size: "full" },
+    ];
+    expect(withUnknown(next, raw, defs)?.cards).toEqual([
+      { id: "new-first", size: "full" },
+      { id: "c", size: "third" },
+      { id: "a", size: "full" },
+      { id: "new-after-a" },
+      { id: "new-after-b", size: "third" },
+    ]);
+  });
+  it("is null when there is nothing to keep", () => {
+    expect(withUnknown(def, null, defs)).toBeNull();
+    expect(withUnknown(def, toData(def), defs)).toBeNull();
   });
 });
 

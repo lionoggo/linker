@@ -708,7 +708,6 @@ type ClashReplaced struct {
 	Rules   int `json:"rules"`
 }
 
-// Traffic is GET /v1/traffic.
 // Performance is GET /v1/performance: what Linker's own processes use.
 // Processes lists this one (role "linker": the app, or the daemon the
 // CLI runs) and, while enhanced mode runs the core there, the Linker
@@ -781,6 +780,7 @@ type ProcessStats struct {
 	Unreported   bool      `json:"unreported,omitempty"`
 }
 
+// Traffic is GET /v1/traffic.
 type Traffic struct {
 	Running     bool           `json:"running"`
 	UpBPS       int64          `json:"up_bps"`

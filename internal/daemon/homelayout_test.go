@@ -95,7 +95,8 @@ func TestHomeLayoutSetting(t *testing.T) {
 		"empty id": {HomeLayout: &api.HomeLayout{Cards: []api.HomeCard{{ID: ""}}}},
 		"twice":    {HomeLayout: &api.HomeLayout{Cards: []api.HomeCard{{ID: "fastest"}, {ID: "fastest"}}}},
 		"size":     {HomeLayout: &api.HomeLayout{Cards: []api.HomeCard{{ID: "fastest", Size: "huge"}}}},
-		"version":  {HomeLayout: &api.HomeLayout{Version: -1}},
+		"version":  {HomeLayout: &api.HomeLayout{Version: -1, Cards: []api.HomeCard{}}},
+		"no cards": {HomeLayout: &api.HomeLayout{}},
 		"many":     {HomeLayout: many},
 		"both":     {HomeLayout: layout, HomeLayoutReset: true},
 	} {
@@ -104,6 +105,11 @@ func TestHomeLayoutSetting(t *testing.T) {
 		if !errors.As(err, &e) || e.Code != api.CodeBadRequest {
 			t.Errorf("%s: %v", name, err)
 		}
+	}
+	// A request refused for another setting keeps the layout too.
+	mtu := 50
+	if _, err := s.PatchSettings(api.SettingsPatch{HomeLayout: layout, TUNMTU: &mtu}); err == nil {
+		t.Fatal("tun_mtu 50 accepted")
 	}
 	if l := s.Settings().HomeLayout; l == nil || len(l.Cards) != 0 {
 		t.Fatalf("a refused patch changed the layout: %+v", l)
