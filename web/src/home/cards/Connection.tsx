@@ -87,7 +87,7 @@ function Connection({ size }: CardProps) {
     <>
       <div className={narrow ? "flex flex-col gap-3" : "flex items-center gap-5"}>
         <div className="min-w-0 flex-1">
-          <h1 className="flex items-center gap-3 text-[22px] font-semibold tracking-tight">
+          <h2 className="flex items-center gap-3 text-[22px] font-semibold tracking-tight">
             <span className="relative flex h-2.5 w-2.5 shrink-0" aria-hidden>
               {active && <span className="absolute inset-0 animate-ping rounded-full bg-good/40" />}
               <span className={`relative h-2.5 w-2.5 rounded-full ${active ? "bg-good" : paused ? "bg-warn" : "bg-fg/25"}`} />
@@ -98,7 +98,7 @@ function Connection({ size }: CardProps) {
                 {busy ? <Loader2 size={13} className="animate-spin" /> : <Power size={13} />} {t("home.turnOn")}
               </button>
             )}
-          </h1>
+          </h2>
           <p className={`mt-0.5 flex items-center text-[13px] text-muted ${narrow ? "flex-wrap gap-x-1.5" : "gap-1.5"}`}>
             {active && place && <Flag code={place.code} size={15} />}
             <span className="truncate">

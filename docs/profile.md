@@ -525,7 +525,7 @@ When the provider sends a `subscription-userinfo` header, Linker shows the plan'
 - **Learning.** About 1 in 20 new connections to a destination tries the runner-up, so the scores stay current. A connection records its download speed from its fastest burst of reads arriving back to back (no pause of 50 ms, lasting at least half a second, 256 KB or more), so a connection the app reads slowly or that sits idle records nothing. A member that downloads faster scores up to a third more, a slower one up to a third less; an old speed fades out.
 - **Health checks** in a group of more than 12 members test, each round, every member not tested yet (all of them at first and after a reload), the current member, the 6 best others and 6 more in turn; at most 16 at once.
 
-The Home page and the Apps page show such a group as "Automatic", with the line it uses at the moment. The automatic groups earlier Linkers made are converted when Linker starts: a `url-test` group, or a `select` group with `pick: speed`, named `Auto`, `Auto US` (or `Auto 2`, `Auto US 2`), over every node or that country's nodes, with nothing set by hand (members, `use`, `filter`, `url`, `interval`, `tolerance`, `timeout`). Every other group, an imported one or your own, keeps its type.
+The Overview page shows such a group as "Automatic", with the line it uses at the moment. The automatic groups earlier Linkers made are converted when Linker starts: a `url-test` group, or a `select` group with `pick: speed`, named `Auto`, `Auto US` (or `Auto 2`, `Auto US 2`), over every node or that country's nodes, with nothing set by hand (members, `use`, `filter`, `url`, `interval`, `tolerance`, `timeout`). Every other group, an imported one or your own, keeps its type.
 
 `pick: speed` has Linker keep a `select` group on the member that downloads fastest: it tests latency of every member, downloads about 1 MB through the quickest few, and selects the winner, after the core starts or reloads and then hourly (`linker node speed` runs it now). Lowest latency alone often picks a line that answers quickly but loads pages slowly.
 
@@ -911,7 +911,7 @@ import replaced DNS whenever the configuration had any.
 
 ## Migrate from an installed proxy application
 
-Home's first-run guide (where a detected configuration is recommended first), its
+Overview's first-run guide (where a detected configuration is recommended first), its
 welcome screen and Configuration backups provide **Migrate from Surge /
 Clash**. Choose a detected configuration, preview supported node/group/rule counts
 and skipped entries, then import. The source application files remain unchanged;

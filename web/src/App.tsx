@@ -5,10 +5,9 @@ import {
   Archive,
   MonitorSmartphone,
   Bot,
-  ChevronRight,
   FileCode2,
   Globe2,
-  House,
+  LayoutDashboard,
   ListOrdered,
   Network,
   Radio,
@@ -20,9 +19,8 @@ import {
 import { useApp } from "./state";
 import { api } from "./api";
 import { QuickLinkConfirm } from "./components/QuickLinkConfirm";
-import { useT } from "./i18n";
+import { useT, type Key } from "./i18n";
 import { PageBoundary } from "./components/PageBoundary";
-import { LogoMark } from "./components/LogoMark";
 import { ReleaseNotesDialog, UpdateNotice } from "./components/Update";
 import { speed } from "./format";
 import Home from "./pages/Home";
@@ -39,34 +37,41 @@ import Profile from "./pages/Profile";
 import Backups from "./pages/Backups";
 import Settings from "./pages/Settings";
 
-// Everyday pages first; what only experts and agents need sits in Advanced.
-const main = [
-  { id: "home", label: "nav.home", icon: House, el: Home },
+// The sidebar: Overview, then one level of labelled sections in the order
+// people reach for them (proxy, activity, tools, configuration), and
+// Settings pinned at the bottom. Nothing folds away: people coming from
+// Surge or Clash use Requests, Data usage and Logs every day.
+const pages = [
+  { id: "home", label: "nav.overview", icon: LayoutDashboard, el: Home },
   { id: "locations", label: "nav.locations", icon: Globe2, el: Locations },
-  { id: "devices", label: "nav.devices", icon: MonitorSmartphone, el: Devices },
   { id: "rules", label: "nav.rules", icon: ListOrdered, el: Rules },
+  { id: "devices", label: "nav.devices", icon: MonitorSmartphone, el: Devices },
   { id: "requests", label: "nav.requests", icon: Radio, el: Requests },
-  { id: "agents", label: "nav.ai", icon: Bot, el: Agents },
-  { id: "settings", label: "nav.settings", icon: Gear, el: Settings },
-] as const;
-const advanced = [
   { id: "stats", label: "nav.stats", icon: BarChart3, el: Stats },
   { id: "logs", label: "nav.logs", icon: ScrollText, el: Logs },
   { id: "overview", label: "nav.diagnostics", icon: Activity, el: Overview },
-  { id: "backups", label: "backup.title", icon: Archive, el: Backups },
-  { id: "profile", label: "nav.profile", icon: FileCode2, el: Profile },
   { id: "audit", label: "audit.title", icon: Network, el: NetworkAudit },
+  { id: "agents", label: "nav.ai", icon: Bot, el: Agents },
+  { id: "profile", label: "nav.profile", icon: FileCode2, el: Profile },
+  { id: "backups", label: "backup.title", icon: Archive, el: Backups },
+  { id: "settings", label: "nav.settings", icon: Gear, el: Settings },
 ] as const;
-const pages = [...main, ...advanced];
 
-// Advanced pages in small labelled groups, so the expanded list reads as
-// two short sections rather than one long column. (Subscriptions and
-// Policy groups are tabs of the Lines page now; Rules joined the
-// configuration pages.)
-const advancedGroups = [
-  { label: "nav.groupMonitor", ids: ["stats", "logs", "overview", "audit"] },
-  { label: "nav.groupConfig", ids: ["backups", "profile"] },
-] as const;
+type Page = (typeof pages)[number];
+export type PageId = Page["id"];
+
+// Sections of the list; a section without a label has no heading.
+const sections: { label?: Key; ids: PageId[] }[] = [
+  { ids: ["home"] },
+  { label: "nav.groupProxy", ids: ["locations", "rules", "devices"] },
+  { label: "nav.groupActivity", ids: ["requests", "stats", "logs"] },
+  { label: "nav.groupTools", ids: ["overview", "audit", "agents"] },
+  { label: "nav.groupConfig", ids: ["profile", "backups"] },
+];
+
+// ⌘1…⌘7 (Ctrl on Windows) open the first pages in the order shown;
+// ⌘, opens Settings, as in every Mac app.
+const numbered: PageId[] = ["home", "locations", "rules", "devices", "requests", "stats", "logs"];
 
 // Pages that became tabs of the Lines page: their old addresses (a
 // bookmark, goTo from elsewhere) open the tab.
@@ -86,25 +91,13 @@ function openMoved(id: string): string {
   return "locations";
 }
 
-export type PageId = (typeof pages)[number]["id"];
-
 function initialPage(): PageId {
   const h = openMoved(location.hash.slice(1)) as PageId;
   return pages.some((p) => p.id === h) ? h : "home";
 }
 
-function stored(key: string, def: boolean) {
-  try {
-    const v = localStorage.getItem(key);
-    return v === null ? def : v === "1";
-  } catch {
-    return def;
-  }
-}
-
 export default function App() {
   const [page, setPage] = useState<PageId>(initialPage);
-  const [showAdvanced, setShowAdvanced] = useState(() => stored("linker.advanced", false) || advanced.some((p) => p.id === initialPage()));
   const { status, offline, traffic } = useApp();
   const { t } = useT();
   useNotificationToasts();
@@ -114,15 +107,16 @@ export default function App() {
   useEffect(() => {
     if (!offered(page)) setPage("home");
   }, [page, status?.features?.network_audit]); // eslint-disable-line react-hooks/exhaustive-deps
-  const navigation = useRef<HTMLDivElement>(null);
+  const navigation = useRef<HTMLElement>(null);
   const activeItem = useRef<HTMLButtonElement>(null);
   const [selection, setSelection] = useState<{ top: number; height: number } | null>(null);
   useLayoutEffect(() => {
     const container = navigation.current;
     if (!container) return;
     const measure = () => {
+      // Settings, pinned below the list, has its own highlight.
       const button = activeItem.current;
-      if (!button) {
+      if (!button || !container.contains(button)) {
         setSelection(null);
         return;
       }
@@ -135,7 +129,7 @@ export default function App() {
     const observer = new ResizeObserver(measure);
     observer.observe(container);
     return () => observer.disconnect();
-  }, [page, showAdvanced, t]);
+  }, [page, t]);
   useEffect(() => {
     history.replaceState(null, "", `#${page}`);
     const go = (e: Event) => {
@@ -150,16 +144,21 @@ export default function App() {
       // opens its Nodes tab: picking a line is what it is for.
       const detail = (e as CustomEvent<string>).detail;
       const id = openMoved(detail === "locations" ? "locations:nodes" : detail) as PageId;
-      if (advanced.some((p) => p.id === id)) setShowAdvanced(true);
       if (pages.some((p) => p.id === id)) setPage(id);
     };
-    // ⌘1…⌘5 (Ctrl on Windows) switch the main pages.
     const key = (e: KeyboardEvent) => {
       if (!(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey) return;
-      const i = Number(e.key) - 1;
-      if (i >= 0 && i < main.length) {
+      // Not under an open dialog: leaving the page would drop its edits.
+      if (document.querySelector("[role=dialog][aria-modal=true]")) return;
+      if (e.key === ",") {
         e.preventDefault();
-        setPage(main[i].id);
+        setPage("settings");
+        return;
+      }
+      const i = Number(e.key) - 1;
+      if (i >= 0 && i < numbered.length) {
+        e.preventDefault();
+        setPage(numbered[i]);
       }
     };
     window.addEventListener("linker-go", go);
@@ -169,97 +168,99 @@ export default function App() {
       window.removeEventListener("keydown", key);
     };
   }, [page]);
-  useEffect(() => {
-    try {
-      localStorage.setItem("linker.advanced", showAdvanced ? "1" : "0");
-    } catch {
-      // storage unavailable
-    }
-  }, [showAdvanced]);
   const Page = pages.find((p) => p.id === page)!.el;
   const running = status?.running;
   const paused = running && status?.mode === "direct";
   const mac = /Mac/.test(navigator.platform);
 
-  const item = (p: (typeof pages)[number], i?: number, compact = false) => {
+  // A page's shortcut key (",", "1"…"7") or "".
+  const shortcut = (id: PageId) => {
+    if (id === "settings") return ",";
+    const i = numbered.indexOf(id);
+    return i < 0 ? "" : String(i + 1);
+  };
+  const item = (id: PageId) => {
+    const p = pages.find((x) => x.id === id)!;
     const Icon = p.icon;
     const active = p.id === page;
+    const key = shortcut(p.id);
     return (
       <button
         key={p.id}
         ref={active ? activeItem : undefined}
         aria-current={active ? "page" : undefined}
+        aria-keyshortcuts={key ? `${mac ? "Meta" : "Control"}+${key}` : undefined}
         onClick={() => setPage(p.id)}
-        title={i !== undefined ? `${t(p.label)}  ${mac ? "⌘" : "Ctrl+"}${i + 1}` : t(p.label)}
-        className={`relative z-10 flex items-center gap-3 rounded-lg px-3 transition-colors ${compact ? "h-8 text-[13px]" : "h-9 text-[13.5px]"} ${
-          active ? "font-medium text-fg" : "text-fg/70 hover:bg-fg/[0.04] hover:text-fg"
+        title={key ? `${t(p.label)}  ${mac ? "⌘" : "Ctrl+"}${key}` : t(p.label)}
+        className={`relative z-10 flex h-8 items-center gap-2.5 rounded-[7px] px-2.5 text-[13px] transition-colors ${
+          active ? "font-medium text-fg" : "text-fg/75 hover:bg-fg/[0.05] hover:text-fg"
         }`}
       >
-        <Icon size={compact ? 15 : 16} strokeWidth={active ? 2.1 : 1.7} className={active ? "text-accent2" : ""} />
-        <span className="flex-1 text-left">{t(p.label)}</span>
+        <Icon size={16} strokeWidth={active ? 2.1 : 1.7} className={active ? "text-accent2" : ""} />
+        <span className="flex-1 truncate text-left">{t(p.label)}</span>
         {p.id === "requests" && running && traffic && traffic.connections > 0 && (
           <span className="rounded-full bg-fg/[0.07] px-1.5 text-[10px] tabular-nums text-muted">{traffic.connections}</span>
         )}
       </button>
     );
   };
+  const state = offline ? t("state.offline") : paused ? t("home.paused") : running ? t("home.connected") : t("home.notConnected");
+  // What is on, after the state: the mode (Direct mode is the state
+  // itself) and enhanced mode.
+  const extras = running && !offline
+    ? [paused ? "" : status?.mode === "global" ? t("home.mode.all") : t("home.mode.smart"), status?.tun ? t("tun.title") : ""].filter(Boolean)
+    : [];
 
   return (
     <div className="flex h-full overflow-hidden">
-      <aside className="drag flex h-full min-h-0 w-[220px] shrink-0 flex-col bg-sidebar pb-4 pt-12">
-        <div className="mb-6 flex shrink-0 items-center gap-3 px-[22px]">
-          <Logo />
-          <div className="min-w-0">
-            <div className="text-[15px] font-semibold leading-tight">Linker</div>
-            <div className="mt-0.5 flex items-center gap-1.5 text-[11.5px] text-muted">
-              <span className={`h-1.5 w-1.5 rounded-full ${offline ? "bg-bad" : paused ? "bg-warn" : running ? "bg-good" : "bg-muted/50"}`} />
-              {offline ? t("state.offline") : paused ? t("home.paused") : running ? t("home.connected") : t("home.notConnected")}
-            </div>
-          </div>
-        </div>
+      <aside className="drag flex h-full min-h-0 w-[220px] shrink-0 flex-col bg-sidebar pt-12">
         {/* The list scrolls on its own when the window is shorter than it, so
             the page itself never moves. */}
-        <div className="no-drag sidebar-scroll min-h-0 flex-1 overflow-y-auto px-3.5">
-        <div ref={navigation} className="relative">
-          {selection && (
-            <div
-              aria-hidden="true"
-              className="sidebar-selection pointer-events-none absolute inset-x-0 top-0 rounded-lg bg-panel shadow-card"
-              style={{ height: selection.height, transform: `translate3d(0, ${selection.top}px, 0)` }}
-            />
-          )}
-          <nav className="no-drag relative flex flex-col gap-1">{main.map((p, i) => item(p, i))}</nav>
-          <div className="relative mx-3 mt-5 border-t border-line/70" />
-          <button
-            className="no-drag relative mt-3 flex h-8 w-full items-center rounded-lg px-3 text-[12.5px] font-medium text-muted transition-colors hover:bg-fg/[0.04] hover:text-fg"
-            onClick={() => setShowAdvanced((v) => !v)}
-            aria-expanded={showAdvanced}
-          >
-            <span className="flex-1 text-left">{t("nav.advanced")}</span>
-            <ChevronRight size={14} className={`transition-transform ${showAdvanced ? "rotate-90" : ""}`} />
-          </button>
-          {showAdvanced && (
-            <div className="relative">
-              {advancedGroups.map((g) => (
-                <div key={g.label} className="mt-2">
-                  <div className="px-3 pb-1 pt-1.5 text-[11px] text-muted/80">{t(g.label)}</div>
-                  <nav className="no-drag relative flex flex-col gap-0.5" aria-label={t(g.label)}>
-                    {g.ids.filter(offered).map((id) => item(advanced.find((p) => p.id === id)!, undefined, true))}
-                  </nav>
+        <div className="no-drag sidebar-scroll min-h-0 flex-1 overflow-y-auto px-2.5 pb-2">
+          <nav ref={navigation} className="relative" aria-label={t("nav.pages")}>
+            {selection && (
+              <div
+                aria-hidden="true"
+                className="sidebar-selection pointer-events-none absolute inset-x-0 top-0 rounded-[7px] bg-fg/[0.09]"
+                style={{ height: selection.height, transform: `translate3d(0, ${selection.top}px, 0)` }}
+              />
+            )}
+            {sections.map((s, i) => {
+              const ids = s.ids.filter(offered);
+              if (!ids.length) return null;
+              return (
+                <div key={s.label ?? i} className={s.label ? "mt-3" : undefined}>
+                  {s.label && <div aria-hidden="true" className="px-2.5 pb-1 pt-1 text-[11px] text-muted/85">{t(s.label)}</div>}
+                  <div role={s.label ? "group" : undefined} aria-label={s.label ? t(s.label) : undefined} className="relative flex flex-col gap-px">
+                    {ids.map(item)}
+                  </div>
                 </div>
-              ))}
-            </div>
-          )}
+              );
+            })}
+          </nav>
         </div>
-        </div>
-        <div className="no-drag mt-3 shrink-0 space-y-2 px-3.5 text-[11px] text-muted">
+        <div className="no-drag shrink-0 space-y-1.5 border-t border-line/70 px-2.5 pb-3 pt-2">
           {/* As wide as the nav items above: the card needs the room. */}
           <UpdateNotice />
-          {running && traffic && (
-            <div className="px-3 font-mono tabular-nums">
-              ↓ {speed(traffic.down_bps)} · ↑ {speed(traffic.up_bps)}
+          <div className="relative">
+            {page === "settings" && <div aria-hidden="true" className="pointer-events-none absolute inset-0 rounded-[7px] bg-fg/[0.09]" />}
+            <div className="relative flex flex-col">{item("settings")}</div>
+          </div>
+          <div className="px-2.5 pt-0.5 text-[11px] text-muted" data-sidebar-status>
+            {/* Only the state is announced, not the speed that changes every second. */}
+            <div className="flex min-w-0 items-center gap-2" role="status">
+              <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${offline ? "bg-bad" : paused ? "bg-warn" : running ? "bg-good" : "bg-muted/50"}`} />
+              <span className="truncate">
+                <span className="text-fg/85">{state}</span>
+                {extras.map((x) => ` · ${x}`).join("")}
+              </span>
             </div>
-          )}
+            {running && traffic && (
+              <div className="mt-0.5 pl-3.5 font-mono tabular-nums">
+                ↓ {speed(traffic.down_bps)} · ↑ {speed(traffic.up_bps)}
+              </div>
+            )}
+          </div>
         </div>
       </aside>
       <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-bg">
@@ -272,14 +273,6 @@ export default function App() {
         </div>
       </main>
     </div>
-  );
-}
-
-function Logo() {
-  return (
-    <span className="flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-[8px] bg-fg text-bg">
-      <LogoMark size={15} />
-    </span>
   );
 }
 

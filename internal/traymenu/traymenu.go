@@ -60,6 +60,7 @@ type Item struct {
 	Label    string `json:"label,omitempty"`
 	Checked  bool   `json:"checked,omitempty"`
 	Disabled bool   `json:"disabled,omitempty"`
+	Tooltip  string `json:"tooltip,omitempty"` // on hover, where the system shows one
 	Action   Action `json:"action,omitzero"`
 	Items    []Item `json:"items,omitempty"` // a submenu's
 }
@@ -108,13 +109,20 @@ type Input struct {
 	Name      string // the app's name (Linker, Linker Preview)
 }
 
-// Limits keep the menu short; the window shows the rest.
+// Limits keep the menu within a screen; the window shows the rest.
 const (
-	maxGroups  = 4  // the main group and three more
+	maxGroups  = 20 // policy groups listed
 	maxMembers = 30 // per group
 )
 
-// Build makes the menu for in.
+// Arrow joins a row's name and what it is set to ("Telegram → Proxy"): a
+// native menu item's title is plain text, so the value cannot sit
+// right-aligned in grey as in Surge.
+const Arrow = " → "
+
+// Build makes the menu for in: the state and speed, the outbound mode, the
+// two switches, every policy group with what it uses, then the less
+// frequent commands, and turning Linker off next to Quit.
 func Build(in Input) Model {
 	t := texts(in.Lang, in.Name)
 	st := in.Status
@@ -125,35 +133,25 @@ func Build(in Input) Model {
 	if st.Running {
 		add(Item{Kind: Label, Label: t.on + st.Listen, Disabled: true})
 		add(Item{ID: SpeedID, Kind: Label, Label: Speed(in.Traffic), Disabled: true})
-		add(Item{Kind: Button, Label: t.turnOff, Action: Action{Kind: ActToggleCore}})
 	} else {
 		add(Item{Kind: Label, Label: t.off, Disabled: true})
 		add(Item{Kind: Button, Label: t.turnOn, Action: Action{Kind: ActToggleCore, On: true}})
 	}
 
-	add(sep)
-	for _, md := range []struct{ id, label string }{{"rule", t.rule}, {"global", t.global}, {"direct", t.direct}} {
-		label := md.label
-		if md.id == st.Mode && st.NetworkPolicy != "" {
-			label += fmt.Sprintf(t.byPolicy, st.NetworkPolicy)
-		}
-		add(Item{Kind: Radio, Label: label, Checked: md.id == st.Mode, Action: Action{Kind: ActMode, Mode: md.id}})
-	}
-
-	if it, ok := linesFromItem(st, t); ok {
-		add(sep, it)
-	}
-
-	add(sep)
+	add(sep, modeItem(st, t))
 	sysOn := st.SystemProxy != nil && st.SystemProxy.Enabled
 	add(Item{Kind: Check, Label: t.sysProxy, Checked: sysOn, Action: Action{Kind: ActSystemProxy, On: !sysOn}})
 	add(tunItem(st, t))
 
 	if groups := menuGroups(st); len(groups) > 0 {
-		add(sep)
+		add(sep, Item{Kind: Label, Label: t.groups, Disabled: true})
 		shown := groups[:min(len(groups), maxGroups)]
+		byName := make(map[string]core.GroupState, len(st.Groups))
+		for _, g := range st.Groups {
+			byName[g.Name] = g
+		}
 		for i, g := range shown {
-			add(groupItem(g, i == 0, st, in.Delays, t))
+			add(groupItem(g, i == 0 && g.Type == "select", st.Running, byName, in.Delays, t))
 		}
 		if len(groups) > len(shown) {
 			add(Item{Kind: Button, Label: fmt.Sprintf(t.moreGroups, len(groups)-len(shown)), Action: Action{Kind: ActOpen, Page: "policies"}})
@@ -161,9 +159,21 @@ func Build(in Input) Model {
 	}
 
 	add(sep)
+	if it, ok := linesFromItem(st, t); ok {
+		add(it)
+	}
 	add(Item{Kind: Button, Label: t.copyProxy, Disabled: st.Listen == "", Action: Action{Kind: ActCopy, Text: ProxyCommand(st.Listen, in.GOOS)}})
 	add(sep)
 	add(Item{Kind: Button, Label: t.open, Action: Action{Kind: ActOpen}})
+	if st.Running {
+		// Only macOS shows a menu item's tooltip: elsewhere the
+		// consequence stays in the title.
+		off := Item{Kind: Button, Label: t.turnOff, Tooltip: t.turnOffTip, Action: Action{Kind: ActToggleCore}}
+		if in.GOOS != "darwin" {
+			off.Label, off.Tooltip = t.turnOff+t.turnOffNote, ""
+		}
+		add(off)
+	}
 	add(Item{Kind: Button, Label: t.quit, Action: Action{Kind: ActQuit}})
 
 	if st.Running {
@@ -175,6 +185,29 @@ func Build(in Input) Model {
 		m.Tooltip = t.off
 	}
 	return m
+}
+
+// modeItem is the outbound mode as one row naming the mode in use, with
+// Rule, Global and Direct in its submenu (Surge's Outbound Mode). A mode a
+// network policy set says so.
+func modeItem(st api.Status, t text) Item {
+	sub := Item{Kind: Submenu}
+	current := ""
+	for _, md := range []struct{ id, label string }{{"rule", t.rule}, {"global", t.global}, {"direct", t.direct}} {
+		label := md.label
+		if md.id == st.Mode {
+			if st.NetworkPolicy != "" {
+				label += fmt.Sprintf(t.byPolicy, st.NetworkPolicy)
+			}
+			current = label
+		}
+		sub.Items = append(sub.Items, Item{Kind: Radio, Label: label, Checked: md.id == st.Mode, Action: Action{Kind: ActMode, Mode: md.id}})
+	}
+	sub.Label = t.mode
+	if current != "" {
+		sub.Label += Arrow + current
+	}
+	return sub
 }
 
 // linesFromItem is the current subscription: which source the main group
@@ -219,7 +252,7 @@ func linesFromItem(st api.Status, t text) (Item, bool) {
 		}
 		sub.Items = append(sub.Items, Item{Kind: Radio, Label: fmt.Sprintf("%s (%d)", label(src), src.Lines), Checked: on, Action: Action{Kind: ActLinesFrom, Source: src.ID}})
 	}
-	sub.Label = t.linesFrom + current
+	sub.Label = t.linesFrom + Arrow + current
 	return sub, true
 }
 
@@ -244,32 +277,56 @@ func tunItem(st api.Status, t text) Item {
 	return it
 }
 
-// menuGroups are the select groups worth a submenu: the main group first
-// (the first select group, as on the home page), without the per-app
-// groups (App: <name>), which the Apps page manages.
+// menuGroups are the policy groups the menu lists: every group, the main
+// group first (the first select group, as on the home page), the others in
+// the profile's order, without the per-app groups (App: <name>), which
+// the Requests and Rules pages manage.
 func menuGroups(st api.Status) []core.GroupState {
 	var out []core.GroupState
+	main := -1
 	for _, g := range st.Groups {
-		if g.Type == "select" && !strings.HasPrefix(g.Name, "App: ") {
-			out = append(out, g)
+		if strings.HasPrefix(g.Name, "App: ") {
+			continue
 		}
+		if main < 0 && g.Type == "select" {
+			main = len(out)
+		}
+		out = append(out, g)
+	}
+	if main > 0 {
+		g := out[main]
+		copy(out[1:main+1], out[:main])
+		out[0] = g
 	}
 	return out
 }
 
-func groupItem(g core.GroupState, main bool, st api.Status, delays map[string]api.NodeDelay, t text) Item {
+// groupItem is a group's row, naming the member it uses. A select group's
+// submenu picks a member; an automatic group (url-test, fallback,
+// load-balance, smart) only shows its members, the one in use checked,
+// since Linker picks for it.
+func groupItem(g core.GroupState, main, running bool, groups map[string]core.GroupState, delays map[string]api.NodeDelay, t text) Item {
+	pick := g.Type == "select"
+	current := current(g)
 	label := g.Name
-	if g.Selected != "" {
-		label += ": " + g.Selected
+	if current != "" {
+		label += Arrow + current
 	}
 	sub := Item{Kind: Submenu, Label: label}
+	if !pick {
+		sub.Items = append(sub.Items, Item{Kind: Label, Label: autoNote(g.Type, t), Disabled: true}, Item{Kind: Separator})
+	}
 	members := g.Members
 	if len(members) > maxMembers {
 		members = members[:maxMembers]
 	}
 	for _, m := range members {
-		ml := m + memberNote(m, st, delays, t)
-		sub.Items = append(sub.Items, Item{Kind: Radio, Label: ml, Checked: m == g.Selected, Action: Action{Kind: ActSelect, Group: g.Name, Member: m}})
+		ml := m + memberNote(m, groups, delays, t)
+		if pick {
+			sub.Items = append(sub.Items, Item{Kind: Radio, Label: ml, Checked: m == g.Selected, Action: Action{Kind: ActSelect, Group: g.Name, Member: m}})
+		} else {
+			sub.Items = append(sub.Items, Item{Kind: Radio, Label: ml, Checked: current != "" && m == current, Disabled: true})
+		}
 	}
 	if len(g.Members) > len(members) {
 		page := "policies"
@@ -279,22 +336,49 @@ func groupItem(g core.GroupState, main bool, st api.Status, delays map[string]ap
 		sub.Items = append(sub.Items, Item{Kind: Button, Label: fmt.Sprintf(t.allMembers, len(g.Members)), Action: Action{Kind: ActOpen, Page: page}})
 	}
 	sub.Items = append(sub.Items, Item{Kind: Separator},
-		Item{Kind: Button, Label: t.test, Disabled: !st.Running, Action: Action{Kind: ActTest, Group: g.Name}})
+		Item{Kind: Button, Label: t.test, Disabled: !running, Action: Action{Kind: ActTest, Group: g.Name}})
 	return sub
 }
 
+// current is the member a group uses (its direct member, not the line at
+// the end of nested groups), or "" for a load-balance group: it spreads
+// connections, and the member of the latest one changes all the time,
+// which would rebuild the menu every second.
+func current(g core.GroupState) string {
+	switch {
+	case g.Type == "load-balance":
+		return ""
+	case g.Selected != "":
+		return g.Selected
+	}
+	return g.Now
+}
+
+// autoNote says how an automatic group picks its member.
+func autoNote(kind string, t text) string {
+	switch kind {
+	case "url-test":
+		return t.autoFastest
+	case "fallback":
+		return t.autoFallback
+	case "load-balance":
+		return t.autoBalance
+	case "smart":
+		return t.autoSmart
+	}
+	return t.autoOther
+}
+
 // memberNote is what follows a member's name: where a group member
-// currently goes, and the last latency measured.
-func memberNote(m string, st api.Status, delays map[string]api.NodeDelay, t text) string {
+// currently goes (not for a load-balance group, see current), and the last
+// latency measured.
+func memberNote(m string, groups map[string]core.GroupState, delays map[string]api.NodeDelay, t text) string {
 	note := ""
-	for _, g := range st.Groups {
-		if g.Name == m {
-			if now := g.Now; now != "" && now != m {
-				note += " → " + now
-			} else if g.Selected != "" {
-				note += " → " + g.Selected
-			}
-			break
+	if g, ok := groups[m]; ok && g.Type != "load-balance" {
+		if now := g.Now; now != "" && now != m {
+			note += Arrow + now
+		} else if g.Selected != "" {
+			note += Arrow + g.Selected
 		}
 	}
 	if d, ok := delays[m]; ok {
@@ -359,10 +443,13 @@ func Compact(bps int64) string {
 
 // text holds the menu strings in one language.
 type text struct {
-	on, off, turnOn, turnOff, sysProxy, tun, tunUnavailable, tunInstall, tunUpgrade string
-	rule, global, direct, byPolicy, moreGroups, allMembers, test, timeout           string
-	copyProxy, open, quit                                                           string
-	linesFrom, allLines, someLines, manual                                          string
+	on, off, turnOn, turnOff, turnOffNote, turnOffTip, sysProxy, tun string
+	tunUnavailable, tunInstall, tunUpgrade                           string
+	mode, rule, global, direct, byPolicy                             string
+	groups, moreGroups, allMembers, test, timeout                    string
+	autoFastest, autoFallback, autoBalance, autoSmart, autoOther     string
+	copyProxy, open, quit                                            string
+	linesFrom, allLines, someLines, manual                           string
 }
 
 // Words is the menu's wording for the commands other menus offer too (the
@@ -381,31 +468,34 @@ func WordsFor(lang i18n.Lang, name string) Words {
 func texts(lang i18n.Lang, name string) text {
 	if lang == i18n.ZhTW {
 		return text{
-			on: name + " 已連線 · ", off: name + " 已關閉", turnOn: "開啟 " + name, turnOff: "完全關閉 " + name + "（使用它連接埠的程式會斷網）",
+			on: name + " 已連線 · ", off: name + " 已關閉", turnOn: "開啟 " + name, turnOff: "完全關閉 " + name, turnOffNote: "（使用它連接埠的程式會斷網）", turnOffTip: "使用它連接埠的程式會斷網，直到重新開啟。",
 			sysProxy: "設為系統代理", tun: "增強模式", tunUnavailable: "（這台電腦不支援）", tunInstall: "（第一次開啟需要輸入管理員密碼）", tunUpgrade: "（開啟時會先更新 Linker Helper）",
-			rule: "規則", global: "全域", direct: "直連", byPolicy: "（網路策略「%s」）",
-			moreGroups: "更多策略群組（%d 個）…", allMembers: "全部 %d 個…", test: "測速", timeout: "逾時",
+			mode: "出站模式", rule: "規則", global: "全域", direct: "直連", byPolicy: "（網路策略「%s」）",
+			groups: "策略群組", moreGroups: "更多策略群組（%d 個）…", allMembers: "全部 %d 個…", test: "測速", timeout: "逾時",
+			autoFastest: "自動選最快的", autoFallback: "依序使用第一個可用的", autoBalance: "連線分攤到各成員", autoSmart: "依網站自動挑最合適的", autoOther: "自動選擇",
 			copyProxy: "複製終端機代理指令", open: "開啟 " + name, quit: "結束 " + name,
-			linesFrom: "訂閱：", allLines: "全部", someLines: "部分", manual: "手動新增",
+			linesFrom: "訂閱", allLines: "全部", someLines: "部分", manual: "手動新增",
 		}
 	}
 	if lang == i18n.Zh {
 		return text{
-			on: name + " 已连接 · ", off: name + " 已关闭", turnOn: "开启 " + name, turnOff: "彻底关闭 " + name + "（用它端口的程序会断网）",
+			on: name + " 已连接 · ", off: name + " 已关闭", turnOn: "开启 " + name, turnOff: "彻底关闭 " + name, turnOffNote: "（用它端口的程序会断网）", turnOffTip: "用它端口的程序会断网，直到重新开启。",
 			sysProxy: "设为系统代理", tun: "增强模式", tunUnavailable: "（这台电脑不支持）", tunInstall: "（首次开启需要输入管理员密码）", tunUpgrade: "（开启时会先升级 Linker Helper）",
-			rule: "规则", global: "全局", direct: "直连", byPolicy: "（网络策略「%s」）",
-			moreGroups: "更多策略组（%d 个）…", allMembers: "全部 %d 个…", test: "测速", timeout: "超时",
+			mode: "出站模式", rule: "规则", global: "全局", direct: "直连", byPolicy: "（网络策略「%s」）",
+			groups: "策略组", moreGroups: "更多策略组（%d 个）…", allMembers: "全部 %d 个…", test: "测速", timeout: "超时",
+			autoFastest: "自动选最快的", autoFallback: "按顺序用第一个可用的", autoBalance: "连接分摊到各成员", autoSmart: "按网站自动挑最合适的", autoOther: "自动选择",
 			copyProxy: "复制终端代理命令", open: "打开 " + name, quit: "退出 " + name,
-			linesFrom: "订阅：", allLines: "全部", someLines: "部分", manual: "手动添加",
+			linesFrom: "订阅", allLines: "全部", someLines: "部分", manual: "手动添加",
 		}
 	}
 	return text{
-		on: name + " is on · ", off: name + " is off", turnOn: "Turn On " + name, turnOff: "Turn Off " + name + " (apps using its port lose the network)",
+		on: name + " is on · ", off: name + " is off", turnOn: "Turn On " + name, turnOff: "Turn Off " + name, turnOffNote: " (apps using its port lose the network)", turnOffTip: "Apps using its port lose the network until it is on again.",
 		sysProxy: "Set as System Proxy", tun: "Enhanced Mode", tunUnavailable: " (not available on this computer)", tunInstall: " (asks for the administrator password the first time)", tunUpgrade: " (upgrades the Linker Helper first)",
-		rule: "Rule", global: "Global", direct: "Direct", byPolicy: " (network policy “%s”)",
-		moreGroups: "More Policy Groups (%d)…", allMembers: "All %d…", test: "Test Latency", timeout: "timeout",
+		mode: "Outbound Mode", rule: "Rule", global: "Global", direct: "Direct", byPolicy: " (network policy “%s”)",
+		groups: "Policy Groups", moreGroups: "More Policy Groups (%d)…", allMembers: "All %d…", test: "Test Latency", timeout: "timeout",
+		autoFastest: "Picks the fastest automatically", autoFallback: "Uses the first that works, in order", autoBalance: "Spreads connections over the members", autoSmart: "Picks the best for each site automatically", autoOther: "Picked automatically",
 		copyProxy: "Copy Terminal Proxy Command", open: "Open " + name, quit: "Quit " + name,
-		linesFrom: "Subscription: ", allLines: "All", someLines: "Some", manual: "Added by hand",
+		linesFrom: "Subscription", allLines: "All", someLines: "Some", manual: "Added by hand",
 	}
 }
 

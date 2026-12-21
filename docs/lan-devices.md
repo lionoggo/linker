@@ -9,7 +9,7 @@ traffic. Enhanced mode is not required.
 
 1. Connect the Mac and the other device to the same trusted network.
 2. Open **Devices** and turn on **Allow LAN access**. Start Linker on the
-   Home page if the proxy is stopped.
+   Overview page if the proxy is stopped.
 3. Choose this Mac's IP address on that network. Enter that address and the
    displayed port in the other device's manual HTTP proxy settings, or
    SOCKS5 settings if supported. HTTP and SOCKS5 share the same port.
@@ -62,7 +62,7 @@ linker device route --ip 192.168.1.50 --via direct
 linker device route --ip 192.168.1.50 --via follow
 ```
 
-Routes also accept `proxy` (the Home page's proxy group), `auto`, `reject`,
+Routes also accept `proxy` (the Overview page's proxy group), `auto`, `reject`,
 a country code, or `node:<name>`, as on the Sites page.
 
 ## What the list measures

@@ -121,18 +121,19 @@ export function HomeGrid() {
   return (
     <HomeEnvCtx.Provider value={env}>
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-        <div className="drag h-8 shrink-0">
-          {!editing && (
-            <div className="mx-auto flex h-full w-full max-w-[1040px] items-center justify-end px-8">
-              <button className="no-drag flex h-6 items-center gap-1 rounded-md px-1.5 text-[11.5px] text-muted transition-colors hover:bg-fg/[0.05] hover:text-fg" onClick={() => setDraft(layout)}>
+        {/* The page's title, as on the other pages, with Customize beside it. */}
+        <div className="drag shrink-0">
+          <div className="mx-auto flex w-full max-w-[1040px] items-end justify-between gap-4 px-8 pb-5 pt-10">
+            <h1 className="truncate text-[24px] font-semibold tracking-tight">{t("nav.overview")}</h1>
+            {!editing && (
+              <button className="no-drag flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2 text-[12px] text-muted transition-colors hover:bg-fg/[0.05] hover:text-fg" onClick={() => setDraft(layout)}>
                 <LayoutDashboard size={13} /> {t("homecard.edit.start")}
               </button>
-            </div>
-          )}
+            )}
+          </div>
         </div>
         <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
           <div className="mx-auto flex w-full max-w-[1040px] flex-[1_0_auto] flex-col gap-3.5 px-8 pb-6">
-            {!shownIds.includes("connection") && <h1 className="sr-only">{t("nav.home")}</h1>}
             {editing && (
               <div className="card sticky top-0 z-30 flex shrink-0 flex-wrap items-center gap-2 px-4 py-2.5 shadow-sm">
                 <div className="min-w-0 flex-1">

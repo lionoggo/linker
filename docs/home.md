@@ -1,12 +1,12 @@
-# Home page
+# Overview page
 
-The home page of the desktop app and the LAN web UI is a set of cards that
+The Overview page (the home page) of the desktop app and the LAN web UI is a set of cards that
 people arrange themselves. This page says how that works for users and how
 to add a card.
 
 ## Arranging the home page
 
-Press **Customize** at the top right of Home. While arranging:
+Press **Customize** at the top right of Overview. While arranging:
 
 - drag a card by its bar to move it, or use the up and down arrows;
 - pick its width: one third, two thirds or the full row of the page's three

@@ -331,7 +331,7 @@ UI clients suppress codes already explained beside their controls (`preserve`,
 
 ## Migrate from another application
 
-Use **Migrate from Surge / Clash** on this page, in Home's first-run guide, or on Home's welcome screen. Detection
+Use **Migrate from Surge / Clash** on this page, in Overview's first-run guide, or on Overview's welcome screen. Detection
 is read-only and returns metadata rather than source contents. Preview before
 importing; the existing Surge/Clash import transaction saves one recovery point
 first. Dry runs, invalid previews and unchanged imports do not create recovery

@@ -1,6 +1,6 @@
 # Tunnel and route audit (macOS)
 
-Open **Settings → Tunnel audit**, or **Advanced → Tunnel audit**.
+Open **Tunnel audit** in the sidebar (under Tools), or **Settings → Tunnel audit**.
 The page runs a read-only check when opened; use **Check again** to refresh it. It does not stop another VPN, change routes,
 change DNS, resolve names, ping devices, or certify that every app is conflict-free.
 The page shows local addresses; use **Copy redacted report** before sharing it.

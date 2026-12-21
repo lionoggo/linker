@@ -104,7 +104,7 @@ var texts = map[string][3][2]string{
 	api.EvTaildropReceived: {{"File received", "{sender} sent {name} over the tailnet."}, {"收到文件", "{sender} 通过 tailnet 发来了 {name}。"}, {"收到檔案", "{sender} 透過 tailnet 傳來了 {name}。"}},
 	api.EvTailnetLogin:     {{"Tailnet login needed", "Log in to the tailnet to reach its devices."}, {"tailnet 需要登录", "登录 tailnet 后才能访问其中的设备。"}, {"tailnet 需要登入", "登入 tailnet 後才能存取其中的裝置。"}},
 	api.EvMemoryHigh:       {{"Linker is using a lot of memory", "Linker's processes use {memory}. Restarting Linker gives it back."}, {"Linker 占用内存过高", "Linker 的进程共占用 {memory}，重启 Linker 可以释放。"}, {"Linker 佔用記憶體過高", "Linker 的程序共佔用 {memory}，重新啟動 Linker 可以釋放。"}},
-	api.EvMemoryGrowing:    {{"Linker's memory keeps rising", "From {from} to {to} in {minutes} minutes. The home page's performance card shows more."}, {"Linker 内存持续上涨", "{minutes} 分钟内从 {from} 涨到 {to}，首页的性能卡片里可以看详情。"}, {"Linker 記憶體持續上漲", "{minutes} 分鐘內從 {from} 漲到 {to}，首頁的效能卡片裡可以看詳情。"}},
+	api.EvMemoryGrowing:    {{"Linker's memory keeps rising", "From {from} to {to} in {minutes} minutes. The Overview page's performance card shows more."}, {"Linker 内存持续上涨", "{minutes} 分钟内从 {from} 涨到 {to}，概览页的性能卡片里可以看详情。"}, {"Linker 記憶體持續上漲", "{minutes} 分鐘內從 {from} 漲到 {to}，總覽頁的效能卡片裡可以看詳情。"}},
 }
 
 // Text is the title and body of a notification in lang.

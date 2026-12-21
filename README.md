@@ -99,7 +99,7 @@ Keep subscription URLs, node credentials and API tokens private.
 | Windows | `%AppData%\linker` |
 | Linux | `~/.config/linker` |
 
-Set `LINKER_HOME` or pass `--home` to use a different directory. The desktop app runs the daemon in-process; closing its window leaves it running. Quit from the menu bar or tray when you intend to stop it. Opened at login, it starts silently in the menu bar or tray (Settings, **Start silently at login**). **Free the window when closed** (Settings) makes closing the window give back the memory its page uses, about 300 MB, leaving only the tray icon and the proxy; the window is built again when you open it. The menu-bar (tray) menu also switches the mode, the system proxy, enhanced mode and the main groups' lines (with their latency), shows the speed, and copies a terminal proxy command. On Windows, right-clicking Linker's taskbar icon (or its pinned icon) shows a jump list with the same everyday commands: Rule, Global and Direct mode, Open Linker and Quit Linker; see [Windows jump list](docs/windows-build.md#taskbar-jump-list).
+Set `LINKER_HOME` or pass `--home` to use a different directory. The desktop app runs the daemon in-process; closing its window leaves it running. Quit from the menu bar or tray when you intend to stop it. Opened at login, it starts silently in the menu bar or tray (Settings, **Start silently at login**). **Free the window when closed** (Settings) makes closing the window give back the memory its page uses, about 300 MB, leaving only the tray icon and the proxy; the window is built again when you open it. The menu-bar (tray) menu also switches the outbound mode, the system proxy and enhanced mode, lists every policy group with the line it uses (pick one in a select group; an automatic group shows its members' latency), shows the speed, and copies a terminal proxy command. On Windows, right-clicking Linker's taskbar icon (or its pinned icon) shows a jump list with the same everyday commands: Rule, Global and Direct mode, Open Linker and Quit Linker; see [Windows jump list](docs/windows-build.md#taskbar-jump-list).
 
 The system proxy covers apps that honor it (on Linux, Linker sets it on GNOME-family desktops and KDE Plasma; elsewhere set it by hand or use enhanced mode). The [macOS enhanced mode on main](docs/enhanced-mode.md) uses a virtual network interface (TUN) to route traffic from apps that ignore the system proxy; it installs a privileged helper and requires administrator approval. This is separate from the browser extension's profile routing.
 
@@ -164,7 +164,7 @@ This is **best-effort session guarding, not a zero-leak firewall**. Manually ope
 | [linker:// links](docs/links.md) | Switch modes, choose lines and open pages from Shortcuts, AppleScript, Raycast, Alfred or a script. |
 | [Tunnel and route audit (macOS)](docs/network-audit.md) | Read-only routing/DNS observations, change records and recovery limits. |
 | [Appearance](docs/appearance.md) | Light and dark, the accent colours, their contrast, and where the choice is kept. |
-| [Home page](docs/home.md) | Arrange the cards on Home, and how to add a new card. |
+| [Overview page](docs/home.md) | Arrange the cards on Overview, and how to add a new card. |
 | [Terminology](docs/terminology.md) | The words the app uses, in English, Simplified and Traditional Chinese. |
 | [Browser extension](browser-extension/README.md) | Install, configure and test the launcher. |
 | [Architecture guide](docs/architecture.md) | Current processes, control plane, core selection, Helper and data flows. |

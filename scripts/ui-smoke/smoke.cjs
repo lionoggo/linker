@@ -314,7 +314,6 @@ async function namedDNS(browser, base, api, shots) {
     await ctx.route("**/*", (r) => new URL(r.request().url()).origin === base ? r.continue() : r.abort());
     await ctx.addInitScript(() => {
       localStorage.setItem("linker.lang", "en");
-      localStorage.setItem("linker.advanced", "1");
       localStorage.setItem("linker.onboarding", "done");
     });
     const page = await ctx.newPage();
@@ -479,7 +478,6 @@ async function newPage(browser, base, theme, width, where) {
     ([th]) => {
       localStorage.setItem("linker.theme", th);
       localStorage.setItem("linker.lang", "en");
-      localStorage.setItem("linker.advanced", "1");
     },
     [theme],
   );
@@ -523,7 +521,7 @@ function windowScroll(page) {
   });
 }
 
-// sidebarShots saves the sidebar with Advanced open, in Chinese, light and
+// sidebarShots saves the sidebar, in Chinese, light and
 // dark, for reviewing its layout by eye.
 async function sidebarShots(browser, base, shots) {
   for (const theme of THEMES) {
@@ -531,7 +529,6 @@ async function sidebarShots(browser, base, shots) {
     await ctx.addInitScript(([th]) => {
       localStorage.setItem("linker.theme", th);
       localStorage.setItem("linker.lang", "zh");
-      localStorage.setItem("linker.advanced", "1");
     }, [theme]);
     const page = await ctx.newPage();
     await page.goto(`${base}/#rules`);
@@ -818,11 +815,22 @@ async function interactions(browser, base, api, shots) {
       }
     });
 
-    await step(page, problems, shots, "sidebar: Advanced opens into labelled groups", async () => {
+    await step(page, problems, shots, "sidebar: one level of labelled groups, Settings pinned with the state", async () => {
       await go("home");
-      for (const label of ["Monitoring", "Configuration"]) {
-        if (!(await page.locator(`aside nav[aria-label="${label}"]`).count())) throw new Error(`no ${label} group`);
+      const want = { Proxy: "Lines,Rules,Devices", Activity: "Requests,Data usage,Logs", Configuration: "Profile,Backup & restore" };
+      for (const [label, items] of Object.entries(want)) {
+        const got = await page.locator(`aside nav [role=group][aria-label="${label}"] button`).evaluateAll((bs) => bs.map((b) => b.innerText.trim().split("\n")[0]).join(","));
+        if (got !== items) throw new Error(`${label}: ${got}`);
       }
+      if (!(await page.locator('aside nav [role=group][aria-label="Tools"] button', { hasText: "Diagnostics" }).count())) throw new Error("no Diagnostics under Tools");
+      if (await page.locator("aside button", { hasText: /^Advanced$/ }).count()) throw new Error("Advanced still folds pages away");
+      if (!/^(Connected|Not connected|Direct mode)/.test((await page.locator("aside [data-sidebar-status]").innerText()).trim())) throw new Error("no connection state at the bottom");
+      if ((await page.locator("main h1").innerText()) !== "Overview") throw new Error("Overview has no title");
+      await page.keyboard.press("ControlOrMeta+,");
+      await page.getByRole("heading", { name: "Settings", exact: true }).waitFor();
+      if ((await page.locator('aside [aria-current=page]').innerText()).trim() !== "Settings") throw new Error("Settings is not current after ⌘,");
+      await page.keyboard.press("ControlOrMeta+7");
+      await page.getByRole("heading", { name: "Logs", exact: true }).waitFor();
       // Subscriptions and Policy groups are tabs of the Lines page now.
       for (const gone of ["Policy groups", "Subscriptions"]) {
         if (await page.locator("aside nav button", { hasText: gone }).count()) throw new Error(`${gone} is still in the sidebar`);
@@ -832,7 +840,7 @@ async function interactions(browser, base, api, shots) {
     await step(page, problems, shots, "short window: the sidebar scrolls, the window does not", async () => {
       await page.setViewportSize({ width: 1100, height: 560 });
       await go("home");
-      const last = page.locator("aside nav button").last();
+      const last = page.locator("aside .sidebar-scroll nav button").last();
       await last.scrollIntoViewIfNeeded();
       await last.click();
       await page.waitForSelector("main h1");
@@ -2586,7 +2594,6 @@ async function languageAndKeys(browser, base, api, shots) {
     const ctx = await browser.newContext({ viewport: { width: 1100, height: 800 } });
     await ctx.addInitScript(([l]) => {
       localStorage.setItem("linker.lang", l);
-      localStorage.setItem("linker.advanced", "1");
       localStorage.setItem("linker.onboarding", "done");
     }, [lang]);
     const page = await ctx.newPage();
@@ -2638,7 +2645,7 @@ async function languageAndKeys(browser, base, api, shots) {
       const entry = await page.locator("aside button", { hasText: "Tunnel audit" }).count();
       if (features.network_audit === false) {
         if (entry) throw new Error("the sidebar shows Tunnel audit where it is not offered");
-        if (!(await page.locator("aside [aria-current=page]", { hasText: "Home" }).count())) throw new Error("#audit did not go back to Home");
+        if (!(await page.locator("aside [aria-current=page]", { hasText: "Overview" }).count())) throw new Error("#audit did not go back to Overview");
       } else if (!entry) throw new Error("the sidebar hides Tunnel audit where it is offered");
     });
     await step(page, problems, shots, "Linker stops answering mid-session: the offline screen shows retries, then recovers", async () => {
