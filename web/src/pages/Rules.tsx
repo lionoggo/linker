@@ -1,43 +1,17 @@
-import { changeText } from "../errors";
-import { useEffect, useRef, useState } from "react";
-import { AlertCircle, ArrowRight, ChevronDown, ChevronUp, FlaskConical, GripVertical, Layers, Loader2, Lock, Pencil, Plus, Trash2, X } from "lucide-react";
-import { api, type Explanation, type OverrideRule, type Rule, type RuleSource, type RuleTypes } from "../api";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { AlertCircle, ChevronDown, ChevronUp, FlaskConical, GripVertical, Layers, Loader2, Pencil, Plus, Trash2, X, ArrowRight, Search } from "lucide-react";
+import { api, type EffectiveRule, type Explanation, type Rule, type RuleEditRequest, type RuleSample, type RuleSource, type RuleTypes } from "../api";
 import { useApp } from "../state";
 import { useT, type T } from "../i18n";
 import { PageHeader, PageLoad, usePoll, useToast } from "../components/ui";
 import { RuleEditor } from "../components/RuleEditor";
-import { TemporaryRules } from "../components/TemporaryRules";
-import { Modules } from "../components/Modules";
-import { RuleSets } from "../components/RuleSets";
-import { EditOverride, OverrideMark } from "../components/Overrides";
-
-// Rule types read as quiet pills; a small dot tells the families apart.
-const dot: Record<string, string> = {
-  MATCH: "bg-fg/40",
-  "PROCESS-NAME": "bg-accent2",
-  "PROCESS-PATH": "bg-accent2",
-  "IN-USER": "bg-accent2",
-  GEOIP: "bg-good",
-  GEOSITE: "bg-good",
-  "RULE-SET": "bg-good",
-  "IP-CIDR": "bg-warn",
-  "SRC-IP-CIDR": "bg-warn",
-  AND: "bg-fg/60",
-  OR: "bg-fg/60",
-  NOT: "bg-fg/60",
-};
-
-function SourceTag({ source, t }: { source?: RuleSource; t: T }) {
-  if (!source || source === "manual" || source === "final") return null;
-  return (
-    <span className="ml-2 inline-flex shrink-0 items-center rounded border border-line px-1 py-px text-[10px] font-medium leading-none text-muted" title={t(`rules.srcHint.${source}`)}>
-      {t(`rules.src.${source}`)}
-    </span>
-  );
-}
+import { RuleChange } from "../components/RuleChange";
+import { RuleLists } from "../components/RuleLists";
+import { EditOverride } from "../components/Overrides";
+import { takeRuleNavigation, type RuleNavigation } from "../rule-navigation";
 
 // RuleTest asks the daemon which rule a website, IP, app or port would hit.
-function RuleTest({ onResult }: { onResult: (ex?: Explanation) => void }) {
+function RuleTest({ onResult, numberOf, revision }: { onResult: (ex?: Explanation) => void; numberOf: (ex: Explanation) => number | undefined; revision: string }) {
   const { t } = useT();
   const [host, setHost] = useState("");
   const [app, setApp] = useState("");
@@ -45,30 +19,40 @@ function RuleTest({ onResult }: { onResult: (ex?: Explanation) => void }) {
   const [busy, setBusy] = useState(false);
   const [ex, setEx] = useState<Explanation>();
   const [err, setErr] = useState<string>();
+  const generation = useRef(0);
+  useEffect(() => {
+    generation.current++;
+    setEx(undefined); setErr(undefined); setBusy(false); onResult(undefined);
+  }, [revision]); // eslint-disable-line react-hooks/exhaustive-deps
   const run = async () => {
     const h = host.trim().replace(/^[a-z]+:\/\//i, "").split(/[/?#]/)[0];
     if (!h) return;
+    const id = ++generation.current;
     setBusy(true);
     try {
       const r = await api.explain(h, app.trim(), Number(port) || undefined);
+      if (id !== generation.current) return;
       setEx(r);
       setErr(undefined);
       onResult(r);
     } catch (e) {
+      if (id !== generation.current) return;
       setEx(undefined);
       setErr(e instanceof Error ? e.message : String(e));
       onResult(undefined);
     } finally {
-      setBusy(false);
+      if (id === generation.current) setBusy(false);
     }
   };
   const clear = () => {
+    generation.current++;
+    setBusy(false);
     setEx(undefined);
     setErr(undefined);
     onResult(undefined);
   };
   return (
-    <div className="card mb-4 p-3">
+    <div className="card p-3" data-rule-test>
       <form
         className="flex flex-wrap items-center gap-2"
         onSubmit={(e) => {
@@ -85,7 +69,7 @@ function RuleTest({ onResult }: { onResult: (ex?: Explanation) => void }) {
         </button>
       </form>
       {(ex || err) && (
-        <div className="mt-2.5 flex items-start gap-2 rounded-lg bg-fg/[0.03] px-3 py-2 text-[12.5px]">
+        <div className="mt-2.5 flex items-start gap-2 rounded-lg bg-fg/[0.03] px-3 py-2 text-[12.5px]" data-rule-test-result>
           <div className="min-w-0 flex-1">
             {err ? (
               <span className="text-bad">{err}</span>
@@ -94,7 +78,7 @@ function RuleTest({ onResult }: { onResult: (ex?: Explanation) => void }) {
                 <div className="flex flex-wrap items-center gap-1.5">
                   <span className="text-muted">
                     {ex.rule_index !== undefined
-                      ? t("rules.test.hit", { n: ex.rule_index })
+                      ? t("rules.test.hit", { n: numberOf(ex) ?? ex.rule_index + 1 })
                       : ex.layer?.startsWith("module:")
                         ? t("rules.test.module", { name: ex.layer.slice("module:".length) })
                         : ex.layer?.startsWith("override:")
@@ -130,279 +114,124 @@ function RuleTest({ onResult }: { onResult: (ex?: Explanation) => void }) {
   );
 }
 
+interface Entry extends EffectiveRule { ordinal: number }
+
+const typeTones: Record<string, string> = {
+  "PROCESS-NAME": "bg-accent2", "PROCESS-PATH": "bg-accent2", "IN-USER": "bg-accent2",
+  GEOIP: "bg-good", GEOSITE: "bg-good", "RULE-SET": "bg-good", "IP-CIDR": "bg-warn", "SRC-IP-CIDR": "bg-warn",
+  AND: "bg-fg/60", OR: "bg-fg/60", NOT: "bg-fg/60", MATCH: "bg-fg/40",
+};
+
+function SourceTag({ source, t }: { source?: RuleSource; t: T }) {
+  if (!source || source === "manual" || source === "final") return null;
+  return <span className="shrink-0 rounded border border-line px-1 py-px text-[10px] text-muted" title={t(`rules.srcHint.${source}`)}>{t(`rules.src.${source}`)}</span>;
+}
+
 export default function Rules() {
   const { refresh } = useApp();
   const toast = useToast();
   const { t } = useT();
   const { data, error, reload } = usePoll(api.rules, 10000);
   const [types, setTypes] = useState<RuleTypes>();
-  const [editing, setEditing] = useState<{ rule?: Rule; index?: number }>();
+  const [editing, setEditing] = useState<{ rule?: Rule; index?: number; sample?: RuleSample }>();
+  const [change, setChange] = useState<RuleEditRequest>();
+  const [sources, setSources] = useState<{ source?: string }>();
+  const [override, setOverride] = useState<string>();
+  const [query, setQuery] = useState("");
+  const [showRemoved, setShowRemoved] = useState(true);
   const [drag, setDrag] = useState<number>();
   const [over, setOver] = useState<number>();
-  const [hit, setHit] = useState<number>();
-  // An override's rule the test matched (its index in overrides).
-  const [ovrHit, setOvrHit] = useState<number>();
-  const [override, setOverride] = useState<string>();
-  const rowRefs = useRef<Record<string, HTMLTableRowElement | null>>({});
-
-  const rules = data?.rules ?? [];
-  // Rules overrides add are shown in their place, read only: they are
-  // edited in their override (Subscriptions › Overrides).
-  const ovr = data?.overrides ?? [];
-  const ovrBefore = (i: number) => ovr.map((r, k) => [r, k] as const).filter(([r]) => r.before === i);
-  const devices = (() => {
-    let n = 0;
-    while (n < rules.length && rules[n].source === "device") n++;
-    return n;
-  })();
-  const movable = rules.filter((r) => r.type !== "MATCH").length;
-  // Device rules move among themselves; other rules stay below them.
-  const range = (i: number): [number, number] => (i < devices ? [0, devices - 1] : [devices, movable - 1]);
-
-  const openEditor = async (e: { rule?: Rule; index?: number }) => {
-    try {
-      setTypes(await api.ruleTypes());
-      setEditing(e);
-    } catch (err) {
-      toast.fail(err);
+  const [hit, setHit] = useState<Explanation>();
+  const [testVersion, setTestVersion] = useState(0);
+  const [navigation, setNavigation] = useState<RuleNavigation>();
+  const refs = useRef<Record<string, HTMLTableRowElement | null>>({});
+  const raw = data?.rules ?? [];
+  const entries = useMemo(() => {
+    const all: EffectiveRule[] = data?.effective ? [...data.effective] : raw.map((r, index) => ({ ...r, index }));
+    if (showRemoved || query.trim()) for (const [index, r] of raw.entries()) {
+      if (!r.removed_by || all.some((e) => e.index === index)) continue;
+      const at = all.findIndex((e) => e.index !== undefined && e.index > index);
+      all.splice(at < 0 ? all.length : at, 0, { ...r, index });
     }
+    let ordinal = 0;
+    return all.map((e): Entry => ({ ...e, ordinal: e.removed_by ? 0 : ++ordinal }));
+  }, [data, showRemoved, query]); // eslint-disable-line react-hooks/exhaustive-deps
+  const matches = (r: Rule) => {
+    const q = query.trim().toLowerCase();
+    return !q || [r.value, r.line, r.policy].some((v) => v?.toLowerCase().includes(q)) || (r.type === "DOMAIN-SUFFIX" && q.endsWith("." + r.value?.toLowerCase()));
   };
-
+  const visible = entries.filter(matches);
+  const source = (layer: string) => {
+    if (layer.startsWith("override:")) setOverride(layer.slice(9));
+    else setSources({ source: layer });
+  };
+  const open = async (value: { rule?: Rule; index?: number; sample?: RuleSample }) => {
+    try { setTypes(await api.ruleTypes()); setEditing(value); }
+    catch (e) { toast.fail(e); }
+  };
+  const done = () => { setHit(undefined); setTestVersion((v) => v + 1); reload(); refresh(); };
+  useEffect(() => { setHit(undefined); }, [data?.preview_base, data?.revision]);
   useEffect(() => {
-    if (hit !== undefined) rowRefs.current[hit]?.scrollIntoView({ block: "nearest", behavior: "smooth" });
-  }, [hit]);
+    const read = () => { const next = takeRuleNavigation(); if (next) setNavigation(next); };
+    read(); window.addEventListener("linker-rule-navigation", read);
+    return () => window.removeEventListener("linker-rule-navigation", read);
+  }, []);
   useEffect(() => {
-    if (ovrHit !== undefined) rowRefs.current[`o${ovrHit}`]?.scrollIntoView({ block: "nearest", behavior: "smooth" });
-  }, [ovrHit]);
-  const onTest = (ex?: Explanation) => {
-    setHit(ex?.rule_index);
-    const name = ex?.layer?.startsWith("override:") ? ex.layer.slice("override:".length) : undefined;
-    const k = name === undefined ? -1 : ovr.findIndex((r) => r.override === name && r.line === ex?.rule);
-    setOvrHit(k >= 0 ? k : undefined);
-  };
-
-  const typePill = (r: Rule) =>
-    r.error ? (
-      <span className="inline-flex items-center gap-1 text-[11px] font-medium text-bad">
-        <AlertCircle size={12} /> {t("rules.unreadable")}
-      </span>
-    ) : (
-      <span className="inline-flex items-center gap-1.5 rounded-md bg-fg/[0.05] px-1.5 py-0.5 font-mono text-[10.5px] font-medium tracking-tight text-fg/75">
-        <span className={`h-1.5 w-1.5 rounded-full ${dot[r.type] ?? "bg-accent"}`} />
-        {r.type}
-      </span>
-    );
-
-  // An override's rule: no number (the endpoints count only your rules),
-  // no drag, edit or remove; Edit opens its override.
-  const overrideRow = (r: OverrideRule, k: number) => (
-    <tr
-      key={`o${k}-${r.line}`}
-      ref={(el) => (rowRefs.current[`o${k}`] = el)}
-      data-override-rule={r.override}
-      className={`border-b border-line/60 last:border-0 ${ovrHit === k ? "bg-accent/[0.12] shadow-[inset_3px_0_0_rgb(var(--accent))]" : "bg-fg/[0.015]"}`}
-    >
-      <td className="w-12 px-4 py-1.5 text-muted">
-        <Layers size={11} className="text-muted/60" aria-label={t("ovr.mark.readOnly", { name: r.override })} />
-      </td>
-      <td className="whitespace-nowrap px-2 py-1.5">{typePill(r)}</td>
-      <td className="max-w-0 px-2 py-1.5">
-        <div className="flex min-w-0 items-center gap-2">
-          <span className="selectable max-w-[60%] shrink-0 truncate font-mono text-[12px]" title={r.error ? `${r.line}\n${r.error}` : (r.value ?? r.line)}>
-            {r.error ? r.line : (r.value ?? "")}
-          </span>
-          {r.no_resolve && <span className="shrink-0 text-[10px] text-muted">no-resolve</span>}
-          <OverrideMark text={t("ovr.mark.from", { name: r.override })} title={t("ovr.mark.readOnly", { name: r.override })} />
-        </div>
-      </td>
-      <td className="truncate whitespace-nowrap px-2 py-1.5 font-medium" title={r.policy}>{r.policy}</td>
-      <td className="whitespace-nowrap px-2 py-1.5 text-right">
-        <button
-          className="rounded px-1.5 py-0.5 text-[12px] text-accent2 hover:underline"
-          aria-label={t("ovr.mark.open", { name: r.override })}
-          title={t("ovr.mark.open", { name: r.override })}
-          onClick={() => setOverride(r.override)}
-          data-override-edit
-        >
-          {t("ovr.mark.edit")}
-        </button>
-      </td>
-    </tr>
-  );
-  const withOverrides = (r: Rule, i: number) => [...ovrBefore(i).map(([o, k]) => overrideRow(o, k)), row(r, i)];
-
-  const move = async (from: number, to: number) => {
-    const [lo, hi] = range(from);
-    if (from === to || to < lo || to > hi) return;
-    try {
-      await api.moveRule(from, to);
-      toast.ok(t("rules.moved", { n: to }));
-      setHit(undefined);
-      reload();
-    } catch (e) {
-      toast.fail(e);
+    if (!navigation || !data) return;
+    setNavigation(undefined);
+    if (navigation.revision === data.revision && navigation.layer) { source(navigation.layer); return; }
+    if (navigation.revision === data.revision && navigation.index !== undefined && raw[navigation.index]) {
+      open({ rule: raw[navigation.index], index: navigation.index, sample: navigation.sample }); return;
     }
-  };
+    setQuery(navigation.sample.host);
+    toast.info(t("ruleedit.changedRecord"));
+  }, [navigation, data]); // eslint-disable-line react-hooks/exhaustive-deps
+  const hitKey = (e: Entry) => e.layer ? `${e.layer}:${e.line}` : `own:${e.index}`;
+  const isHit = (e: Entry) => !!hit && e.line === hit.rule && (e.layer ? e.layer === hit.layer : !hit.layer && e.index === hit.rule_index);
+  useEffect(() => {
+    const row = entries.find(isHit);
+    if (row) refs.current[hitKey(row)]?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  }, [hit]); // eslint-disable-line react-hooks/exhaustive-deps
+  const devices = (() => { let n = 0; while (n < raw.length && raw[n].source === "device") n++; return n; })();
+  const range = (index: number): [number, number] => index < devices ? [0, devices - 1] : [devices, raw.length - 2];
+  const move = (from: number, to: number) => { const [lo, hi] = range(from); if (from !== to && to >= lo && to <= hi) setChange({ kind: "move", from, to }); };
+  const ruleNumbers = Object.fromEntries(entries.filter((r) => !r.layer && r.index !== undefined && r.ordinal > 0).map((r) => [r.index!, r.ordinal]));
+  return <>
+    <PageHeader title={t("rules.title")} subtitle={t("rules.subtitle")}>
+      <button className="btn-ghost" onClick={() => setSources({})} data-manage-rulelists><Layers size={14} />{t("ruleedit.manage")}</button>
+      <button className="btn-primary" onClick={() => open({})}><Plus size={14} />{t("rules.new")}</button>
+    </PageHeader>
+    <div className="shrink-0 px-10 pb-3"><RuleTest onResult={setHit} revision={`${data?.preview_base ?? data?.revision ?? ""}:${testVersion}`} numberOf={(ex) => entries.find((r) => ex.layer ? r.layer === ex.layer && r.line === ex.rule : !r.layer && r.index === ex.rule_index)?.ordinal} /></div>
+    <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-10 pb-6">
+      <div className="mb-3 flex shrink-0 flex-wrap items-center gap-3"><label className="relative min-w-[180px] flex-1"><Search size={14} className="absolute left-3 top-3 text-muted" /><input className="field w-full pl-9" value={query} onChange={(e) => setQuery(e.target.value)} placeholder={t("ruleedit.search")} aria-label={t("ruleedit.search")} /></label>{raw.some((r) => r.removed_by) && <label className="flex items-center gap-2 text-[11px] text-muted"><input type="checkbox" checked={showRemoved} onChange={(e) => setShowRemoved(e.target.checked)} aria-label={t("ruleedit.showRemoved")} />{t("ruleedit.showRemoved")}</label>}</div>
+      {!data ? <PageLoad error={error} onRetry={reload} /> : <div className="card shrink-0 overflow-hidden">
+        <table className="w-full table-fixed text-[13px]" data-rules-table><colgroup><col className="w-[60px]" /><col className="w-[125px]" /><col /><col className="w-[100px] lg:w-[130px]" /><col className="w-[74px] lg:w-[130px]" /></colgroup>
+          <thead><tr className="border-b border-line text-left"><th className="label px-3 py-2">#</th><th className="label px-2 py-2">{t("rules.type")}</th><th className="label px-2 py-2">{t("ruleedit.match")}</th><th className="label px-2 py-2">{t("ruleedit.outbound")}</th><th /></tr></thead>
+          <tbody>{visible.length === 0 && <tr><td colSpan={5} className="px-4 py-10 text-center text-[12px] text-muted">{t("ruleedit.noRules")}</td></tr>}{visible.map((r, n) => {
+            const own = r.index !== undefined && r.index >= 0 && !r.layer;
+            const fixed = r.type === "MATCH";
+            const [lo, hi] = range(r.index ?? -1);
+            const editSource = () => r.layer ? source(r.layer) : r.index !== undefined && open({ rule: raw[r.index], index: r.index });
+            const layerLabel = r.layer?.startsWith("override:") ? t("layer.override", { name: r.layer.slice(9) }) : r.layer?.startsWith("module:") ? t("layer.module", { name: r.layer.slice(7) }) : r.layer ? t("layer.temporary") : "";
+            return <tr key={`${hitKey(r)}:${n}`} ref={(el) => { refs.current[hitKey(r)] = el; }} data-rule-index={r.index} data-rule-hit={isHit(r) ? "" : undefined} data-layer={r.layer} data-override-rule={r.layer?.startsWith("override:") ? r.layer.slice(9) : undefined} data-removed-by={r.removed_by}
+              draggable={own && !fixed} onDragStart={() => setDrag(r.index)} onDragEnd={() => { setDrag(undefined); setOver(undefined); }}
+              onDragOver={(e) => { if (drag !== undefined && own && !fixed && r.index !== undefined) { const [dlo, dhi] = range(drag); if (r.index >= dlo && r.index <= dhi) { e.preventDefault(); setOver(r.index); } } }} onDrop={(e) => { e.preventDefault(); if (drag !== undefined && r.index !== undefined && own && !fixed) move(drag, r.index); setDrag(undefined); setOver(undefined); }}
+              onDoubleClick={editSource} className={`group border-b border-line/60 last:border-0 ${isHit(r) ? "bg-accent/10" : "hover:bg-fg/[0.025]"} ${over === r.index && drag !== undefined ? "shadow-[inset_0_2px_0_rgb(var(--accent))]" : ""}`}>
+              <td className="px-3 py-1.5 font-mono text-[11px] text-muted"><span className="flex items-center gap-2">{own && !fixed ? <GripVertical size={12} className="cursor-grab text-muted/50" /> : r.layer ? <Layers size={12} /> : <span className="w-3" />}{r.ordinal || "—"}</span></td>
+              <td className="px-2 py-1.5"><span className={`inline-flex items-center gap-1.5 rounded bg-fg/[0.04] px-1.5 py-0.5 font-mono text-[10.5px] ${r.removed_by ? "text-muted" : "text-fg/75"}`} title={r.type}><span className={`h-1.5 w-1.5 rounded-full ${typeTones[r.type] ?? "bg-accent"}`} />{r.type}</span></td>
+              <td className="px-2 py-1.5"><div className="flex min-w-0 items-center gap-2"><span className={`selectable min-w-0 truncate font-mono text-[12px] ${r.removed_by ? "text-muted line-through" : ""}`} title={r.error || r.line}>{r.type === "MATCH" ? t("rules.everythingElse") : r.value || r.line}</span>{r.no_resolve && <span className="shrink-0 text-[10px] text-muted" title={t("rules.noResolveHint")}>no-resolve</span>}{own && <SourceTag source={raw[r.index!]?.source} t={t} />}{r.layer && <button className="max-w-[40%] shrink-0 truncate text-[10px] text-accent2" title={r.layer} onClick={editSource}>{layerLabel}</button>}{r.removed_by && <button className="max-w-[50%] shrink-0 truncate text-[10px] text-accent2" onClick={() => setOverride(r.removed_by)}>{t("ovr.mark.removed", { name: r.removed_by })}</button>}</div>{r.error && <div className="mt-1 flex items-center gap-1 text-[11px] text-bad"><AlertCircle size={12} />{r.error}</div>}</td>
+              <td className="truncate px-2 py-1.5 text-[12px] font-medium" title={r.policy}>{(r.display_policy || r.policy) === "DIRECT" ? t("apps.direct") : (r.display_policy || r.policy) === "REJECT" ? t("sites.r.reject") : r.display_policy || r.policy}</td>
+              <td className="px-2 py-1.5 text-right"><button className="btn-icon" onClick={editSource} aria-label={own ? r.removed_by ? t("ruleedit.editInactive") : `${t("rules.editBtn")} ${r.ordinal}` : t("ruleedit.source")} data-override-edit={r.layer?.startsWith("override:") ? "" : undefined}><Pencil size={12} /></button>{own && !fixed && <><button className="btn-icon hidden lg:inline-flex" disabled={r.index! <= lo} onClick={() => move(r.index!, r.index! - 1)} aria-label={t("rules.up")}><ChevronUp size={12} /></button><button className="btn-icon hidden lg:inline-flex" disabled={r.index! >= hi} onClick={() => move(r.index!, r.index! + 1)} aria-label={t("rules.down")}><ChevronDown size={12} /></button><button className="btn-icon" onClick={() => setChange({ kind: "remove", index: r.index })} aria-label={`${t("rules.remove")} ${r.line}`}><Trash2 size={12} /></button></>}</td>
+            </tr>;
+          })}</tbody>
+        </table>
+        <p className="border-t border-line px-4 py-3 text-[11px] text-muted">{t("ruleedit.orderHint")}</p>
+      </div>}
 
-  const remove = async (i: number) => {
-    try {
-      toast.ok(changeText(await api.removeRule(i), t));
-      setHit(undefined);
-      reload();
-      refresh();
-    } catch (e) {
-      toast.fail(e);
-    }
-  };
-
-  const row = (r: Rule, i: number) => {
-    const fixed = r.type === "MATCH";
-    const [lo, hi] = range(i);
-    return (
-      <tr
-        key={`${i}-${r.line}`}
-        ref={(el) => (rowRefs.current[i] = el)}
-        draggable={!fixed}
-        onDragStart={(e) => {
-          setDrag(i);
-          e.dataTransfer.effectAllowed = "move";
-        }}
-        onDragOver={(e) => {
-          if (drag === undefined || fixed) return;
-          const [dlo, dhi] = range(drag);
-          if (i < dlo || i > dhi) return;
-          e.preventDefault();
-          setOver(i);
-        }}
-        onDragEnd={() => (setDrag(undefined), setOver(undefined))}
-        onDrop={(e) => {
-          e.preventDefault();
-          if (drag !== undefined) move(drag, i);
-          setDrag(undefined);
-          setOver(undefined);
-        }}
-        onDoubleClick={() => openEditor({ rule: r, index: i })}
-        data-removed-by={r.removed_by}
-        className={`group border-b border-line/60 last:border-0 ${hit === i ? "bg-accent/[0.12] shadow-[inset_3px_0_0_rgb(var(--accent))]" : r.error ? "bg-bad/[0.06]" : "hover:bg-fg/[0.02]"} ${
-          drag === i ? "opacity-40" : ""
-        } ${over === i && drag !== i ? (drag !== undefined && drag > i ? "shadow-[inset_0_2px_0_rgb(var(--accent))]" : "shadow-[inset_0_-2px_0_rgb(var(--accent))]") : ""}`}
-      >
-        <td className="w-12 px-4 py-1.5 font-mono text-[11px] text-muted">
-          <span className="flex items-center gap-1">
-            {fixed ? <Lock size={11} className="text-muted/50" aria-label={t("rules.finalFixed")} /> : <GripVertical size={12} className="cursor-grab text-muted/40 group-hover:text-muted" aria-hidden />}
-            {i}
-          </span>
-        </td>
-        <td className={`whitespace-nowrap px-2 py-1.5 ${r.removed_by ? "opacity-50" : ""}`}>{typePill(r)}</td>
-        <td className="max-w-0 px-2 py-1.5">
-          <div className="flex min-w-0 items-center">
-            <span className={`selectable truncate font-mono text-[12px] ${r.removed_by ? "max-w-[60%] shrink-0" : ""} ${r.removed_by ? "text-muted line-through" : ""}`} title={r.error ? `${r.line}\n${r.error}` : (r.value ?? r.line)}>
-              {r.error ? r.line : fixed ? <span className="font-sans text-muted">{t("rules.everythingElse")}</span> : (r.value ?? "")}
-            </span>
-            {r.no_resolve && <span className="ml-1.5 shrink-0 text-[10px] text-muted">no-resolve</span>}
-            <SourceTag source={r.source} t={t} />
-            {r.removed_by && (
-              <span className="ml-2 inline-flex min-w-[3.5rem] shrink-[4]">
-                <OverrideMark text={t("ovr.mark.removed", { name: r.removed_by })} title={t("ovr.mark.open", { name: r.removed_by })} onOpen={() => setOverride(r.removed_by)} />
-              </span>
-            )}
-          </div>
-          {r.error && <div className="truncate text-[11px] text-bad">{r.error}</div>}
-        </td>
-        <td className={`truncate whitespace-nowrap px-2 py-1.5 font-medium ${r.removed_by ? "text-muted line-through" : ""}`} title={r.policy}>{r.policy}</td>
-        <td className="whitespace-nowrap px-2 py-1.5 text-right">
-          <button className="btn-icon opacity-0 focus:opacity-100 group-hover:opacity-100" aria-label={`${t("rules.editBtn")} ${i}`} title={t("rules.editBtn")} onClick={() => openEditor({ rule: r, index: i })}>
-            <Pencil size={12} />
-          </button>
-          {!fixed && (
-            <>
-              <button className="btn-icon hidden opacity-0 focus:opacity-100 group-hover:opacity-100 disabled:invisible lg:inline-flex" disabled={i <= lo} aria-label={t("rules.up")} title={t("rules.up")} onClick={() => move(i, i - 1)}>
-                <ChevronUp size={13} />
-              </button>
-              <button className="btn-icon hidden opacity-0 focus:opacity-100 group-hover:opacity-100 disabled:invisible lg:inline-flex" disabled={i >= hi} aria-label={t("rules.down")} title={t("rules.down")} onClick={() => move(i, i + 1)}>
-                <ChevronDown size={13} />
-              </button>
-              <button className="btn-icon opacity-0 focus:opacity-100 group-hover:opacity-100" aria-label={`${t("rules.remove")} ${r.line}`} title={t("rules.remove")} onClick={() => remove(i)}>
-                <Trash2 size={13} />
-              </button>
-            </>
-          )}
-        </td>
-      </tr>
-    );
-  };
-
-  const section = (label: string, hint: string) => (
-    <tr className="border-b border-line/60 bg-fg/[0.025]">
-      <td colSpan={5} className="px-4 py-1.5">
-        <span className="label">{label}</span>
-        <span className="ml-2 text-[11.5px] text-muted">{hint}</span>
-      </td>
-    </tr>
-  );
-
-  return (
-    <>
-      <PageHeader title={t("rules.title")} subtitle={t("rules.subtitle")}>
-        <button className="btn-primary" onClick={() => openEditor({})}>
-          <Plus size={14} /> {t("rules.new")}
-        </button>
-      </PageHeader>
-      <div className="flex-1 overflow-y-auto px-10 pb-10">
-        <RuleTest onResult={onTest} />
-        <TemporaryRules onChanged={reload} />
-        <Modules onChanged={reload} />
-
-        {!data ? (
-          <PageLoad error={error} onRetry={reload} />
-        ) : (
-          <div className="card overflow-hidden">
-            <table className="w-full table-fixed text-[13px]">
-              <colgroup>
-                <col className="w-14" />
-                <col className="w-[128px]" />
-                <col />
-                <col className="w-[96px] lg:w-[120px]" />
-                <col className="w-[76px] lg:w-[132px]" />
-              </colgroup>
-              <thead>
-                <tr className="border-b border-line text-left">
-                  <th className="label px-4 py-2">#</th>
-                  <th className="label px-2 py-2">{t("rules.type")}</th>
-                  <th className="label px-2 py-2">{t("rules.value")}</th>
-                  <th className="label px-2 py-2">{t("rules.policy")}</th>
-                  <th />
-                </tr>
-              </thead>
-              <tbody>
-                {devices > 0 && section(t("rules.sec.devices"), t("rules.sec.devicesHint"))}
-                {rules.slice(0, devices).map((r, i) => withOverrides(r, i))}
-                {devices > 0 && (rules.length > devices || ovr.some((o) => o.before >= devices)) && section(t("rules.sec.rules"), t("rules.sec.rulesHint"))}
-                {rules.slice(devices).map((r, i) => withOverrides(r, i + devices))}
-                {ovrBefore(rules.length).map(([o, k]) => overrideRow(o, k))}
-              </tbody>
-            </table>
-          </div>
-        )}
-        <p className="mt-3 text-[12px] text-muted">{t("rules.footHint")}</p>
-        <RuleSets onChanged={reload} />
-      </div>
-      {override && <EditOverride name={override} onClose={() => setOverride(undefined)} onSaved={() => (reload(), refresh())} />}
-      {editing && types && (
-        <RuleEditor
-          rule={editing.rule}
-          index={editing.index}
-          types={types}
-          onClose={() => setEditing(undefined)}
-          onSaved={(summary) => {
-            toast.ok(summary);
-            setEditing(undefined);
-            setHit(undefined);
-            reload();
-            refresh();
-          }}
-        />
-      )}
-    </>
-  );
+    </div>
+    {editing && types && <RuleEditor rule={editing.rule} index={editing.index} inactive={!!editing.rule?.removed_by} ordinal={entries.find((r) => !r.layer && r.index === editing.index)?.ordinal} sample={editing.sample} rules={raw} ruleNumbers={ruleNumbers} types={types} onClose={() => setEditing(undefined)} onSaved={done} onSource={source} />}
+    {change && <RuleChange edit={change} rules={raw} onClose={() => setChange(undefined)} onSaved={done} />}
+    {sources && <RuleLists source={sources.source} onClose={() => setSources(undefined)} onChanged={done} />}
+    {override && <EditOverride name={override} onClose={() => setOverride(undefined)} onSaved={done} />}
+  </>;
 }

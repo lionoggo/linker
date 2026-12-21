@@ -22,7 +22,7 @@ func TestRuleTypesThroughCLIAndAPI(t *testing.T) {
 	if len(ex.Uncertain) != 1 || !strings.Contains(ex.Uncertain[0].Note, "protocol") {
 		t.Fatalf("missing protocol %+v", ex)
 	}
-	h.ok(&ch, "rule", "add", "--rule", "IP-ASN,13335,DIRECT")
+	h.ok(&ch, "rule", "add", "--rule", "IP-ASN,13335,DIRECT", "--position", "0")
 	if len(ch.Warnings) == 0 {
 		t.Fatal("missing ASN data should warn while accepting profile")
 	}

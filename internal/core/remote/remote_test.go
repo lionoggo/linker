@@ -184,3 +184,24 @@ func TestLogRingBounds(t *testing.T) {
 		t.Fatal("two rings share a boot")
 	}
 }
+
+type stopCore struct {
+	core.Core
+	stops, forced *int
+}
+
+func (c stopCore) Stop() error      { *c.stops++; return nil }
+func (c stopCore) ForceStop() error { *c.forced++; return nil }
+
+// /stop stops the usual way; with Force it asks a core that can for a
+// forced stop. An empty body (an older client) is a plain stop.
+func TestStopForce(t *testing.T) {
+	var stops, forced int
+	c := serve(t, Handler(stopCore{stops: &stops, forced: &forced}))
+	if err := c.Stop(); err != nil || stops != 1 || forced != 0 {
+		t.Fatalf("stop: %v, stops %d, forced %d", err, stops, forced)
+	}
+	if err := c.ForceStop(); err != nil || stops != 1 || forced != 1 {
+		t.Fatalf("force stop: %v, stops %d, forced %d", err, stops, forced)
+	}
+}

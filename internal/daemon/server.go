@@ -120,6 +120,9 @@ func routes(s *Service) http.Handler {
 		if req.DryRun {
 			return s.StopPreview(), nil
 		}
+		if req.Force {
+			return s.ForceStop()
+		}
 		return s.Stop()
 	})
 	h("POST /v1/profile/backup", func(r *http.Request) (any, error) {
@@ -672,6 +675,20 @@ func routes(s *Service) http.Handler {
 		}
 		return s.CheckRule(req), nil
 	})
+	h("POST /v1/rules/preview", func(r *http.Request) (any, error) {
+		var req api.RuleEdit
+		if err := decode(r, &req); err != nil {
+			return nil, err
+		}
+		return s.PreviewRuleEdit(req)
+	})
+	h("POST /v1/rules/apply", func(r *http.Request) (any, error) {
+		var req api.RuleEditApply
+		if err := decode(r, &req); err != nil {
+			return nil, err
+		}
+		return s.ApplyRuleEdit(req)
+	})
 	h("POST /v1/rules/update", func(r *http.Request) (any, error) {
 		var req api.RuleUpdate
 		if err := decode(r, &req); err != nil {
@@ -991,14 +1008,14 @@ func Run(ctx context.Context, s *Service, opt RunOptions) error {
 	select {
 	case <-ctx.Done():
 	case err := <-errc:
-		s.Shutdown()
-		return err
+		return errors.Join(err, s.Shutdown())
 	}
 	sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	_ = srv.Shutdown(sctx)
-	s.Shutdown()
-	return nil
+	if err := srv.Shutdown(sctx); err != nil {
+		log.Printf("linkerd: API shutdown: %v", err)
+	}
+	return s.Shutdown()
 }
 
 // logQuery reads GET /v1/logs's parameters.

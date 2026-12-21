@@ -52,7 +52,7 @@ func restoreProfileBackup(ctx context.Context, e *Env) (any, error) {
 	if e.Str("preview") != "" {
 		return nil, &api.Error{Code: api.CodeBadRequest, Message: "--preview is used with --apply"}
 	}
-	req := api.RestorePreviewRequest{BackupID: e.Str("backup"), ExpectRevision: e.Str("expect-revision")}
+	req := api.RestorePreviewRequest{BackupID: e.Str("backup"), ExpectRevision: e.Str("expect-revision"), ExpectBase: e.Str("expect-base")}
 	if path := e.Str("file"); path != "" {
 		if path == "-" {
 			return nil, &api.Error{Code: api.CodeBadRequest, Message: "restore expects a file path", Suggestion: "use --file <path>"}

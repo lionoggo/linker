@@ -279,8 +279,7 @@ func match(rule profile.Rule, req Request) (string, string) {
 		if req.Process == "" {
 			return "no-match", "no process given"
 		}
-		return b(strings.EqualFold(filepath.Base(req.Process), rule.Value) ||
-			strings.EqualFold(strings.TrimSuffix(filepath.Base(req.Process), ".exe"), strings.TrimSuffix(rule.Value, ".exe")))
+		return b(filepath.Base(req.Process) == rule.Value)
 	case profile.RuleProcessPath:
 		return b(req.Process != "" && req.Process == rule.Value)
 	case profile.RuleDstPort, profile.RuleSrcPort:

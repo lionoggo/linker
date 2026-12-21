@@ -61,6 +61,7 @@ export interface GroupSwitch {
 export interface SystemProxy {
   enabled: boolean;
   server?: string;
+  owned?: boolean; // Linker set it (another app's proxy is enabled but not owned)
 }
 
 export interface Status {
@@ -83,6 +84,7 @@ export interface Status {
   via?: Record<string, string>; // proxy chains: node -> node or group it connects through
   tun?: boolean; // enhanced mode
   helper?: "ready" | "outdated" | "missing" | ""; // the Linker Helper enhanced mode needs
+  helper_update?: boolean; // a ready helper from another Linker release: an update is offered
   // Set when this Linker cannot install the helper itself (CLI daemon, Linux):
   // the command a person runs, and whether it installs a service or keeps running.
   helper_setup?: { command: string; mode: "install" | "run" };
@@ -90,7 +92,7 @@ export interface Status {
   network_policy?: string; // the network policy in force (it may set mode)
   // Optional parts this platform offers: unlock (service checks) is false
   // in the phone apps and absent from Linkers that do not have it.
-  features?: { network_audit: boolean; platform?: string; auto_backup?: boolean; unlock?: boolean };
+  features?: { network_audit: boolean; platform?: string; auto_backup?: boolean; unlock?: boolean; tailscale?: boolean };
   // The current subscription: the one source the main group takes lines
   // from ("profile", "subscription:<name>"); absent otherwise. Several
   // sources in use show as sources[].enabled.
@@ -134,6 +136,7 @@ export interface Change {
   applied: boolean;
   revision: string;
   reloaded: boolean;
+  changed?: boolean;
   summary: string;
   summary_code?: string; // what it did, for translation (docs/api.md, summary codes)
   summary_args?: Record<string, string>;
@@ -141,6 +144,7 @@ export interface Change {
   selected?: { group: string; member: string }; // a line the change picked on its own
   backup_id?: string; // the recovery point saved just before the change: what Undo restores
   backup_at?: string;
+  changes?: { action: string; kind: string; name: string }[];
 }
 
 export interface StartIssue {
@@ -181,7 +185,7 @@ export interface Rule {
   no_resolve?: boolean;
   line: string;
   conditions?: Rule[]; // AND, OR, NOT: their parts (rules without policy)
-  source?: RuleSource; // which page wrote it
+  source?: RuleSource; // inferred role of the condition
   error?: string; // set when Linker cannot read the line
   removed_by?: string; // an override deletes it from the rules in force
 }
@@ -210,6 +214,77 @@ export interface RuleTypes {
   policies: string[]; // DIRECT, REJECT, groups, nodes
   groups: string[];
   rule_sets: string[];
+  categories?: { id: string; matches: string[] }[];
+}
+
+export interface EffectiveRule extends Rule {
+  index?: number;
+  layer?: string;
+  display_policy?: string;
+}
+
+export interface RuleList {
+  revision: string;
+  preview_base?: string;
+  rules: Rule[];
+  overrides?: OverrideRule[];
+  effective?: EffectiveRule[];
+}
+
+export interface RuleSample {
+  host: string;
+  process?: string;
+  port?: number;
+  network?: string;
+  ips?: string[];
+}
+
+export interface RuleEditRequest {
+  kind: "add" | "update" | "move" | "remove" | "category";
+  rule?: string;
+  index?: number;
+  position?: number;
+  before_rule?: string;
+  from?: number;
+  to?: number;
+  category?: string;
+  policy?: string;
+  sample?: RuleSample;
+}
+
+export interface RuleShadow {
+  kind: "covered" | "removed";
+  rule: string;
+  index?: number;
+  ordinal?: number;
+  layer?: string;
+  position?: number;
+}
+
+export interface RuleEditPreview {
+  preview_id: string;
+  expires_at: string;
+  revision: string;
+  kind: RuleEditRequest["kind"];
+  rule?: Rule;
+  index: number;
+  ordinal?: number;
+  changed: boolean;
+  can_apply: boolean;
+  shadow?: RuleShadow;
+  impacts: { host: string; process?: string; before: Explanation; after: Explanation; certain: boolean }[];
+  changes: Change["changes"];
+  warnings?: string[];
+}
+
+export interface RuleEditResult extends Change {
+  changed: boolean;
+  saved: boolean;
+  live: boolean;
+  mode: string;
+  shadow?: RuleShadow;
+  apply_error?: ApiError;
+  undo_base?: string;
 }
 
 export interface RuleCheckResult {
@@ -332,6 +407,8 @@ export interface Request extends Connection {
   // Where the matched rule comes from: override:<name>, module:<name>
   // or a temporary rule's id; none for the person's own rules.
   layer?: string;
+  rule_index?: number;
+  rule_revision?: string;
   // Why the connection failed: the node and the kind of failure in
   // English, and the kind as a code (reason.conn.*).
   error?: string;
@@ -389,6 +466,66 @@ export interface UsageSeries {
   up: number;
   down: number;
   items: UsageSeriesItem[];
+}
+
+// Built-in Tailscale configuration and status from /v1/tailscale.
+export interface TailscaleConfig {
+  name?: string;
+  control_url?: string;
+  hostname?: string;
+  ephemeral?: boolean;
+  accept_routes?: boolean;
+  accept_search_domain?: boolean;
+  exit_node?: string;
+  exit_node_allow_lan_access?: boolean;
+  advertise_routes?: string[];
+  advertise_exit_node?: boolean;
+  advertise_tags?: string[];
+  allow_local_ports?: number[];
+  taildrop_dir?: string;
+}
+
+export interface TailnetPeer {
+  id: string;
+  host_name?: string;
+  dns_name?: string;
+  ips?: string[];
+  owner?: string;
+  os?: string;
+  expired?: boolean;
+  online?: boolean;
+  exit_node?: boolean;
+  exit_node_option?: boolean;
+}
+
+export interface TailscaleStatus {
+  configured: boolean;
+  running: boolean;
+  policy?: string;
+  tailnet?: string;
+  state?: string;
+  auth_url?: string;
+  self?: TailnetPeer;
+  peers?: TailnetPeer[];
+  exit_node?: TailnetPeer;
+  exit_node_want: string;
+  exit_node_from: string;
+  exit_node_error?: string;
+  exit_node_error_code?: string;
+  joined: boolean;
+  key_saved: boolean;
+  external_client?: string;
+  config?: TailscaleConfig;
+  profile_revision?: string;
+  error?: string;
+}
+
+export interface TailscaleSet {
+  config?: TailscaleConfig;
+  off?: boolean;
+  preserve_external?: boolean;
+  profile_revision: string;
+  dry_run?: boolean;
 }
 
 // Network is GET /v1/network: the network this computer is on and the
@@ -877,6 +1014,11 @@ export interface NetworkAuditReport {
 }
 
 export const api = {
+  tailscale: () => call<TailscaleStatus>("GET", "/v1/tailscale"),
+  setTailscale: (req: TailscaleSet) => call<Change>("PUT", "/v1/tailscale", req),
+  tailscaleLogin: () => call<Change & { state?: string; auth_url?: string }>("POST", "/v1/tailscale/login", {}, 30000),
+  tailscaleLogout: () => call<Change>("POST", "/v1/tailscale/logout", {}, 60000),
+  tailscaleExitNode: (peer: string) => call<Change>("PUT", "/v1/tailscale/exit-node", { peer }, 20000),
   exportBackup: (include_secrets = false, backup_id?: string) => call<{data: string; filename: string; includes_secrets: boolean}>("POST", "/v1/profile/backup", {include_secrets, backup_id}),
   webdav: () => call<WebDAVSettings>("GET", "/v1/backups/webdav"),
   setWebDAV: (p: WebDAVPatch) => call<WebDAVSettings>("PATCH", "/v1/backups/webdav", p),
@@ -901,7 +1043,8 @@ export const api = {
   status: () => call<Status>("GET", "/v1/status", undefined, 5000),
   // The desktop app answers these itself (not the daemon): null outside it.
   // web: the LAN web UI of `linker daemon run --web-addr` (a router).
-  appInfo: () => call<{ app: boolean; restart: boolean; notifications?: boolean; web?: boolean; server?: boolean }>("GET", "/v1/app", undefined, 3000).catch(() => null),
+  appInfo: () => call<{ app: boolean; restart: boolean; open_url?: boolean; notifications?: boolean; web?: boolean; server?: boolean }>("GET", "/v1/app", undefined, 3000).catch(() => null),
+  openBrowser: (url: string) => call<{ opened: boolean }>("POST", "/v1/app/open-url", { url }),
   webLogout: () => call<{ signed_in: boolean }>("POST", "/v1/web/logout"),
   // The desktop app only (null elsewhere): whether clash:// links (providers'
   // one-click import) open Linker; docs/links.md.
@@ -985,6 +1128,7 @@ export const api = {
   stop: () => call<Change>("POST", "/v1/core/stop"),
   setMode: (mode: string) => call<Change>("POST", "/v1/mode", { mode }),
   setTUN: (enabled: boolean) => call<Change>("POST", "/v1/tun", { enabled }),
+  installHelper: () => call<Status>("POST", "/v1/helper/install", {}, 120000),
   update: (force = false) => call<UpdateInfo>("GET", force ? "/v1/update?force=1" : "/v1/update"),
   installUpdate: () => call<UpdateInfo>("POST", "/v1/update/install", {}),
   downloadUpdate: () => call<UpdateInfo>("POST", "/v1/update/download", {}),
@@ -1019,8 +1163,10 @@ export const api = {
     call<NodeShare>("GET", `/v1/nodes/share?name=${encodeURIComponent(name)}${secrets ? "&secrets=true" : ""}`),
   exportNodes: (format: string, secrets = false, names?: string[]) =>
     call<NodeExport>("POST", `/v1/nodes/export${secrets ? "?secrets=true" : ""}`, { format, names }),
-  rules: () => call<{ rules: Rule[]; overrides?: OverrideRule[] }>("GET", "/v1/rules"),
-  addRule: (rule: string, position = 0, tmp: Temporary = {}) => call<Change>("POST", "/v1/rules/add", { rule, position, ...tmp }),
+  rules: () => call<RuleList>("GET", "/v1/rules"),
+  addRule: (rule: string, position = -1, tmp: Temporary = {}) => call<Change>("POST", "/v1/rules/add", { rule, position, ...tmp }),
+  previewRuleEdit: (req: RuleEditRequest) => call<RuleEditPreview>("POST", "/v1/rules/preview", req),
+  applyRuleEdit: (preview_id: string) => call<RuleEditResult>("POST", "/v1/rules/apply", { preview_id }),
   ruleTypes: () => call<RuleTypes>("GET", "/v1/rules/types"),
   checkRule: (rule: string, index?: number) => call<RuleCheckResult>("POST", "/v1/rules/check", { rule, index }),
   updateRule: (index: number, rule: string) => call<Change>("POST", "/v1/rules/update", { index, rule }),
@@ -1221,7 +1367,7 @@ export interface WebDAVPatch {
 // A backup to preview: a file's text, a recovery point or scheduled
 // backup, or a file in the WebDAV folder (passphrase: for an encrypted
 // one, when none is saved).
-export interface RestoreSource { data?: string; backup_id?: string; expect_revision?: string; webdav_file?: string; passphrase?: string }
+export interface RestoreSource { data?: string; backup_id?: string; expect_revision?: string; expect_base?: string; webdav_file?: string; passphrase?: string }
 export interface WebDAVFile { name: string; device: string; created_at: string; size: number; encrypted: boolean; this_device: boolean }
 export interface WebDAVUpload { file: string; size: number; encrypted: boolean; removed: string[] }
 export type AutoBackupPatch = Partial<Pick<AutoBackup, "enabled" | "interval" | "keep" | "only_when_changed">> & { dry_run?: boolean };

@@ -4,7 +4,7 @@ The profile is one YAML file (`profile.yaml` in the Linker home). Agents edit it
 
 `linker profile get` (and the app's Profile page) hide node passwords, UUIDs, keys and subscription addresses as `***` unless you ask for them (`--secrets`, or "Show secrets" in the app). Saving the hidden form keeps the saved secrets; a new or renamed node or subscription needs its own.
 
-Temporary rules (`linker site route --domain chatgpt.com --via US --for 2h`, `rule add --ttl`, `app route --for`, or "Temporary" in a route menu on the Sites and Apps pages) are not written to the profile: they sit before your rules until they end, and `linker temp list` and the Rules page show them. On the Sites and Apps pages a row with a temporary route shows how long is left, with +1 hour and End now.
+Temporary rules (`linker site route --domain chatgpt.com --via US --for 2h`, `rule add --ttl`, or `app route --for`) are not written to the profile: they sit after device rules and before other rules until they expire. `linker temp list` and the Rules page show them. Open Manage rule lists, then Modules and temporary rules, to extend a temporary rule by an hour or end it.
 
 ```yaml
 mode: rule                 # rule | global | direct
@@ -379,15 +379,21 @@ rules:
 
 For hypothetical connections, `linker route explain --host example.com --src-port 50000 --protocol HTTPS --verbose` supplies the source port and sniffed protocol. HTTPS is a TLS matcher, not a port-443 check or decrypted HTTP inspection; Linker does not perform MITM. Without a sniffed protocol, application-protocol rules remain uncertain when the transport could match. `--network tcp/udp` supplies the transport (defaults to TCP, or UDP with `--protocol QUIC`).
 
-The app's Sites page and `linker site route` write ordinary rules: a category is a few `GEOSITE` lines (Telegram adds its `IP-CIDR` ranges), a site is a `DOMAIN-SUFFIX` rule, a subscribed list is a `RULE-SET` rule. Editing those lines by hand works; the page then shows the category as custom.
+`linker site route` remains a compatibility command that writes profile rules: a category is a few `GEOSITE` lines (Telegram adds its `IP-CIDR` ranges), a site is a `DOMAIN-SUFFIX` rule, and a subscribed list is a `RULE-SET` rule. Existing conditions are updated in place; missing conditions are appended before `MATCH`. `linker app route` keeps matching process rules in place and appends newly observed helpers before `MATCH`. The desktop app manages these rules on one Rules page; the former Apps and Sites pages redirect to Requests and Rules.
 
 ### Editing rules
 
-The app's Rules page lists rules in match order, each with where it came from (Devices, Apps, Sites, a category, a rule list). Add or edit a rule with a form (type, value, policy, `no-resolve`, and nested `AND`/`OR`/`NOT` conditions) or as text; Linker checks it as you type and saves only a valid rule. Drag to reorder. The test bar shows which rule a website, IP, app or port would hit, and the route it takes, and highlights that rule.
+The app's Rules page shows one effective list in matching order, including existing device, temporary, module and override rules. Source rules are edited at their source. Form and text editing are directly available. The form shows type, value and outbound together, defaulting to a website suffix; process, IP, port, rule-set and logical conditions use the same editor. Text mode takes its outbound from the rule text and has no separate selector. Category presets remain available in the form. New rules go before `MATCH`; changing an existing rule keeps its position. Dragging or using the move buttons creates a separate draft. Preview the proposed position and certain shadowing before Save and apply; representative request comparisons expand on demand, with changed matches listed first. Insertion choices use the same effective numbering as the table. A provably covered new rule cannot be applied until its position or condition changes. Complex or unavailable rule-set data is marked uncertain, never presented as proof that traffic will use the proposed route.
+
+Each saved edit creates a recovery point. The feedback distinguishes saved configuration from a successful runtime reload and offers Undo while the configuration and selections still match that edit. If routing changes after preview, the draft closes and the list refreshes: select the target again before applying, so stale indexes cannot edit another rule. Category presets check every new condition for certain shadowing. Requests shows the actual chain and recorded matched rule; editing that rule is offered only when its runtime reference still matches the current configuration. Live line selection alone preserves that reference. Older records open the current rules without guessing a match. The rule test bar remains above the scrolling list and clears its result after configuration, selection or network changes while keeping the input. It is a hypothetical route explanation, not a replacement for recorded runtime evidence.
+
+Profile rules removed by overrides are shown struck through by default; they can still be edited, moved or deleted in their profile. Source-layer rules are edited at their source. Manage rule sources has direct tabs for rule lists, modules and temporary rules. A rule-list subscription can be removed there together with its own list rules; subscribing alone does not add a route.
+
+Profile, backup and export formats do not change. Existing app/site rules, App selector groups and their order remain intact during import and restore; there is no automatic sorting migration or new rule tier.
 
 Device rules (an exact-host `SRC-IP-CIDR`, set on the Devices page) always come first: other rules are added, moved and edited below them, by the app, the CLI and the API alike. The final `MATCH` rule stays last; only its policy changes.
 
-From the CLI: `linker rule types` (types, policies, rule sets), `linker rule check --rule ...` (validate without saving), `linker rule set --index N --rule ...` (edit in place), `linker rule add`, `rule move`, `rule remove`.
+From the CLI: `linker rule preview --kind add --rule "DOMAIN-SUFFIX,example.org,Proxy"`, then `linker rule apply --preview-id <id>` is the reviewable edit flow. Legacy `rule add` is kept: omitted position means before `MATCH`, an explicit `--position 0` still means the first allowed position after device rules, and an existing identical condition is replaced in place. `rule move` is the explicit reorder operation. `linker rule types` (types, policies, rule sets), `linker rule check --rule ...` (validate without saving), `linker rule set --index N --rule ...` (edit in place), `linker rule add`, `rule move`, `rule remove`.
 
 Clash `load-balance` groups import as `load-balance` with their strategy (Clash's default, `consistent-hashing`, when none is set; `sticky-sessions` becomes `consistent-hashing` with a warning). A proxy's `dialer-proxy` imports into `via`.
 
@@ -566,9 +572,11 @@ that, see the next section. The two cannot be combined.
 
 ## Tailnet (built-in Tailscale)
 
-> Work in progress ([plan](embedded-tailscale-plan.md)): the tailnet runs in
-> normal and enhanced mode (macOS and Linux) and has API, CLI and MCP
-> commands; there is no app page for it yet.
+The tailnet runs in normal and enhanced mode (macOS and Linux) and has API,
+CLI and MCP commands. On supported desktop builds, open **Settings →
+Tailscale** to log in, then select **View devices**. Authentication and any
+required device approval complete joining; ordinary bidirectional access
+needs no additional inbound/outbound setup. See [desktop controls](tailscale-ui.md).
 
 A `tailscale` block makes Linker itself a node of a tailnet, without the
 Tailscale app. The tailnet is a policy, like `DIRECT`, not a line: it is not
@@ -588,7 +596,7 @@ tailscale:
   advertise_routes: []       # subnets this machine offers, e.g. [192.168.1.0/24]
   advertise_exit_node: false # offer this machine as an exit node
   advertise_tags: []         # e.g. ["tag:linker"]
-  allow_local_ports: []      # local ports tailnet peers may reach
+  allow_local_ports: []      # empty: native local access; nonempty: explicit restriction
   taildrop_dir: ""           # where Taildrop files go; absolute or ~/...
 ```
 
@@ -621,11 +629,14 @@ What the tailnet does, in every mode (rule, global, direct):
   addresses, never Fake IPs; names of other tailnets (`*.ts.net`) are not
   taken. Hosts in an accepted subnet reached by name need a rule for the
   name (`DOMAIN-SUFFIX,corp.lan,TAILNET`).
-- Through its tailnet address, peers reach this machine only on
-  `allow_local_ports`. Every other local port, and Linker's own ports (the
-  proxy ports, the core's controller, the app's API) on any address, are
-  refused to them; a port of Linker's own listed in `allow_local_ports` is
-  left out, with a warning. Beyond this machine they reach only what it
+- Through its tailnet address, peers reach this machine's running services
+  using the native endpoint behavior when `allow_local_ports` is empty.
+  A nonempty list keeps an explicit restriction: only its listed local
+  ports pass. Existing nonempty lists are retained on upgrade. Linker's own
+  ports (proxy listeners, core controller, daemon and web API) are refused
+  before either local-access rule, including when those ports are listed.
+  Applicable tailnet permissions and running services still determine
+  reachability. Beyond this machine peers reach only what it
   advertises: the `advertise_routes` subnets, or anything with
   `advertise_exit_node`, where their traffic follows this profile's rules
   and their DNS queries get real answers.

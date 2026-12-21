@@ -129,9 +129,7 @@ func (s *Service) tailnetDevicePeers(ctx context.Context) (peers []tailnetPeer, 
 // tailnetPeerAddresses is every address of the tailnet peer that has ip,
 // when the running tailnet knows it.
 func (s *Service) tailnetPeerAddresses(ctx context.Context, ip netip.Addr) ([]netip.Addr, bool) {
-	s.mu.Lock()
 	running := s.core.Running()
-	s.mu.Unlock()
 	if !running {
 		return nil, false
 	}
@@ -169,8 +167,9 @@ func (s *Service) tailnetPeerAddresses(ctx context.Context, ip netip.Addr) ([]ne
 // alter DNS/routes, or expose the controller/browser proxy to the LAN.
 func (s *Service) LAN() (api.LAN, error) {
 	s.mu.Lock()
-	out := api.LAN{AllowLAN: s.prof.AllowLAN, Listen: s.prof.Listen, Running: s.core.Running(), Addresses: []api.LANAddress{}, Gateway: s.gatewayStatus(s.prof)}
+	p := statusView(s.prof)
 	s.mu.Unlock()
+	out := api.LAN{AllowLAN: p.AllowLAN, Listen: p.Listen, Running: s.core.Running(), Addresses: []api.LANAddress{}, Gateway: s.gatewayStatus(p)}
 	_, port, _ := net.SplitHostPort(out.Listen)
 	out.Port, _ = strconv.Atoi(port)
 	if out.AllowLAN {

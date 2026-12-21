@@ -72,6 +72,8 @@ export const STALE_MS = 24 * 60 * 60 * 1000;
 export const delayStale = (at?: string) => !!at && Date.now() - Date.parse(at) > STALE_MS;
 
 // ago says how long ago an ISO time was: just now, minutes, hours or days.
+// It is the one place the app words relative times; pages handle a missing
+// time themselves ("never", nothing, ...).
 export function ago(at: string, t: T): string {
   const min = Math.max(0, Math.floor((Date.now() - Date.parse(at)) / 60000));
   if (min < 1) return t("delay.now");
@@ -79,19 +81,6 @@ export function ago(at: string, t: T): string {
   const h = Math.floor(min / 60);
   if (h < 48) return t("delay.hour", { n: h });
   return t("delay.day", { n: Math.floor(h / 24) });
-}
-
-// DelayAge: how long ago a latency was measured, in secondary text so it
-// does not compete with the number.
-export function DelayAge({ at }: { at?: string }) {
-  const { t } = useT();
-  if (!at) return null;
-  const text = ago(at, t);
-  return (
-    <span className="block whitespace-nowrap text-[10px] leading-tight text-muted/70" title={new Date(at).toLocaleString()}>
-      {text}
-    </span>
-  );
 }
 
 export function PageHeader({ title, subtitle, children }: { title: string; subtitle?: string; children?: ReactNode }) {
@@ -116,12 +105,15 @@ export function Empty({ icon, title, children }: { icon: ReactNode; title: strin
   );
 }
 
-export function Modal({ title, onClose, children, footer, wide }: { title: string; onClose: () => void; children: ReactNode; footer?: ReactNode; wide?: boolean }) {
+export function Modal({ title, onClose, children, footer, wide, side, leading, trailing, bodyRef, bodyClassName }: { title: string; onClose: () => void; children: ReactNode; footer?: ReactNode; wide?: boolean; side?: boolean; leading?: ReactNode; trailing?: ReactNode; bodyRef?: React.RefObject<HTMLDivElement>; bodyClassName?: string }) {
   const { t } = useT();
   const box = useRef<HTMLDivElement>(null);
   const foot = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    const k = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    const k = (e: KeyboardEvent) => {
+      const dialogs = document.querySelectorAll('[role="dialog"]');
+      if (e.key === "Escape" && dialogs[dialogs.length - 1] === box.current) onClose();
+    };
     window.addEventListener("keydown", k);
     return () => window.removeEventListener("keydown", k);
   }, [onClose]);
@@ -156,24 +148,24 @@ export function Modal({ title, onClose, children, footer, wide }: { title: strin
   // Rendered into <body> so a dialog never inherits the page's layout
   // (a centred welcome screen made every line in it centred).
   return createPortal(
-    <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/30 p-6 text-left" onMouseDown={onClose}>
+    <div className={`fixed inset-0 z-[60] flex items-center bg-black/30 text-left ${side ? "justify-end" : "justify-center p-6"}`} onMouseDown={onClose}>
       <div
         ref={box}
         role="dialog"
         aria-modal="true"
         aria-label={title}
         tabIndex={-1}
-        className={`card flex max-h-full w-full flex-col shadow-2xl outline-none ${wide ? "max-w-2xl" : "max-w-lg"}`}
+        className={`card flex max-h-full w-full flex-col shadow-2xl outline-none ${side ? "h-full max-w-[540px] rounded-none" : wide ? "max-w-2xl" : "max-w-lg"}`}
         onMouseDown={(e) => e.stopPropagation()}
         onKeyDown={onKeyDown}
       >
         <div className="flex items-center justify-between border-b border-line px-4 py-3">
-          <div className="text-[14px] font-semibold">{title}</div>
-          <button className="btn-icon" onClick={onClose} aria-label={t("common.close")}>
+          <div className="flex min-w-0 items-center gap-2">{leading}<div className="truncate text-[14px] font-semibold">{title}</div></div>
+          <div className="flex items-center gap-1">{trailing}<button className="btn-icon" onClick={onClose} aria-label={t("common.close")}>
             <X size={15} />
-          </button>
+          </button></div>
         </div>
-        <div className="min-h-0 overflow-y-auto p-4">{children}</div>
+        <div ref={bodyRef} className={`min-h-0 overflow-y-auto p-4 ${side ? "flex-1" : ""} ${bodyClassName ?? ""}`}>{children}</div>
         {footer && (
           <div ref={foot} className="flex justify-end gap-2 border-t border-line px-4 py-3">
             {footer}
@@ -202,7 +194,7 @@ export interface ToastAction {
 }
 // info is a notification from Linker (a title and a line), shown a little
 // longer than ok. ok with an action (Undo) also says what it does (hint).
-const ToastCtx = createContext<{ ok: (t: string, more?: { hint?: string; action?: ToastAction }) => void; fail: (e: unknown) => void; info: (title: string, body?: string) => void }>({
+const ToastCtx = createContext<{ ok: (t: string, more?: { hint?: string; action?: ToastAction }) => void; fail: (e: unknown) => void; info: (title: string, body?: string, more?: { action?: ToastAction }) => void }>({
   ok: () => {},
   fail: () => {},
   info: () => {},
@@ -218,7 +210,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   }, []);
   const { t } = useT();
   const ok = useCallback((text: string, more?: { hint?: string; action?: ToastAction }) => push({ kind: "ok", text, ...more }), [push]);
-  const info = useCallback((title: string, body?: string) => push({ kind: "info", text: title, hint: body }), [push]);
+  const info = useCallback((title: string, body?: string, more?: { action?: ToastAction }) => push({ kind: "info", text: title, hint: body, ...more }), [push]);
   const fail = useCallback(
     (e: unknown) => {
       if (e instanceof LinkerError) {
@@ -233,7 +225,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   return (
     <ToastCtx.Provider value={{ ok, fail, info }}>
       {children}
-      <div className="pointer-events-none fixed bottom-4 right-4 z-50 flex w-80 flex-col gap-2">
+      <div className="pointer-events-none fixed bottom-4 right-4 z-[70] flex w-80 flex-col gap-2">
         {items.map((t) => (
           <div
             key={t.id}

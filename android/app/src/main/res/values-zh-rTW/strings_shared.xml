@@ -78,7 +78,7 @@
     <string name="lines_not_tested">還沒測速</string>
     <string name="lines_clear">清除篩選</string>
     <string name="nav_requests">請求</string>
-    <string name="req_subtitle">每個連線：哪個 App、命中哪條規則、走哪條線路，包括正在進行的和最近結束的 1000 條。</string>
+    <string name="req_subtitle">每條請求的目標、命中規則和實際線路；查看進行中的請求及最近 1000 條已結束請求。</string>
     <string name="req_active">進行中</string>
     <string name="req_failed">失敗</string>
     <string name="req_close">斷開連線</string>

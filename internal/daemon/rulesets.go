@@ -499,11 +499,13 @@ func (s *Service) checkBuildLocked(override map[string]compile.LocalRuleSet) err
 func (s *Service) checkOnlyBuildLocked(p *profile.Profile, override map[string]compile.LocalRuleSet) ([]byte, error) {
 	prevLayers, prevOvr, prevModView := s.layers, s.ovr, s.modView
 	prevWant, prevRules, prevFiles, prevGeo, prevNamed := s.wantSel, s.builtRules, s.builtFiles, s.builtGeo, s.builtNamedDNS
+	prevIndexes := s.builtIndexes
 	s.ruleFileOverride, s.checkOnlyBuild = override, true
 	defer func() {
 		s.ruleFileOverride, s.checkOnlyBuild = nil, false
 		s.layers, s.ovr, s.modView = prevLayers, prevOvr, prevModView
 		s.wantSel, s.builtRules, s.builtFiles, s.builtGeo, s.builtNamedDNS = prevWant, prevRules, prevFiles, prevGeo, prevNamed
+		s.builtIndexes = prevIndexes
 	}()
 	_, _, cfg, err := s.build(p)
 	return cfg, err

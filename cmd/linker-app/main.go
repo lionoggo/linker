@@ -25,6 +25,7 @@ import (
 	"github.com/chenhg5/linker/internal/client"
 	"github.com/chenhg5/linker/internal/core/singbox"
 	"github.com/chenhg5/linker/internal/daemon"
+	"github.com/chenhg5/linker/internal/i18n"
 	"github.com/chenhg5/linker/internal/jumplist"
 	"github.com/chenhg5/linker/internal/webui"
 )
@@ -89,6 +90,8 @@ func run() error {
 	})
 	stop := func() {}
 	daemonDone := make(chan error, 1)
+	var daemonStarted atomic.Bool
+	quitting := &quitController{sessionEnding: systemSessionEnding}
 	ns := notifications.New()
 	app := application.New(application.Options{
 		Name:           appName(),
@@ -97,6 +100,7 @@ func run() error {
 		Icon:           appIcon,
 		Assets:         application.AssetOptions{Handler: assets},
 		SingleInstance: singleInstance(home, links, jumps),
+		ShouldQuit:     quitting.shouldQuit,
 		// The GTK and Wayland app id: matches dev.linker.app.desktop, so
 		// docks show Linker's name and icon for the window.
 		// The window may close and be built again later (lightweight mode),
@@ -110,10 +114,19 @@ func run() error {
 		},
 		OnShutdown: func() {
 			// Stops the core and restores the system proxy.
+			if !daemonStarted.Load() {
+				return
+			}
 			stop()
+			// A normal quit recovered the network already; a logout or a
+			// "Quit Anyway" did not, and must not hang the app.
 			select {
-			case <-daemonDone:
+			case err := <-daemonDone:
+				if err != nil {
+					log.Printf("shutdown network recovery: %v", err)
+				}
 			case <-time.After(8 * time.Second):
+				log.Print("shutdown network recovery: timed out")
 			}
 		},
 	})
@@ -163,6 +176,26 @@ func run() error {
 		return err
 	}
 	// Its own log lines go to app.log and to the Logs page.
+	quitting.configure(svc.PrepareQuit, func() { application.InvokeAsync(app.Quit) }, func(err error) {
+		message := i18n.Pick(systemLang(),
+			"Network recovery did not complete. Keep Linker open and retry after fixing the error below, or quit anyway: the system proxy or DNS may then still point at Linker until it opens again.",
+			"网络恢复未完成。可以保持 Linker 打开，处理下方错误后重试；也可以仍然退出，但系统代理或 DNS 可能仍指向 Linker，直到再次打开它。",
+			"網路恢復未完成。可以保持 Linker 開啟，處理下方錯誤後重試；也可以仍然結束，但系統代理或 DNS 可能仍指向 Linker，直到再次開啟它。")
+		log.Printf("quit cancelled: %v", err)
+		lang := systemLang()
+		application.InvokeAsync(func() {
+			d := app.Dialog.Question().SetTitle(appName()).SetMessage(message + "\n\n" + err.Error())
+			keep := d.AddButton(i18n.Pick(lang, "Keep Open", "保持打开", "保持開啟"))
+			// The way out when recovery keeps failing (an old Helper, a
+			// stuck network service): quit without it, as before.
+			d.AddButton(i18n.Pick(lang, "Quit Anyway", "仍然退出", "仍然結束")).OnClick(func() {
+				log.Print("quit: the person chose to quit without network recovery")
+				quitting.allow()
+				app.Quit()
+			})
+			d.SetDefaultButton(keep).SetCancelButton(keep).Show()
+		})
+	})
 	daemon.CaptureLog(svc)
 	if err := daemon.KeepCrashOutput(home); err != nil {
 		log.Printf("linker: crash log: %v", err)
@@ -171,6 +204,7 @@ func run() error {
 	ctx, cancel := context.WithCancel(context.Background())
 	stop = cancel
 	ready := make(chan struct{})
+	daemonStarted.Store(true)
 	go func() {
 		daemonDone <- daemon.Run(ctx, svc, daemon.RunOptions{Addr: apiAddr(), Ready: ready})
 	}()
@@ -196,6 +230,7 @@ func run() error {
 
 	quitForUpdate = func() {
 		time.Sleep(300 * time.Millisecond) // let the API answer first
+		quitting.allow()                   // update/restart uses the existing core handoff
 		app.Quit()
 	}
 

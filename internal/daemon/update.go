@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"errors"
+	"log"
 	"net"
 	"net/http"
 	"net/url"
@@ -12,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/chenhg5/linker/internal/api"
@@ -230,14 +232,12 @@ func (s *Service) InstallUpdate(ctx context.Context) (api.UpdateInfo, error) {
 	s.update.mu.Lock()
 	path := s.update.downloaded
 	s.update.mu.Unlock()
-	s.handOffToHelper()
+	if err := s.PrepareRestartForApp(); err != nil {
+		return info, err
+	}
 	s.event("update", "installing %s; Linker restarts", info.Latest)
 	if err := s.installUpdate(path); err != nil {
-		s.mu.Lock()
-		s.st.HelperCore = false // still here: nothing to take over
-		s.saveState()
-		s.mu.Unlock()
-		return info, errorf(api.CodeInternal, "download it from "+info.URL, "install: %v", err)
+		return info, errorf(api.CodeInternal, "download it from "+info.URL, "install: %v", errors.Join(err, s.CancelRestart()))
 	}
 	return info, nil
 }
@@ -255,13 +255,101 @@ func (s *Service) PrepareRestart() {
 	s.mu.Unlock()
 }
 
+// PrepareRestartForApp never launches a successor until handoff or network
+// recovery finished. A timed-out preparation is cancelled after it finishes,
+// so it cannot leave the retained app with a stopped local core.
+// The limit covers a core stop plus networksetup on every service, and
+// stays under the app's 10-second restart request.
+//
+// Restart is also the way out of a daemon that stopped answering (the
+// offline screen offers it): when the profile lock cannot be taken within
+// restartProbe, the restart goes ahead unprepared, as before preparation
+// existed, and the next Linker recovers the network on start.
+func (s *Service) PrepareRestartForApp() error { return s.prepareRestartForApp(8 * time.Second) }
+
+// restartProbe is how long a restart waits for the daemon's lock before it
+// treats the daemon as stuck.
+var restartProbe = 3 * time.Second
+
+func (s *Service) prepareRestartForApp(timeout time.Duration) error {
+	if _, err := s.enterLifecycle(lifeRestarting, lifeRunning); err != nil {
+		return err
+	}
+	probed := time.Now()
+	if !s.responsive(restartProbe) {
+		s.setLifecycle(lifeRestartingUnprepared)
+		log.Printf("linkerd: the daemon did not answer within %s; restarting without handing off the core", restartProbe)
+		return nil
+	}
+	var decision atomic.Int32 // 0 pending, 1 accepted, 2 timed out
+	result := make(chan error, 1)
+	go func() {
+		s.PrepareRestart()
+		s.mu.Lock()
+		handed := s.st.HelperCore
+		s.mu.Unlock()
+		var err error
+		if !handed {
+			err = s.prepareQuitNetwork()
+		}
+		cancelled := err != nil
+		var cancelErr error
+		if cancelled {
+			cancelErr = s.CancelRestart()
+			err = errors.Join(err, cancelErr)
+		}
+		if decision.CompareAndSwap(0, 1) {
+			result <- err
+			return
+		}
+		if cancelled {
+			if cancelErr != nil {
+				s.event("network", "cancelled restart could not restore the previous core: %v", cancelErr)
+			}
+			return // already cancelled; never touch a later lifecycle operation
+		}
+		if err := s.CancelRestart(); err != nil {
+			s.event("network", "cancelled restart could not restore the previous core: %v", err)
+		}
+	}()
+	// The probe's wait counts against the limit, which stays under the
+	// app's request timeout.
+	timer := time.NewTimer(max(timeout-time.Since(probed), 0))
+	defer timer.Stop()
+	select {
+	case err := <-result:
+		return err
+	case <-timer.C:
+		if decision.CompareAndSwap(0, 2) {
+			return errorf(api.CodeUnavailable, "wait for recovery and retry restarting", "restart preparation timed out; Linker remains open")
+		}
+		return <-result
+	}
+}
+
 // CancelRestart: Linker stays, so nothing is left for another to take over.
-func (s *Service) CancelRestart() {
+// An unprepared restart handed off and stopped nothing, so cancelling it
+// leaves the (possibly stuck) daemon's state alone.
+func (s *Service) CancelRestart() error {
+	prev, err := s.enterLifecycle(lifeCancelling, lifeRunning, lifeRestarting, lifeRestartingUnprepared)
+	if err != nil {
+		return err
+	}
+	defer s.setLifecycle(lifeRunning)
+	if prev == lifeRestartingUnprepared {
+		return nil
+	}
 	s.mu.Lock()
+	resume := s.quitNet != quitNetLive
+	s.quitNet = quitNetLive
 	s.st.HelperCore = false
 	s.saveState()
 	s.event("restart", "restart cancelled: the new Linker could not be started")
 	s.mu.Unlock()
+	if resume {
+		err = s.resume(true)
+	}
+	return err
 }
 
 // UpdateLoop checks for releases now and then (the result shows in the app).

@@ -82,6 +82,7 @@ func (m *mainWindow) ensure(hidden bool, page string) (w *application.WebviewWin
 	// back to the window, and none to quit: there, closing it quits.
 	w.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
 		if !trayShown() {
+			e.Cancel() // retain the only repair/retry window until quit succeeds
 			go m.app.Quit()
 			return
 		}

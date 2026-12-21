@@ -3,7 +3,6 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   Activity,
   Archive,
-  AppWindow,
   MonitorSmartphone,
   Bot,
   ChevronRight,
@@ -15,7 +14,6 @@ import {
   Radio,
   BarChart3,
   ScrollText,
-  Signpost,
   Settings as Gear,
   Loader2,
 } from "lucide-react";
@@ -29,8 +27,6 @@ import { ReleaseNotesDialog, UpdateNotice } from "./components/Update";
 import { speed } from "./format";
 import Home from "./pages/Home";
 import Locations, { TAB_KEY, type LinesTab } from "./pages/Locations";
-import Apps from "./pages/Apps";
-import Sites from "./pages/Sites";
 import Devices from "./pages/Devices";
 import NetworkAudit from "./pages/NetworkAudit";
 import Overview from "./pages/Overview";
@@ -47,16 +43,14 @@ import Settings from "./pages/Settings";
 const main = [
   { id: "home", label: "nav.home", icon: House, el: Home },
   { id: "locations", label: "nav.locations", icon: Globe2, el: Locations },
-  { id: "apps", label: "nav.apps", icon: AppWindow, el: Apps },
   { id: "devices", label: "nav.devices", icon: MonitorSmartphone, el: Devices },
-  { id: "sites", label: "nav.sites", icon: Signpost, el: Sites },
+  { id: "rules", label: "nav.rules", icon: ListOrdered, el: Rules },
+  { id: "requests", label: "nav.requests", icon: Radio, el: Requests },
   { id: "agents", label: "nav.ai", icon: Bot, el: Agents },
   { id: "settings", label: "nav.settings", icon: Gear, el: Settings },
 ] as const;
 const advanced = [
-  { id: "requests", label: "nav.requests", icon: Radio, el: Requests },
   { id: "stats", label: "nav.stats", icon: BarChart3, el: Stats },
-  { id: "rules", label: "nav.rules", icon: ListOrdered, el: Rules },
   { id: "logs", label: "nav.logs", icon: ScrollText, el: Logs },
   { id: "overview", label: "nav.diagnostics", icon: Activity, el: Overview },
   { id: "backups", label: "backup.title", icon: Archive, el: Backups },
@@ -70,8 +64,8 @@ const pages = [...main, ...advanced];
 // Policy groups are tabs of the Lines page now; Rules joined the
 // configuration pages.)
 const advancedGroups = [
-  { label: "nav.groupMonitor", ids: ["requests", "stats", "logs", "overview", "audit"] },
-  { label: "nav.groupConfig", ids: ["rules", "backups", "profile"] },
+  { label: "nav.groupMonitor", ids: ["stats", "logs", "overview", "audit"] },
+  { label: "nav.groupConfig", ids: ["backups", "profile"] },
 ] as const;
 
 // Pages that became tabs of the Lines page: their old addresses (a
@@ -79,6 +73,8 @@ const advancedGroups = [
 const moved: Record<string, LinesTab> = { subscriptions: "nodes", policies: "groups" };
 function openMoved(id: string): string {
   const [page, sub] = id.split(":");
+  if (page === "apps") return "requests";
+  if (page === "sites") return "rules";
   const tab = moved[id] ?? (page === "locations" && (sub === "nodes" || sub === "groups") ? sub : undefined);
   if (!tab) return id;
   try {
@@ -155,7 +151,7 @@ export default function App() {
       const detail = (e as CustomEvent<string>).detail;
       const id = openMoved(detail === "locations" ? "locations:nodes" : detail) as PageId;
       if (advanced.some((p) => p.id === id)) setShowAdvanced(true);
-      setPage(id);
+      if (pages.some((p) => p.id === id)) setPage(id);
     };
     // ⌘1…⌘5 (Ctrl on Windows) switch the main pages.
     const key = (e: KeyboardEvent) => {

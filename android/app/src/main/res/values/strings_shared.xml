@@ -78,7 +78,7 @@
     <string name="lines_not_tested">Not tested yet</string>
     <string name="lines_clear">Clear filters</string>
     <string name="nav_requests">Requests</string>
-    <string name="req_subtitle">Every connection: which app, which rule, which line — open now and the last 1000 closed.</string>
+    <string name="req_subtitle">Every connection: its target, matched rule and actual route — open now and the last 1000 closed.</string>
     <string name="req_active">Open</string>
     <string name="req_failed">Failed</string>
     <string name="req_close">Close connection</string>

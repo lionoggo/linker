@@ -9,7 +9,7 @@ import (
 // set up here and, while Linker runs, what the tailnet reports.
 type TailscaleStatus struct {
 	// Configured: the profile has a tailscale block. Nothing else is set
-	// without one.
+	// without one, except ProfileRevision.
 	Configured bool `json:"configured"`
 	// Policy is the tailnet's policy name (TAILNET unless renamed).
 	Policy string `json:"policy,omitempty"`
@@ -91,10 +91,13 @@ type TailscaleExitNode struct {
 // stay until a logout). Exactly one of the two is given. ProfileRevision,
 // when set, must be the profile's current revision.
 type TailscaleSet struct {
-	Config          *profile.Tailscale `json:"config,omitempty"`
-	Off             bool               `json:"off,omitempty"`
-	ProfileRevision string             `json:"profile_revision,omitempty"`
-	DryRun          bool               `json:"dry_run,omitempty"`
+	// PreserveExternal changes tun_preserve_tailscale in the same profile
+	// transaction. Nil keeps it unchanged for existing clients.
+	PreserveExternal *bool              `json:"preserve_external,omitempty"`
+	Config           *profile.Tailscale `json:"config,omitempty"`
+	Off              bool               `json:"off,omitempty"`
+	ProfileRevision  string             `json:"profile_revision,omitempty"`
+	DryRun           bool               `json:"dry_run,omitempty"`
 }
 
 // TaildropList is GET /v1/taildrop: files received and being received.

@@ -2,9 +2,9 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
-	"log"
 	"net/http"
 	"os"
 	"strconv"
@@ -25,12 +25,15 @@ const restartedEnv = "LINKER_RESTARTED"
 // /v1/app/restart restarts Linker. Other paths go to next.
 func appRoutes(svc *daemon.Service, links *linkHandler, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if browserRoute(w, r, openDefaultBrowser) {
+			return
+		}
 		if links.routes(w, r) || links.clash.routes(w, r) {
 			return
 		}
 		switch {
 		case r.URL.Path == "/v1/app" && r.Method == http.MethodGet:
-			writeAppJSON(w, http.StatusOK, map[string]any{"app": true, "restart": true, "notifications": appNotifier != nil})
+			writeAppJSON(w, http.StatusOK, map[string]any{"app": true, "restart": true, "open_url": true, "notifications": appNotifier != nil})
 		case r.URL.Path == "/v1/app/notifications/authorize" && r.Method == http.MethodPost:
 			// The person turned a kind of notification on: ask the system
 			// for permission now (macOS asks once; elsewhere it is given).
@@ -61,35 +64,20 @@ func writeAppJSON(w http.ResponseWriter, code int, v any) {
 // restartApp opens a new Linker and quits this one, the way an update
 // does: the core moves into the Linker Helper first when there is one, so
 // the proxy keeps working (daemon.PrepareRestart). A Service that does not
-// answer within a few seconds is skipped: the restart is how people get
-// out of that.
+// answer within a few seconds cancels preparation and keeps this app open.
+// A late preparation restores the original core rather than orphaning it.
 func restartApp(svc *daemon.Service) error {
-	prepared := make(chan struct{})
-	go func() {
-		svc.PrepareRestart()
-		close(prepared)
-	}()
-	ready := true
-	select {
-	case <-prepared:
-	case <-time.After(3 * time.Second):
-		ready = false
-		log.Print("restart: the daemon did not answer; restarting without handing the core over")
+	if err := svc.PrepareRestartForApp(); err != nil {
+		return err
 	}
 	exe, err := os.Executable()
 	if err != nil {
-		if ready {
-			svc.CancelRestart()
-		}
-		return err
+		return errors.Join(err, svc.CancelRestart())
 	}
 	cmd := relaunchCommand(exe, strconv.Itoa(os.Getpid()))
 	cmd.Env = append(os.Environ(), restartedEnv+"="+strconv.Itoa(os.Getpid()))
 	if err := cmd.Start(); err != nil {
-		if ready {
-			svc.CancelRestart()
-		}
-		return err
+		return errors.Join(err, svc.CancelRestart())
 	}
 	_ = cmd.Process.Release()
 	go quitForUpdate()

@@ -10,9 +10,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"maps"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -131,6 +133,9 @@ type state struct {
 	// SystemProxy records that Linker turned the OS proxy on, so it is
 	// turned off again on stop even after a crash.
 	SystemProxy bool `json:"system_proxy,omitempty"`
+	// SystemProxyServer is the endpoint installed by Linker, including across
+	// a listen-address edit or an application restart.
+	SystemProxyServer string `json:"system_proxy_server,omitempty"`
 	// Running asks the daemon to start the core when it starts.
 	Running bool `json:"running,omitempty"`
 	// ResumeSystemProxy asks it to turn the OS proxy back on too: the app
@@ -233,10 +238,18 @@ type Service struct {
 	// handing is set while the core is being moved into the helper for an
 	// update (see handOffToHelper).
 	handing bool
-	traffic trafficState
-	apps    appTracker
-	reqs    requestLog
-	delays  delayCache
+	// quitNet is how far quit or restart network recovery got (guarded
+	// by mu); life is the quit/restart phase (guarded by lifecycleMu).
+	// See lifecycle.go.
+	quitNet quitNetStage
+	// stateWritten is what state.json last received (writeState).
+	stateWritten []byte
+	lifecycleMu  sync.Mutex
+	life         lifecyclePhase
+	traffic      trafficState
+	apps         appTracker
+	reqs         requestLog
+	delays       delayCache
 	// settingsMu serializes settings writes (SetSettings, PatchSettings).
 	settingsMu sync.Mutex
 	usage      usageLog
@@ -263,8 +276,10 @@ type Service struct {
 	ovr    overrideView
 	// builtRules are the rule layers of the latest build (ruleLayers);
 	// runRules those of the config the core runs (startCore).
-	builtRules map[string]string
-	runRules   atomic.Pointer[map[string]string]
+	builtRules    map[string]string
+	runRules      atomic.Pointer[map[string]string]
+	builtIndexes  map[string]int
+	runReferences atomic.Pointer[ruleReferences]
 	// Named DNS lookup explanations must not describe a revision that
 	// failed to replace the running core. Protected by mu.
 	builtNamedDNS, runNamedDNS bool
@@ -326,11 +341,15 @@ type Service struct {
 	spMu    sync.Mutex
 	spAt    time.Time
 	spCache *sysproxy.Status
+	// proxyMu serializes OS proxy changes with profile changes that need
+	// to retarget them. Acquire it before mu.
+	proxyMu sync.Mutex
 
 	// bg is the work the service started on its own (background.go).
 	bg background
 
 	restorePreviews map[string]restorePreview
+	rulePreviews    map[string]ruleEditPreview
 	restoring       bool // guarded by mu; selections are supplied by a confirmed restore
 	mu              sync.Mutex
 	prof            *profile.Profile
@@ -529,8 +548,9 @@ func (s *Service) saveState() {
 	if s.home == "" {
 		return
 	}
-	b, _ := json.MarshalIndent(s.st, "", "  ")
-	_ = os.WriteFile(s.statePath(), b, 0o600)
+	if err := s.writeState(false); err != nil {
+		log.Printf("linkerd: save runtime state: %v", err)
+	}
 }
 
 func (s *Service) loadSub(name string) *subCache {
@@ -704,6 +724,9 @@ func (s *Service) build(p *profile.Profile) (*profile.Resolved, *compile.Result,
 		id, _ := s.layers.layerOf(i, s.ovr.owner)
 		return id
 	})
+	s.builtIndexes = ruleIndexes(names, res.RuleOrigin, func(i int) (string, int) {
+		return s.layers.layerOf(i, s.ovr.owner)
+	})
 	s.builtNamedDNS = len(r.DNS.Servers) > 0
 	s.builtFiles = files
 	return r, res, cfg, nil
@@ -766,6 +789,13 @@ func (s *Service) applyConfig(p *profile.Profile, dry bool, sm summary, backupRe
 	if dry {
 		s.netOv = prevOv
 		ch.Revision = s.rev
+		return ch, nil
+	}
+	// Calls with s.prof explicitly refresh downloaded rules, subscription
+	// data or locations without editing YAML. They must still reload.
+	if !ch.Changed && !s.restoring && p != s.prof && !s.placementStale(p) {
+		s.netOv = prevOv
+		ch.Applied = true
 		return ch, nil
 	}
 	named := len(p.DNS.Servers) > 0 || s.protectsDNS()
@@ -869,6 +899,14 @@ func (s *Service) applyConfig(p *profile.Profile, dry bool, sm summary, backupRe
 		s.locateInBackground()
 	}
 	return ch, nil
+}
+
+// placementStale reports a running core that is not where p wants it (in
+// the Helper or in-process), as after a Helper reinstall: an unchanged
+// profile must still reload to move it.
+func (s *Service) placementStale(p *profile.Profile) bool {
+	sw, ok := s.core.(switcher)
+	return ok && s.core.Running() && sw.Remoted() != s.wantRemote(p)
 }
 
 // mobile reports whether the daemon runs inside a phone app.
@@ -1048,28 +1086,62 @@ func hasLinkerGroups(r *profile.Resolved) bool {
 	return false
 }
 
-// helperState is "ready", "outdated" (answering, but another Linker
-// version: installing again upgrades it), "missing" (enhanced mode
+// helperState is "ready", "outdated" (answering, but incompatible core
+// or RPC protocol), "missing" (enhanced mode
 // possible, helper not answering) or "" (not available in this build).
-// Callers hold s.mu.
+// It reads only the immutable core and helper state, so callers need not
+// hold s.mu.
 func (s *Service) helperState() string {
+	state, _ := s.helperStatus()
+	return state
+}
+
+// helperStatus is helperState plus whether a ready Helper comes from
+// another Linker release: it still works (compatibility follows the core
+// and the RPC protocol, not release numbers), but an update is offered so
+// Helper-side fixes reach it.
+func (s *Service) helperStatus() (state string, update bool) {
 	sw, ok := s.core.(switcher)
 	if !ok {
-		return ""
+		return "", false
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 400*time.Millisecond)
 	defer cancel()
+	if h, ok := s.core.(interface {
+		HelperCompatibility(context.Context) (bool, string, error)
+	}); ok {
+		compatible, release, err := h.HelperCompatibility(ctx)
+		if err != nil {
+			return "missing", false
+		}
+		if !compatible {
+			return "outdated", false
+		}
+		return "ready", release != "" && release != version.Version
+	}
+	if h, ok := s.core.(interface {
+		HelperCompatible(context.Context) (bool, error)
+	}); ok {
+		compatible, err := h.HelperCompatible(ctx)
+		if err != nil {
+			return "missing", false
+		}
+		if !compatible {
+			return "outdated", false
+		}
+		return "ready", false
+	}
 	if !sw.HelperReady(ctx) {
-		return "missing"
+		return "missing", false
 	}
 	if v, ok := s.core.(interface{ HelperVersion() string }); ok {
 		// A helper from before versions were reported says nothing: it is
 		// older than this Linker too.
 		if v.HelperVersion() != version.Version {
-			return "outdated"
+			return "outdated", false
 		}
 	}
-	return "ready"
+	return "ready", false
 }
 
 // reselect sets every select group to the member Linker chose for it.
@@ -1082,13 +1154,34 @@ func (s *Service) reselect() {
 	}
 }
 
+// statusView copies only the parts of the profile that Status and LAN read
+// after releasing s.mu (groups, names, gateway, listener). A full Clone
+// re-encodes every node, on every poll, under the global lock.
+func statusView(p *profile.Profile) *profile.Profile {
+	v := &profile.Profile{Listen: p.Listen, AllowLAN: p.AllowLAN, TUN: p.TUN,
+		Nicknames: maps.Clone(p.Nicknames), Via: maps.Clone(p.Via), Groups: make([]profile.Group, len(p.Groups))}
+	for i, g := range p.Groups {
+		g.Proxies, g.Use = slices.Clone(g.Proxies), slices.Clone(g.Use)
+		v.Groups[i] = g
+	}
+	if p.Gateway != nil {
+		gw := *p.Gateway
+		gw.Interfaces, gw.ExcludeMAC = slices.Clone(gw.Interfaces), slices.Clone(gw.ExcludeMAC)
+		v.Gateway = &gw
+	}
+	return v
+}
+
 // Status reports daemon and core state.
 func (s *Service) Status() api.Status {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	p := statusView(s.prof)
+	selected := maps.Clone(s.st.Selected)
+	core := s.core
+	r, resolveErr := s.resolve(s.prof)
 	st := api.Status{
-		Version: version.Version, Core: s.core.Name(), CoreVersion: s.core.Version(),
-		Running: s.core.Running(), Mode: s.effectiveMode(s.prof), Listen: s.prof.Listen, Home: s.home,
+		Version: version.Version,
+		Mode:    s.effectiveMode(s.prof), Listen: s.prof.Listen, Home: s.home,
 		Features:      api.Features{NetworkAudit: netaudit.Supported && !s.mobile(), Platform: s.platform, AutoBackup: s.autoBackupSupported(), Unlock: !s.mobile(), Tailscale: s.tailnetSupported()},
 		NetworkPolicy: s.netOv.policy,
 		Revision:      s.rev, LastError: s.lastErr, Warnings: s.warnings, StartIssue: s.currentStartIssue(),
@@ -1096,31 +1189,70 @@ func (s *Service) Status() api.Status {
 	if issue := portIssue(s.lastErr, s.prof); issue != nil {
 		st.LastErrorCode, st.LastErrorArgs = api.ReasonPortBusy, map[string]string{"addr": issue.Listen}
 	}
-	if r, err := s.resolve(s.prof); err == nil {
+	if resolveErr == nil {
 		st.Nodes = len(r.Nodes)
 		st.Sources = lineSources(s.prof, r)
 		if slices.ContainsFunc(st.Sources, func(x api.LineSource) bool { return x.ID == s.prof.LinesFrom }) {
 			st.LinesFrom = s.prof.LinesFrom
 		}
 	}
-	st.SystemProxy = s.systemProxyStatus()
-	st.Groups, _ = s.groupsLocked()
-	st.Nicknames = s.prof.Nicknames
-	st.Via = s.prof.Via
-	st.TUN = s.prof.TUN
-	st.Helper = s.helperState()
+	st.Nicknames = p.Nicknames
+	st.Via = p.Via
+	st.TUN = p.TUN
 	st.Accent, st.AccentChosen = s.accentLocked()
-	if st.Helper != "" && s.installHelper == nil && s.helperSetup.Command != "" {
+	var helperSetup *api.HelperSetup
+	if s.installHelper == nil && s.helperSetup.Command != "" {
 		hs := s.helperSetup
-		st.HelperSetup = &hs
+		helperSetup = &hs
+	}
+	ownsProxy, endpoint := s.st.SystemProxy, s.st.SystemProxyServer
+	if endpoint == "" { // state from before the endpoint was recorded
+		if host, port, err := s.listenHostPort(); err == nil {
+			endpoint = net.JoinHostPort(host, strconv.Itoa(port))
+		}
+	}
+	s.mu.Unlock()
+
+	st.SystemProxy = s.systemProxyStatus()
+	if st.SystemProxy != nil {
+		// Owned only while the OS still points at Linker's endpoint: after
+		// another app took the proxy over, it is that app's.
+		st.SystemProxy.Owned = ownsProxy && st.SystemProxy.Enabled && sameEndpoint(st.SystemProxy.Server, endpoint)
+	}
+	st.Core = core.Name()
+	st.CoreVersion = core.Version()
+	st.Running = core.Running()
+	if st.Running {
+		st.Groups, _ = s.groupsFromCore(core, p)
+	} else if resolveErr == nil {
+		st.Groups = s.groupsFromResolved(r, selected, p)
+	}
+	st.Helper, st.HelperUpdate = s.helperStatus()
+	if st.Helper != "" && helperSetup != nil {
+		st.HelperSetup = helperSetup
 	}
 	return st
 }
 
 // Start starts (or restarts) the core, optionally turning the system proxy on.
 func (s *Service) Start(req api.StartRequest) (api.Change, error) {
+	return s.start(req, false)
+}
+
+func (s *Service) start(req api.StartRequest, restartRecovery bool) (api.Change, error) {
+	if !restartRecovery && s.restartInProgress() {
+		return api.Change{}, lifecycleBusy()
+	}
+	s.proxyMu.Lock()
+	defer s.proxyMu.Unlock()
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if !restartRecovery && s.restartInProgress() {
+		return api.Change{}, lifecycleBusy()
+	}
+	if s.quitNet == quitNetPrepared && !req.DryRun {
+		return api.Change{}, errorf(api.CodeUnavailable, "reopen Linker before starting the core", "Linker is quitting")
+	}
 	if s.core.Running() {
 		s.captureSelection()
 	}
@@ -1137,6 +1269,8 @@ func (s *Service) Start(req api.StartRequest) (api.Change, error) {
 		}
 		return sm.change(api.Change{DryRun: true, Revision: s.rev, Warnings: res.Warnings}), nil
 	}
+	s.st.ResumeSystemProxy = false
+	s.quitNet = quitNetLive
 	if err := s.pickCore(s.prof); err != nil {
 		return api.Change{}, err
 	}
@@ -1188,10 +1322,17 @@ func (s *Service) Start(req api.StartRequest) (api.Change, error) {
 	s.locateInBackground()
 	ch := sum(api.SumCoreStarted, "core started on %s", "listen", s.prof.Listen).change(api.Change{Applied: true, Revision: s.rev, Warnings: res.Warnings})
 	if req.SystemProxy {
-		if err := s.enableSystemProxy(); err != nil {
-			ch.Warnings = append(ch.Warnings, "system proxy: "+err.Error())
+		listen := s.prof.Listen
+		s.mu.Unlock()
+		proxyErr := s.enableSystemProxy()
+		s.mu.Lock()
+		if proxyErr != nil {
+			if restartRecovery {
+				return ch, errorf(api.CodeUnavailable, "retry restoring the system proxy", "restart cancellation restored the core but not the system proxy: %v", proxyErr)
+			}
+			ch.Warnings = append(ch.Warnings, "system proxy: "+proxyErr.Error())
 		} else {
-			sum(api.SumCoreStartedProxy, "core started on %s; system proxy on", "listen", s.prof.Listen).set(&ch)
+			sum(api.SumCoreStartedProxy, "core started on %s; system proxy on", "listen", listen).set(&ch)
 		}
 	}
 	s.saveState()
@@ -1226,62 +1367,177 @@ func (s *Service) StopPreview() api.Change {
 	return ch
 }
 
-// Stop stops the core and restores the system proxy if Linker set it.
-func (s *Service) Stop() (api.Change, error) {
+// Stop stops the core and restores the system proxy if Linker set it. A
+// network it cannot restore keeps the core running (retry, or ForceStop).
+func (s *Service) Stop() (api.Change, error) { return s.stop(false) }
+
+// ForceStop stops the core even when the system proxy or DNS cannot be
+// restored first, and reports what was left behind.
+func (s *Service) ForceStop() (api.Change, error) { return s.stop(true) }
+
+func (s *Service) stop(force bool) (api.Change, error) {
+	// A forced stop (a quit anyway, the session ending) must not wait for
+	// a restart's preparation: it is the way out of one.
+	if !force && s.restartInProgress() {
+		return api.Change{}, lifecycleBusy()
+	}
 	// A service check needs the core: stop it first, so its lines do not
 	// come back as failed (and cached so) because the core went away.
 	s.stopUnlockRun()
+	s.proxyMu.Lock()
+	defer s.proxyMu.Unlock()
+	if !force && s.restartInProgress() {
+		return api.Change{}, lifecycleBusy()
+	}
+	return s.stopLocked(force)
+}
+
+// stopLocked is serialized with starts, proxy edits and quit preparation.
+// Callers hold proxyMu; this function takes the profile lock itself.
+// Without force, a system proxy that cannot be restored keeps the core
+// running (the proxy still points at it); with force the core stops anyway.
+func (s *Service) stopLocked(force bool) (api.Change, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if !force && s.quitNet == quitNetPrepared {
+		// The network is already recovered for the quit; a stop now would
+		// only lose the next launch's intent (st.Running).
+		return api.Change{}, errorf(api.CodeUnavailable, "reopen Linker", "Linker is quitting")
+	}
 	ch := sum(api.SumCoreStopped, "core stopped").change(api.Change{Applied: true, Revision: s.rev})
 	ch.Changed = s.core.Running() || s.st.SystemProxy
 	// An explicit stop: a reload waiting for the Helper must not start
 	// the core again later.
 	s.clearReloadPendingLocked()
-	s.event("stop", "Linker stopped")
+	var proxyErr error
+	proxyOff := false
 	if s.st.SystemProxy {
-		s.forgetSystemProxy()
-		if err := s.sys.Disable(); err != nil {
-			ch.Warnings = append(ch.Warnings, "system proxy: "+err.Error())
+		s.mu.Unlock()
+		proxyErr = s.disableSystemProxy()
+		s.mu.Lock()
+		if proxyErr != nil {
+			s.lastErr = "system proxy recovery: " + proxyErr.Error()
+			if !force {
+				s.event("network", "system proxy recovery incomplete; the core keeps running")
+				s.saveState()
+				return ch, errorf(api.CodeUnavailable, "retry stopping Linker after restoring the system proxy, or stop it with --force", "%s; the core was kept running", s.lastErr)
+			}
+			s.event("network", "system proxy recovery incomplete; stopping the core anyway")
 		} else {
-			s.st.SystemProxy = false
+			proxyOff = true
 			sum(api.SumCoreStoppedProxy, "core stopped; system proxy off").set(&ch)
 		}
 	}
 	if s.core.Running() {
 		s.captureSelection()
 	}
-	err := s.core.Stop()
+	var err error
+	if fs, ok := s.core.(core.ForceStopper); ok && force {
+		err = fs.ForceStop()
+	} else {
+		err = s.core.Stop()
+	}
 	if s.st.HelperCore {
 		if sw, ok := s.core.(switcher); ok && !sw.Remoted() {
 			err = errors.Join(err, s.stopHandedOffHelper())
 		}
 	}
 	if err == nil {
+		s.event("stop", "Linker stopped")
 		s.st.HelperCore = false
 		s.runNamedDNS, s.dnsReloadSuspended = false, false
 		s.runDNSRevision = ""
 		s.runDNSGeneration++
 	}
 	s.recordNetworkRecovery()
-	s.st.Running = false
+	s.st.Running = err != nil && s.core.Running()
+	if err != nil && proxyOff && !force && s.core.Running() {
+		// The proxy is off but the core keeps running: point the proxy
+		// back at it, so the person's traffic does not stop with neither.
+		s.mu.Unlock()
+		reErr := s.enableSystemProxy()
+		s.mu.Lock()
+		if reErr != nil {
+			err = errors.Join(err, fmt.Errorf("turn the system proxy back on: %w", reErr))
+		}
+	}
 	s.saveState()
 	if err != nil {
 		s.lastErr = err.Error()
 		s.event("network", "stop or DNS recovery incomplete; inspect the network audit")
 		return ch, errorf(api.CodeInternal, "inspect `linker net audit`; retry stop to recover pending DNS", "stop: %v", err)
 	}
+	if proxyErr != nil {
+		return ch, errorf(api.CodeUnavailable, "turn the system proxy off in the system settings", "%s; the core was stopped anyway", s.lastErr)
+	}
 	return ch, nil
 }
 
-// Shutdown is Stop without forgetting that the core should run next time.
-func (s *Service) Shutdown() {
+// PrepareQuit restores the network before the application actually quits.
+// Preserve next-launch intent while reporting errors to the quit caller.
+func (s *Service) PrepareQuit() error {
+	if _, err := s.enterLifecycle(lifeQuitting, lifeRunning, lifeQuitReady); err != nil {
+		return err
+	}
+	err := s.prepareQuitNetwork()
+	if err == nil {
+		s.setLifecycle(lifeQuitReady)
+	} else {
+		s.setLifecycle(lifeRunning)
+	}
+	return err
+}
+
+func (s *Service) prepareQuitNetwork() error {
+	s.stopUnlockRun()
+	s.proxyMu.Lock()
+	defer s.proxyMu.Unlock()
+	s.mu.Lock()
+	switch s.quitNet {
+	case quitNetPrepared:
+		s.mu.Unlock()
+		return nil
+	case quitNetRecovered:
+		err := s.writeStateLocked()
+		if err == nil {
+			s.quitNet = quitNetPrepared
+		}
+		s.mu.Unlock()
+		return err
+	}
+	running, proxy := s.st.Running, s.st.SystemProxy || s.st.ResumeSystemProxy
+	s.mu.Unlock()
+	// Only a core running in the Helper needs it for DNS recovery; a
+	// stopped one leaves nothing to recover there.
+	if sw, ok := s.core.(switcher); ok && sw.Remoted() && s.core.Running() && s.helperState() != "ready" {
+		return errorf(api.CodeUnavailable, "update the Helper in Settings and retry quitting", "the Helper cannot confirm safe DNS recovery")
+	}
+	_, err := s.stopLocked(false)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.st.ResumeSystemProxy = running && proxy
+	if err == nil {
+		s.st.Running = running
+		s.quitNet = quitNetRecovered
+		if saveErr := s.writeStateLocked(); saveErr != nil {
+			return errorf(api.CodeInternal, "fix the state folder and retry quitting", "save quit state: %v", saveErr)
+		}
+		s.quitNet = quitNetPrepared
+		return nil
+	}
+	s.saveState()
+	return err
+}
+
+// Shutdown stops background work and restores the network, preserving the
+// next-launch intent. A normal app quit prepares recovery before this hook.
+func (s *Service) Shutdown() error {
 	// First the background work, so nothing writes into the home folder
 	// after Shutdown returns.
 	s.stopBackground()
 	s.mu.Lock()
-	running, proxy := s.st.Running, s.st.SystemProxy
-	handoff := s.st.HelperCore
+	running, proxy := s.st.Running, s.st.SystemProxy || s.st.ResumeSystemProxy
+	handoff, prepared := s.st.HelperCore, s.quitNet == quitNetPrepared
 	s.mu.Unlock()
 	s.sampleUsage(time.Now()) // count the last bytes before the core stops
 	s.usage.save()
@@ -1291,7 +1547,7 @@ func (s *Service) Shutdown() {
 		s.mu.Lock()
 		s.saveState()
 		s.mu.Unlock()
-		return
+		return nil
 	}
 	if handoff {
 		// Quitting for an update: the core keeps running in the Linker
@@ -1300,18 +1556,32 @@ func (s *Service) Shutdown() {
 		s.event("stop", "Linker quits for an update; the core keeps running in the Linker Helper")
 		s.saveState()
 		s.mu.Unlock()
-		return
+		return nil
 	}
-	_, _ = s.Stop()
+	if prepared {
+		return nil
+	}
+	// A logout or "Quit Anyway": nothing waits for a retry, so the core
+	// stops even if the network cannot be restored (the error is logged).
+	_, err := s.ForceStop()
 	s.mu.Lock()
-	s.st.Running = running
+	// A forced stop can report what it left behind (the proxy) and still
+	// have stopped the core: the next launch starts it again.
+	if err == nil || !s.core.Running() {
+		s.st.Running = running
+	}
 	s.st.ResumeSystemProxy = running && proxy
 	s.saveState()
 	s.mu.Unlock()
+	return err
 }
 
 // Resume starts the core if it was running when the daemon last stopped.
 func (s *Service) Resume() error {
+	return s.resume(false)
+}
+
+func (s *Service) resume(restartRecovery bool) error {
 	s.mu.Lock()
 	want, proxy := s.st.Running, s.st.ResumeSystemProxy
 	s.st.ResumeSystemProxy = false
@@ -1319,7 +1589,7 @@ func (s *Service) Resume() error {
 	if !want {
 		return nil
 	}
-	_, err := s.Start(api.StartRequest{SystemProxy: proxy})
+	_, err := s.start(api.StartRequest{SystemProxy: proxy}, restartRecovery)
 	s.mu.Lock()
 	if err != nil && s.st.HelperCore && s.protectsDNS() && !s.dnsReloadSuspended {
 		err = s.failDNSReload(err, true)
@@ -1387,33 +1657,135 @@ func (s *Service) forgetSystemProxy() {
 	s.spMu.Unlock()
 }
 
+// enableSystemProxy points the OS proxy at the current listener. Callers
+// hold s.proxyMu and must not hold s.mu.
 func (s *Service) enableSystemProxy() error {
-	defer s.forgetSystemProxy()
+	s.mu.Lock()
 	host, port, err := s.listenHostPort()
+	previous, wasOwned := s.st.SystemProxyServer, s.st.SystemProxy
+	s.mu.Unlock()
 	if err != nil {
 		return err
 	}
+	target := net.JoinHostPort(host, strconv.Itoa(port))
+	if wasOwned && previous != "" && previous != target {
+		if owned, ok := s.sys.(interface{ DisableOwned(string, int) error }); ok {
+			oldHost, oldPortText, parseErr := net.SplitHostPort(previous)
+			if parseErr != nil {
+				return parseErr
+			}
+			oldPort, parseErr := strconv.Atoi(oldPortText)
+			if parseErr != nil {
+				return parseErr
+			}
+			if err := owned.DisableOwned(oldHost, oldPort); err != nil {
+				return fmt.Errorf("restore previous proxy before retargeting: %w", err)
+			}
+		}
+	}
+	s.mu.Lock()
+	// Persist the new ownership atomically before any OS write. A failed
+	// retarget retains the old journal; partial new writes retain the new one.
+	s.st.SystemProxy, s.st.SystemProxyServer = true, target
+	if err = s.writeStateLocked(); err != nil {
+		s.st.SystemProxy, s.st.SystemProxyServer = wasOwned, previous
+		s.mu.Unlock()
+		return fmt.Errorf("save system proxy ownership: %w", err)
+	}
+	s.mu.Unlock()
+	defer s.forgetSystemProxy()
 	if err := s.sys.Enable(host, port); err != nil {
+		// Without DisableOwned a later Disable clears whatever is set,
+		// the person's own proxy too: claim nothing that was not set.
+		if _, ok := s.sys.(interface{ DisableOwned(string, int) error }); !ok {
+			s.mu.Lock()
+			s.st.SystemProxy, s.st.SystemProxyServer = wasOwned, previous
+			if saveErr := s.writeStateLocked(); saveErr != nil {
+				log.Printf("linkerd: save runtime state: %v", saveErr)
+			}
+			s.mu.Unlock()
+		}
 		return err
 	}
+	s.mu.Lock()
 	s.st.SystemProxy = true
+	s.mu.Unlock()
+	return nil
+}
+
+// disableSystemProxy turns the OS proxy off. Callers hold s.proxyMu and
+// must not hold s.mu.
+func (s *Service) disableSystemProxy() error {
+	// Also after the write: a status poll during the slow OS calls would
+	// otherwise cache the old reading.
+	s.forgetSystemProxy()
+	defer s.forgetSystemProxy()
+	var err error
+	if owned, ok := s.sys.(interface{ DisableOwned(string, int) error }); ok {
+		s.mu.Lock()
+		endpoint := s.st.SystemProxyServer
+		if endpoint == "" {
+			var host string
+			var port int
+			host, port, err = s.listenHostPort()
+			if err == nil {
+				endpoint = net.JoinHostPort(host, strconv.Itoa(port))
+			}
+		}
+		s.mu.Unlock()
+		var host, portText string
+		var port int
+		if err == nil {
+			host, portText, err = net.SplitHostPort(endpoint)
+		}
+		if err == nil {
+			port, err = strconv.Atoi(portText)
+		}
+		if err == nil {
+			err = owned.DisableOwned(host, port)
+		}
+	} else {
+		err = s.sys.Disable()
+	}
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	s.st.SystemProxy = false
+	s.st.SystemProxyServer = ""
+	s.mu.Unlock()
 	return nil
 }
 
 // SetSystemProxy turns the OS proxy on or off.
 func (s *Service) SetSystemProxy(req api.SystemProxyRequest) (api.Change, error) {
+	if s.restartInProgress() {
+		return api.Change{}, lifecycleBusy()
+	}
+	s.proxyMu.Lock()
+	defer s.proxyMu.Unlock()
+	running := s.core.Running()
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	if s.restartInProgress() {
+		s.mu.Unlock()
+		return api.Change{}, lifecycleBusy()
+	}
+	if s.quitNet == quitNetPrepared && !req.DryRun {
+		s.mu.Unlock()
+		return api.Change{}, errorf(api.CodeUnavailable, "reopen Linker before changing the system proxy", "Linker is quitting")
+	}
 	ch := api.Change{DryRun: req.DryRun, Revision: s.rev, Changed: s.st.SystemProxy != req.Enabled}
 	if req.Enabled {
 		host, port, err := s.listenHostPort()
 		if err != nil {
+			s.mu.Unlock()
 			return ch, errorf(api.CodeInvalid, "", "listen address: %v", err)
 		}
 		sum(api.SumSysProxyOn, "system proxy -> %s", "addr", fmt.Sprintf("%s:%d", host, port)).set(&ch)
-		if !s.core.Running() {
+		if !running {
 			ch.Warnings = append(ch.Warnings, "the core is not running; traffic will fail until `linker core start`")
 		}
+		s.mu.Unlock()
 		if req.DryRun {
 			return ch, nil
 		}
@@ -1422,17 +1794,20 @@ func (s *Service) SetSystemProxy(req api.SystemProxyRequest) (api.Change, error)
 		}
 	} else {
 		sum(api.SumSysProxyOff, "system proxy off").set(&ch)
+		s.mu.Unlock()
 		if req.DryRun {
 			return ch, nil
 		}
-		s.forgetSystemProxy()
-		if err := s.sys.Disable(); err != nil {
+		if err := s.disableSystemProxy(); err != nil {
 			return ch, sysErr(err)
 		}
-		s.st.SystemProxy = false
 	}
+	s.mu.Lock()
 	ch.Applied = true
+	s.st.ResumeSystemProxy = false
+	s.quitNet = quitNetLive
 	s.saveState()
+	s.mu.Unlock()
 	return ch, nil
 }
 
@@ -1673,12 +2048,21 @@ func (s *Service) SetMode(req api.ModeRequest) (api.Change, error) {
 	defer s.mu.Unlock()
 	p := s.prof.Clone()
 	p.Mode = req.Mode
-	if !req.DryRun {
-		// Chosen by hand: it wins over the network policy until the
-		// network changes.
-		s.netOv.mode = ""
+	sm := sum(api.SumModeSet, "mode -> %s", "mode", req.Mode)
+	if req.DryRun {
+		return s.apply(p, true, sm)
 	}
-	return s.apply(p, req.DryRun, sum(api.SumModeSet, "mode -> %s", "mode", req.Mode))
+	// Chosen by hand: it wins over the network policy until the network
+	// changes.
+	running := s.effectiveMode(s.prof)
+	s.netOv.mode = ""
+	if p.Mode == s.prof.Mode && running != p.Mode {
+		// The profile already says this mode, but the core runs the
+		// policy's: the YAML is unchanged, so reload explicitly (apply
+		// reloads when given s.prof itself).
+		return s.apply(s.prof, false, sm)
+	}
+	return s.apply(p, false, sm)
 }
 
 // Nodes lists every node with secrets masked unless secrets is true.
@@ -1848,26 +2232,37 @@ func (s *Service) RemoveNodes(req api.NamesRequest) (api.Change, error) {
 
 func (s *Service) groupsLocked() ([]core.GroupState, error) {
 	if s.core.Running() {
-		live, err := s.core.Groups()
-		if err != nil {
-			return nil, err
-		}
-		// With an old Linker Helper the core runs fallback and smart
-		// groups as url-test; say what the profile says.
-		for i := range live {
-			for _, g := range s.prof.Groups {
-				if g.Name == live[i].Name && (g.Type == profile.GroupFallback || g.Type == profile.GroupSmart) {
-					live[i].Type = g.Type
-				}
-			}
-		}
-		s.describeGroups(live)
-		return live, nil
+		return s.groupsFromCore(s.core, s.prof)
 	}
 	r, err := s.resolve(s.prof)
 	if err != nil {
 		return nil, err
 	}
+	return s.groupsFromResolved(r, s.st.Selected, s.prof), nil
+}
+
+// groupsFromCore returns live groups with the profile's metadata.
+func (s *Service) groupsFromCore(core core.Core, p *profile.Profile) ([]core.GroupState, error) {
+	live, err := core.Groups()
+	if err != nil {
+		return nil, err
+	}
+	// With an old Linker Helper the core runs fallback and smart
+	// groups as url-test; say what the profile says.
+	for i := range live {
+		for _, g := range p.Groups {
+			if g.Name == live[i].Name && (g.Type == profile.GroupFallback || g.Type == profile.GroupSmart) {
+				live[i].Type = g.Type
+			}
+		}
+	}
+	s.describeGroups(p, live)
+	return live, nil
+}
+
+// groupsFromResolved builds the offline group list from a resolved profile
+// and the saved selections.
+func (s *Service) groupsFromResolved(r *profile.Resolved, selected map[string]string, p *profile.Profile) []core.GroupState {
 	var out []core.GroupState
 	for _, g := range r.Groups {
 		gs := core.GroupState{Name: g.Name, Type: g.Type, Members: g.Members}
@@ -1877,21 +2272,21 @@ func (s *Service) groupsLocked() ([]core.GroupState, error) {
 				gs.Strategy = profile.StrategyRoundRobin
 			}
 		}
-		gs.Selected = s.st.Selected[g.Name]
+		gs.Selected = selected[g.Name]
 		if gs.Selected == "" || !contains(g.Members, gs.Selected) {
 			gs.Selected = g.Members[0]
 		}
 		out = append(out, gs)
 	}
-	s.describeGroups(out)
-	return out, nil
+	s.describeGroups(p, out)
+	return out
 }
 
 // describeGroups adds what the profile says of each group: its country
 // and whether its members are listed by hand.
-func (s *Service) describeGroups(gs []core.GroupState) {
+func (s *Service) describeGroups(p *profile.Profile, gs []core.GroupState) {
 	for i := range gs {
-		for _, g := range s.prof.Groups {
+		for _, g := range p.Groups {
 			if g.Name == gs[i].Name {
 				gs[i].Country = g.Country
 				// Picked: members listed by hand and nothing else set, so a
@@ -2089,8 +2484,16 @@ func (s *Service) ProbeGroup(ctx context.Context, req api.GroupProbeRequest) (ap
 	return out, nil
 }
 
-// AddRule inserts a rule.
+// AddRule inserts a rule. Fields it does not know are named in a warning.
 func (s *Service) AddRule(req api.RuleAdd) (api.Change, error) {
+	ch, err := s.addRule(req)
+	if err == nil && len(req.Ignored) > 0 {
+		ch.Warnings = append(ch.Warnings, "ignored unknown field(s): "+strings.Join(req.Ignored, ", "))
+	}
+	return ch, err
+}
+
+func (s *Service) addRule(req api.RuleAdd) (api.Change, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	rule, e := s.checkRule(s.prof, req.Rule, nil)
@@ -2112,36 +2515,10 @@ func (s *Service) AddRule(req api.RuleAdd) (api.Change, error) {
 		return s.addTemp(l, sum(api.SumRuleAddedTemp, "rule %q added before your rules", "rule", rule.Line), req.Temporary, req.DryRun)
 	}
 	p := s.prof.Clone()
-	// A rule for the same target replaces the old one instead of stacking
-	// a second, dead rule (rules match top-down, so only one would ever win).
-	var replaced []string
-	kept := p.Rules[:0]
-	for _, line := range p.Rules {
-		if old, err := profile.ParseRule(line); err == nil && old.Type == rule.Type &&
-			strings.EqualFold(old.Value, rule.Value) && old.Type != profile.RuleMatch {
-			replaced = append(replaced, line)
-			continue
-		}
-		kept = append(kept, line)
+	pos, replaced := upsertRule(p, rule, req.Position)
+	if slices.Equal(p.Rules, s.prof.Rules) {
+		return unchanged(sum(api.SumRuleUnchanged, "rule %d unchanged", "index", pos).change(api.Change{DryRun: req.DryRun, Revision: s.rev})), nil
 	}
-	p.Rules = kept
-	end := len(p.Rules)
-	if end > 0 {
-		if last, err := profile.ParseRule(p.Rules[end-1]); err == nil && last.Type == profile.RuleMatch {
-			end--
-		}
-	}
-	pos := req.Position
-	if pos < 0 || pos > end {
-		pos = end
-	}
-	// Device rules stay first: a device rule goes among them, others after.
-	if devs := deviceRun(p.Rules); isDeviceRule(rule) {
-		pos = min(pos, devs)
-	} else {
-		pos = max(pos, devs)
-	}
-	p.Rules = append(p.Rules[:pos], append([]string{rule.Line}, p.Rules[pos:]...)...)
 	sm := sum(api.SumRuleAdded, "rule %q added at %d", "rule", rule.Line, "pos", pos)
 	if len(replaced) > 0 {
 		sm = sum(api.SumRuleAddedReplacing, "rule %q added at %d, replacing %s", "rule", rule.Line, "pos", pos, "replaced", strings.Join(replaced, "; "))
@@ -2154,26 +2531,12 @@ func (s *Service) MoveRule(req api.RuleMove) (api.Change, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	p := s.prof.Clone()
-	n := len(p.Rules)
-	last := n // first index that may not move or be crossed
-	if n > 0 {
-		if r, err := profile.ParseRule(p.Rules[n-1]); err == nil && r.Type == profile.RuleMatch {
-			last = n - 1
-		}
+	if err := moveRuleInProfile(p, req); err != nil {
+		return api.Change{}, err
 	}
-	if req.From < 0 || req.From >= last || req.To < 0 || req.To >= last {
-		return api.Change{}, errorf(api.CodeBadRequest, fmt.Sprintf("indexes run 0-%d; the final MATCH rule stays last", last-1), "cannot move rule %d to %d", req.From, req.To)
-	}
-	line := p.Rules[req.From]
-	rest := append(append([]string{}, p.Rules[:req.From]...), p.Rules[req.From+1:]...)
-	p.Rules = append(append(append([]string{}, rest[:req.To]...), line), rest[req.To:]...)
-	if devicesFirst(s.prof.Rules) && !devicesFirst(p.Rules) {
-		devs := deviceRun(s.prof.Rules)
-		hint := fmt.Sprintf("device rules stay at 0-%d; move other rules to %d or below", devs-1, devs)
-		if devs == 0 {
-			hint = "device rules stay above other rules"
-		}
-		return api.Change{}, errorf(api.CodeBadRequest, hint, "cannot move rule %d to %d: device rules come first", req.From, req.To)
+	line := p.Rules[req.To]
+	if slices.Equal(p.Rules, s.prof.Rules) {
+		return unchanged(sum(api.SumRuleUnchanged, "rule %d unchanged", "index", req.From).change(api.Change{DryRun: req.DryRun, Revision: s.rev})), nil
 	}
 	return s.apply(p, req.DryRun, sum(api.SumRuleMoved, "rule %q moved to %d", "rule", line, "to", req.To))
 }
@@ -2655,4 +3018,19 @@ func clearRestoredMarks(p *profile.Profile) {
 			n.MissingCredentials, n.MissingFields = false, nil
 		}
 	}
+}
+
+// sameEndpoint compares two host:port proxy endpoints, treating equal IP
+// addresses (127.0.0.1 and ::ffff:127.0.0.1) and host name case alike.
+func sameEndpoint(a, b string) bool {
+	ah, ap, aerr := net.SplitHostPort(a)
+	bh, bp, berr := net.SplitHostPort(b)
+	if aerr != nil || berr != nil || ap != bp {
+		return false
+	}
+	if x, err := netip.ParseAddr(ah); err == nil {
+		y, err := netip.ParseAddr(bh)
+		return err == nil && x.Unmap() == y.Unmap()
+	}
+	return strings.EqualFold(strings.TrimSuffix(ah, "."), strings.TrimSuffix(bh, "."))
 }

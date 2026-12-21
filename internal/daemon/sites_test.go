@@ -65,11 +65,12 @@ func TestSiteCategories(t *testing.T) {
 	if c := category(s, "streaming"); c.Route != "proxy" {
 		t.Fatalf("streaming: %+v", c)
 	}
-	// Order: apps, then ads, other categories in catalog order, LAN, mainland, MATCH.
+	// Existing app/LAN/mainland rules keep their positions; new categories
+	// follow creation order before MATCH rather than silently re-ranking them.
 	idx := func(prefix string) int {
 		return slices.IndexFunc(s.prof.Rules, func(l string) bool { return strings.HasPrefix(l, prefix) })
 	}
-	order := []int{idx("PROCESS-NAME,Slack"), idx("GEOSITE,category-ads-all"), idx("GEOSITE,category-ai-!cn"), idx("GEOSITE,youtube"), idx("GEOSITE,cn"), idx("MATCH")}
+	order := []int{idx("PROCESS-NAME,Slack"), idx("GEOSITE,cn"), idx("GEOSITE,category-ai-!cn"), idx("GEOSITE,category-ads-all"), idx("GEOSITE,youtube"), idx("MATCH")}
 	if !slices.IsSorted(order) || slices.Contains(order, -1) {
 		t.Fatalf("rule order %v:\n%s", order, strings.Join(s.prof.Rules, "\n"))
 	}
@@ -115,8 +116,8 @@ func TestSiteRoutes(t *testing.T) {
 	if len(sites) != 1 || sites[0].Domain != "openai.com" || sites[0].Route != "proxy" {
 		t.Fatalf("sites %+v", sites)
 	}
-	// Sites go after the apps' rules, before everything else.
-	if s.prof.Rules[1] != "DOMAIN-SUFFIX,openai.com,Proxy" {
+	// New sites append before MATCH without crossing existing conditions.
+	if s.prof.Rules[len(s.prof.Rules)-2] != "DOMAIN-SUFFIX,openai.com,Proxy" {
 		t.Fatalf("rules %v", s.prof.Rules)
 	}
 	if _, err := s.RouteSite(api.SiteRouteRequest{Domain: "openai.com", Via: "off"}); err != nil {
