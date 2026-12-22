@@ -196,3 +196,18 @@ select,
 :root[data-theme="dark"] .flag {
   filter: saturate(0.42) contrast(0.88) brightness(0.92);
 }
+
+/* While a dialog is open, notifications move to the top so they never
+   cover its buttons: centred above a dialog, at the left beside a side
+   panel. They stay above the dialog layer, so a dialog's errors show. */
+body:has([aria-modal="true"]) .toast-stack {
+  top: 1rem;
+  bottom: auto;
+  right: 50%;
+  transform: translateX(50%);
+}
+body:has([aria-modal="true"][data-side]) .toast-stack {
+  right: auto;
+  left: 1rem;
+  transform: none;
+}

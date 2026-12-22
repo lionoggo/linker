@@ -13,6 +13,7 @@ The built-in tailnet (profile `tailscale`) can now be driven from the API, the C
 - **Page names in links:** `linker://open?page=overview` and `#overview` now open Overview (the home page); Diagnostics is `diagnostics`. Texts that said "the line chosen on Home" say "the current line".
 - **Menu-bar menu lists every policy group:** up to 20 groups (was 4), automatic ones included with the line they use and their members' latency. The mode is one "Outbound Mode → Rule" row with the three modes in its submenu, and Turn Off Linker moved next to Quit, its consequence in the tooltip.
 - **Rule editor redesigned:** the form sits on the left and a live preview on the right. Match is Website (paste a URL; Include subdomains), App (recently active apps one click away), Service (the category presets, no longer folded away) or Other (the remaining conditions by plain name, the raw type beside it). Goes is Proxy (each group shows the line it uses now), Direct or Block. The preview says the rule in words, with its text, position (Change picks another insertion point), any rule that covers it and the affected requests; the footer says what is missing or that the rule can be saved. Form/Text moved to the title bar, and the website field has the focus when the editor opens.
+- **Notifications no longer cover a dialog's buttons:** while a dialog is open they show at the top of the window (beside a side panel, at the left) instead of the bottom right, where an Undo notification sat on top of the dialog's Save button.
 
 **中文**
 
@@ -27,6 +28,7 @@ The built-in tailnet (profile `tailscale`) can now be driven from the API, the C
 - **链接里的页面名：** `linker://open?page=overview` 和 `#overview` 现在打开概览（原首页）；网络诊断改为 `diagnostics`。原来「首页选的线路」「跟首页」等说法统一为「当前线路」。
 - **菜单栏列出全部策略组：** 最多 20 个（原来 4 个），自动组也在内，显示它正在用的线路和成员延迟。模式收成一行「出站模式 → 规则」，三种模式在子菜单里；「彻底关闭 Linker」挪到「退出」旁边，后果写在悬停提示里。
 - **规则编辑器改版：** 左边填写、右边实时预览。「匹配」分为网站（可直接粘贴网址；可选包含子域名）、应用（最近有流量的应用点一下就填好）、服务分类（原来折叠的分类预设）和其他条件（其余条件写中文名，原始类型附在后面）。「走哪里」分为代理（策略组旁显示它当前用的线路）、直连、拦截。预览用一句话说明这条规则，并显示规则原文、位置（点「更改」换插入位置）、覆盖它的已有规则和受影响的请求；底栏说明还差什么或可以保存。「表单 / 文本」挪到标题栏；打开时光标直接在网站输入框里。
+- **提示不再挡住对话框的按钮：** 对话框打开时，提示改显示在窗口顶部（侧边面板打开时在左上），不再出现在右下角盖住「保存」按钮（之前带「撤销」的提示会挡住它）。
 
 ## v0.3.15
 

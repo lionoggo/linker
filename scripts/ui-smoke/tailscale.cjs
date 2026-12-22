@@ -288,7 +288,8 @@ async function run(browser, engine) {
     state.tailnet.running = false; await go();
     assert.match(await page.locator('[data-tailscale-summary]').innerText(), /Connection paused/);
     state.tailnet.running = true; state.statusError = true; state.status.helper = 'outdated';
-    state.status.running = true; state.status.system_proxy = { enabled: true }; await go();
+    // Linker's own proxy (owned): an upgrade never takes over another app's.
+    state.status.running = true; state.status.system_proxy = { enabled: true, owned: true }; await go();
     assert(await page.locator('[data-tailscale-open]').isDisabled()); assert(!(await page.getByRole('button', { name: 'Upgrade Helper', exact: true }).isDisabled()));
     state.statusError = false; await go();
     const beforeRunningUpgrade = state.mutations.length;
