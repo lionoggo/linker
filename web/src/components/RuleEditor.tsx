@@ -47,9 +47,12 @@ export function lineOf(d: Draft, info?: RuleTypeInfo): string {
 const blank = (type: string): Cond => ({ type, value: "", children: isLogical(type) ? [{ type: "DOMAIN-SUFFIX", value: "", children: [] }] : [] });
 
 // hostOf takes the host out of a pasted address ("https://a.b/c" -> "a.b").
+// A bare name stays as typed: the URL parser would turn "1.2.3" into an
+// IPv4 address.
 function hostOf(raw: string): string {
   const v = raw.trim();
   if (!v) return "";
+  if (!/[/:]/.test(v)) return v.replace(/^\*\./, "");
   try { return new URL(v.includes("://") ? v : `https://${v}`).hostname.replace(/^\*\./, ""); }
   catch { return v.replace(/^\*\./, ""); }
 }
@@ -76,7 +79,7 @@ function TypeSelect({ value, types, omit = [], wide, onChange }: { value: string
   const have = types.types.map((x) => x.type).filter((x) => x !== "MATCH" && !omit.includes(x));
   const rest = have.filter((x) => !named.has(x));
   return (
-    <select className={`field shrink-0 text-[12px] ${wide ? "w-[220px] max-w-[55%]" : "w-[170px] max-w-[50%]"}`} value={value} onChange={(e) => onChange(e.target.value)} aria-label={t("rules.type")}>
+    <select className={`field shrink-0 text-[12px] ${wide ? "w-[270px] max-w-[60%]" : "w-[190px] max-w-[55%]"}`} value={value} onChange={(e) => onChange(e.target.value)} aria-label={t("rules.type")}>
       {!have.includes(value) && <option value={value}>{value}</option>}
       {typeGroups.map((g) => {
         const listed = g.types.filter((x) => have.includes(x));
@@ -240,8 +243,10 @@ function OutletPicker({ value, types, onChange }: { value: string; types: RuleTy
   const { t } = useT();
   const proxies = types.policies.filter((p) => p !== "DIRECT" && p !== "REJECT");
   const out = outOf(value);
-  // Back to Proxy restores the group chosen before Direct or Block.
-  const [last, setLast] = useState(() => (out === "proxy" ? value : types.groups.find((g) => !g.startsWith("App: ")) ?? proxies[0] ?? ""));
+  // Back to Proxy restores the group chosen before Direct or Block. With no
+  // group, take the last policy: lines come after built-in routes (such as
+  // the tailnet's), so that is a line whenever there is one.
+  const [last, setLast] = useState(() => (out === "proxy" ? value : types.groups.find((g) => !g.startsWith("App: ")) ?? types.groups[0] ?? proxies[proxies.length - 1] ?? ""));
   useEffect(() => { if (out === "proxy") setLast(value); }, [out, value]);
   const options: { value: Out; label: string }[] = [
     ...(proxies.length || out === "proxy" ? [{ value: "proxy" as const, label: t("ruleedit.out.proxy") }] : []),
@@ -385,7 +390,7 @@ export function RuleForm({ rule, index, types, adding, onCheck, onSubmit, simple
       <section className="space-y-2.5"><div className={heading}>{isFinal ? t("rules.finalGoes") : t("ruleedit.goes")}</div><OutletPicker value={draft.policy} types={types} onChange={(policy) => setDraft({ ...draft, policy })} /></section>
     </>}
     {!panel && <div className="rounded-lg bg-fg/[0.03] p-3">
-      {mode === "form" && <div className="selectable break-all font-mono text-[11px]">{line || "—"}</div>}
+      {mode === "form" && line && <div className="selectable break-all font-mono text-[11px]">{line}</div>}
       <CheckLine line={line} ok={current?.ok} error={current?.error} suggestion={current?.suggestion} />
     </div>}
   </form>;
