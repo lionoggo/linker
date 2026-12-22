@@ -2911,7 +2911,7 @@ function englishCounts() {
   for (const [key, value] of entries) {
     if (value.includes("(s)")) found.push(`${key}: "(s)"`);
     const plain = value.replace(/\{\w+, plural,(?:[^{}]|\{[^{}]*\})*\}/g, "");
-    for (const m of plain.matchAll(countVar)) if (/s$/.test(m[2]) && !["is", "was", "has", "this"].includes(m[2])) found.push(`${key}: "{${m[1]}} ${m[2]}" without a plural form`);
+    for (const m of plain.matchAll(countVar)) if (/s$/.test(m[2]) && !["is", "was", "has", "this", "ms"].includes(m[2])) found.push(`${key}: "{${m[1]}} ${m[2]}" without a plural form`);
     if (value.includes(", plural,")) {
       const vars = Object.fromEntries([...value.matchAll(/\{(\w+)[,}]/g)].map((m) => [m[1], 1]));
       const one = format(value, vars);

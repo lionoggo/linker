@@ -154,6 +154,7 @@ export function Modal({ title, onClose, children, footer, wide, side, flush, lea
         ref={box}
         role="dialog"
         aria-modal="true"
+        data-side={side ? "" : undefined}
         aria-label={title}
         tabIndex={-1}
         className={`card flex max-h-full w-full flex-col shadow-2xl outline-none ${side ? "h-full max-w-[540px] rounded-none" : wide === "xl" ? "max-w-[880px]" : wide ? "max-w-2xl" : "max-w-lg"}`}
@@ -226,7 +227,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   return (
     <ToastCtx.Provider value={{ ok, fail, info }}>
       {children}
-      <div className="pointer-events-none fixed bottom-4 right-4 z-[70] flex w-80 flex-col gap-2">
+      <div className="toast-stack pointer-events-none fixed bottom-4 right-4 z-[70] flex w-80 flex-col gap-2">
         {items.map((t) => (
           <div
             key={t.id}

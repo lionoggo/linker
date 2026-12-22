@@ -456,7 +456,9 @@ func TestStatusOwnedNeedsLinkersEndpoint(t *testing.T) {
 		t.Fatalf("Linker's endpoint not owned: %+v", st.SystemProxy)
 	}
 	s.forgetSystemProxy()
-	p.server = "127.0.0.1:7890"
+	// Not 127.0.0.1:7890: that is Linker's own default listener, which the
+	// test daemon gets whenever the port is free (as on CI).
+	p.server = "192.0.2.1:7890"
 	if st := s.Status(); st.SystemProxy == nil || st.SystemProxy.Owned {
 		t.Fatalf("another app's proxy read as owned: %+v", st.SystemProxy)
 	}

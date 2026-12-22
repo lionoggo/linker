@@ -2246,7 +2246,7 @@ const en = {
   "homecard.performance.upHours": "Running {h} h {m} min",
   "homecard.performance.upMinutes": "Running {m} min",
   "homecard.performance.heap": "Go heap {heap}",
-  "homecard.performance.goroutines": "{n} goroutines",
+  "homecard.performance.goroutines": "{n, plural, one {# goroutine} other {# goroutines}}",
   "homecard.performance.loading": "Measuring…",
   "homecard.performance.collecting": "Collecting the last hour…",
   "homecard.performance.unavailable": "This Linker cannot report it yet: update Linker.",
