@@ -737,6 +737,16 @@ async function homeCards(browser, base, api, shots) {
   }
 }
 
+// outlet picks where a new or edited rule sends traffic: Direct and Block
+// are buttons, anything else comes from the proxy list.
+async function outlet(dlg, policy) {
+  const goes = dlg.getByRole("group", { name: "Goes", exact: true });
+  const label = { DIRECT: "Direct", REJECT: "Block" }[policy];
+  if (label) return goes.getByRole("button", { name: label, exact: true }).click();
+  await goes.getByRole("button", { name: "Proxy", exact: true }).click();
+  await dlg.getByRole("combobox", { name: "Policy", exact: true }).selectOption(policy);
+}
+
 async function until(fn, what, ms = 8000) {
   const end = Date.now() + ms;
   let last;
@@ -1739,7 +1749,11 @@ async function interactions(browser, base, api, shots) {
         await page.getByRole("button", { name: "New rule", exact: true }).click();
         const add = page.getByRole("dialog", { name: "New rule", exact: true });
         const currentRules = await api("GET", "/v1/rules");
-        for (const option of await add.getByRole("combobox", { name: "Insertion point", exact: true }).locator("option").all()) {
+        await add.getByRole("textbox", { name: "Website", exact: true }).fill("insertion-choices.test");
+        await add.locator("[data-rule-position]").getByRole("button", { name: "Change", exact: true }).click();
+        const insertion = await add.getByRole("combobox", { name: "Insertion point", exact: true }).locator("option").all();
+        if (insertion.length < 2) throw new Error("insertion choices are missing");
+        for (const option of insertion) {
           const value = await option.getAttribute("value");
           if (!value) continue;
           const index = currentRules.rules.findIndex((r) => r.line === value);
@@ -2037,9 +2051,14 @@ async function interactions(browser, base, api, shots) {
       const before = (await api("GET", "/v1/rules")).rules.map((r) => r.line);
       await page.getByRole("button", { name: "New rule", exact: true }).click();
       const dlg = page.getByRole("dialog");
-      await dlg.getByRole("textbox", { name: "Website", exact: true }).fill("ui-smoke.test");
+      const site = dlg.getByRole("textbox", { name: "Website", exact: true });
+      await until(() => site.evaluate((el) => el === document.activeElement), "focus in the website field");
+      await page.screenshot({ path: path.join(shots, "rule-editor-empty.png") });
+      await site.fill("https://ui-smoke.test/some/page");
       await dlg.locator("select[aria-label=Policy]").selectOption("AI");
       await dlg.locator("[data-rule-apply]:enabled").waitFor();
+      await dlg.locator("[data-rule-summary]", { hasText: "ui-smoke.test" }).waitFor();
+      await page.screenshot({ path: path.join(shots, "rule-editor-site.png") });
       if ((await api("GET", "/v1/rules")).rules.map((r) => r.line).join("|") !== before.join("|")) throw new Error("draft wrote rules");
       await dlg.locator("[data-rule-apply]").click();
       await dlg.waitFor({ state: "detached" });
@@ -2048,7 +2067,7 @@ async function interactions(browser, base, api, shots) {
       if (rules[index] !== "DOMAIN-SUFFIX,ui-smoke.test,AI" || rules.filter((_, i) => i !== index).join("|") !== before.join("|")) throw new Error("new rule reordered existing conditions");
       const row = page.locator("main tbody tr", { hasText: "ui-smoke.test" });
       await row.getByRole("button", { name: /^Edit \d+$/ }).click();
-      await dlg.locator("select[aria-label=Policy]").selectOption("DIRECT");
+      await outlet(dlg, "DIRECT");
       await dlg.locator("[data-rule-apply]:enabled").waitFor();
       await dlg.locator("[data-rule-apply]").click();
       await dlg.waitFor({ state: "detached" });
@@ -2082,7 +2101,7 @@ async function interactions(browser, base, api, shots) {
           if (kind === "remove") await row.getByRole("button", { name: /^Remove rule / }).click();
           if (kind === "move") await row.getByRole("button", { name: "Move up", exact: true }).click();
           const dlg = page.getByRole("dialog");
-          if (kind === "update") await dlg.getByRole("combobox", { name: "Policy", exact: true }).selectOption("REJECT");
+          if (kind === "update") await outlet(dlg, "REJECT");
           await dlg.locator("[data-rule-apply]:enabled").waitFor();
           const reviewed = previews;
           const list = (await api("GET", "/v1/rules")).rules;
@@ -2099,7 +2118,7 @@ async function interactions(browser, base, api, shots) {
           if ((await api("GET", "/v1/rules")).rules.map((r) => r.line).join("|") !== before.join("|")) throw new Error("conflicted edit changed an unrelated condition");
           // A new selection resolves the target's current index before save.
           await row.getByRole("button", { name: /^Edit \d+$/ }).click();
-          await dlg.getByRole("combobox", { name: "Policy", exact: true }).selectOption("REJECT");
+          await outlet(dlg, "REJECT");
           await dlg.locator("[data-rule-apply]:enabled").waitFor();
           await dlg.locator("[data-rule-apply]").click();
           await dlg.waitFor({ state: "detached" });
@@ -2132,6 +2151,7 @@ async function interactions(browser, base, api, shots) {
         await dlg.getByRole("textbox", { name: "Website", exact: true }).fill("accounts.shadow-ui.test");
         await dlg.locator("select[aria-label=Policy]").selectOption("AI");
         await dlg.locator("[data-rule-shadow]").waitFor();
+        await page.screenshot({ path: path.join(shots, "rule-editor-covered.png") });
         if (!(await dlg.locator("[data-rule-apply]").isDisabled())) throw new Error("covered new rule can be applied without review");
         await dlg.locator("[data-rule-resolve]").click();
         await dlg.locator("[data-rule-apply]:enabled").waitFor();
@@ -2188,10 +2208,17 @@ async function interactions(browser, base, api, shots) {
         for (const [type, value, nr] of [["PROCESS-NAME", "Fidelity Helper", false], ["IP-CIDR", "198.51.100.0/24", true], ["DOMAIN-KEYWORD", "fidelity-keyword", false]]) {
           await page.getByRole("button", { name: "New rule", exact: true }).click();
           const dlg = page.getByRole("dialog", { name: "New rule", exact: true });
-          await dlg.getByRole("combobox", { name: "Type", exact: true }).selectOption(type);
-          await dlg.getByRole("textbox", { name: "Value", exact: true }).fill(value);
+          const match = dlg.getByRole("group", { name: "Match", exact: true });
+          if (type === "PROCESS-NAME") {
+            await match.getByRole("button", { name: "App", exact: true }).click();
+            await dlg.getByRole("textbox", { name: "App", exact: true }).fill(value);
+          } else {
+            await match.getByRole("button", { name: "Other", exact: true }).click();
+            await dlg.getByRole("combobox", { name: "Type", exact: true }).selectOption(type);
+            await dlg.getByRole("textbox", { name: "Value", exact: true }).fill(value);
+          }
           if (await dlg.getByRole("textbox", { name: "Website", exact: true }).count()) throw new Error("duplicate website input remains");
-          await dlg.getByRole("combobox", { name: "Policy", exact: true }).selectOption("REJECT");
+          await outlet(dlg, "REJECT");
           if (nr) await dlg.getByRole("checkbox", { name: /no-resolve/ }).check();
           if (type === "IP-CIDR") await page.screenshot({ path: path.join(shots, "rule-generic-editor.png") });
           await apply(dlg, `${type},${value},REJECT${nr ? ",no-resolve" : ""}`);
@@ -2203,19 +2230,20 @@ async function interactions(browser, base, api, shots) {
         await dlg.locator("textarea").fill("DOMAIN,mode.fidelity.test,REJECT");
         await dlg.locator("[data-rule-apply]:enabled").waitFor();
         await dlg.getByRole("button", { name: "Form", exact: true }).click();
-        if (await dlg.getByRole("combobox", { name: "Policy", exact: true }).inputValue() !== "REJECT") throw new Error("text policy did not transfer to form");
-        await dlg.getByRole("combobox", { name: "Policy", exact: true }).selectOption("DIRECT");
+        if (await dlg.getByRole("group", { name: "Goes", exact: true }).getByRole("button", { name: "Block", exact: true }).getAttribute("aria-pressed") !== "true") throw new Error("text policy did not transfer to form");
+        await outlet(dlg, "DIRECT");
         await dlg.getByRole("button", { name: "Text", exact: true }).click();
         if (await dlg.locator("textarea").inputValue() !== "DOMAIN,mode.fidelity.test,DIRECT") throw new Error("form policy did not transfer to text");
         await apply(dlg, "DOMAIN,mode.fidelity.test,DIRECT");
         await page.getByRole("button", { name: "New rule", exact: true }).click();
         dlg = page.getByRole("dialog", { name: "New rule", exact: true });
+        await dlg.getByRole("group", { name: "Match", exact: true }).getByRole("button", { name: "Other", exact: true }).click();
         await dlg.getByRole("combobox", { name: "Type", exact: true }).first().selectOption("AND");
         await dlg.getByRole("textbox", { name: "Value", exact: true }).fill("logic.fidelity.test");
         await dlg.getByRole("button", { name: "Add condition", exact: true }).click();
         await dlg.getByRole("combobox", { name: "Type", exact: true }).nth(2).selectOption("NETWORK");
         await dlg.getByRole("combobox", { name: "Value", exact: true }).selectOption("udp");
-        await dlg.getByRole("combobox", { name: "Policy", exact: true }).selectOption("REJECT");
+        await outlet(dlg, "REJECT");
         await apply(dlg, "AND,((DOMAIN-SUFFIX,logic.fidelity.test),(NETWORK,udp)),REJECT");
       } finally {
         for (const rule of added) await api("POST", "/v1/rules/remove", { rule });
@@ -2282,7 +2310,7 @@ async function interactions(browser, base, api, shots) {
         const index = Number(await row.getAttribute("data-rule-index"));
         await row.getByRole("button", { name: /^Edit \d+$/ }).click();
         const dlg = page.getByRole("dialog");
-        await dlg.getByRole("combobox", { name: "Policy", exact: true }).selectOption("REJECT");
+        await outlet(dlg, "REJECT");
         await dlg.locator("[data-rule-apply]:enabled").waitFor();
         await dlg.locator("[data-rule-apply]").click();
         await dlg.waitFor({ state: "detached" });

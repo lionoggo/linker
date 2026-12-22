@@ -12,6 +12,7 @@ The built-in tailnet (profile `tailscale`) can now be driven from the API, the C
 - **Sidebar in one level:** Overview (the home page, now titled as such), then Proxy (Lines, Rules, Devices), Activity (Requests, Data usage, Logs), Tools (Diagnostics, Tunnel audit, AI assistant) and Configuration (Profile, Backup & restore); nothing folds under Advanced any more. Settings sits at the bottom (⌘, / Ctrl+,) with the connection state, mode and speed; ⌘1…⌘7 open the pages from Overview to Logs in the order shown, so ⌘3 is now Rules and ⌘4 Devices (they were the other way round). The shortcuts do nothing while a dialog is open.
 - **Page names in links:** `linker://open?page=overview` and `#overview` now open Overview (the home page); Diagnostics is `diagnostics`. Texts that said "the line chosen on Home" say "the current line".
 - **Menu-bar menu lists every policy group:** up to 20 groups (was 4), automatic ones included with the line they use and their members' latency. The mode is one "Outbound Mode → Rule" row with the three modes in its submenu, and Turn Off Linker moved next to Quit, its consequence in the tooltip.
+- **Rule editor redesigned:** the form sits on the left and a live preview on the right. Match is Website (paste a URL; Include subdomains), App (recently active apps one click away), Service (the category presets, no longer folded away) or Other (the remaining conditions by plain name, the raw type beside it). Goes is Proxy (each group shows the line it uses now), Direct or Block. The preview says the rule in words, with its text, position (Change picks another insertion point), any rule that covers it and the affected requests; the footer says what is missing or that the rule can be saved. Form/Text moved to the title bar, and the website field has the focus when the editor opens.
 
 **中文**
 
@@ -25,6 +26,7 @@ The built-in tailnet (profile `tailscale`) can now be driven from the API, the C
 - **侧边栏只有一层：** 「概览」（原首页，页面也显示这个标题），然后是代理（线路、规则、设备）、活动（请求、流量统计、日志）、工具（网络诊断、隧道体检、AI 助手）、配置（配置文件、配置备份），不再有折叠的「高级」。设置固定在底部（⌘, / Ctrl+,），旁边显示连接状态、模式和速度；⌘1…⌘7 按显示顺序打开概览到日志，因此 ⌘3 现在是规则、⌘4 是设备（原来正好相反）。对话框打开时快捷键不生效。
 - **链接里的页面名：** `linker://open?page=overview` 和 `#overview` 现在打开概览（原首页）；网络诊断改为 `diagnostics`。原来「首页选的线路」「跟首页」等说法统一为「当前线路」。
 - **菜单栏列出全部策略组：** 最多 20 个（原来 4 个），自动组也在内，显示它正在用的线路和成员延迟。模式收成一行「出站模式 → 规则」，三种模式在子菜单里；「彻底关闭 Linker」挪到「退出」旁边，后果写在悬停提示里。
+- **规则编辑器改版：** 左边填写、右边实时预览。「匹配」分为网站（可直接粘贴网址；可选包含子域名）、应用（最近有流量的应用点一下就填好）、服务分类（原来折叠的分类预设）和其他条件（其余条件写中文名，原始类型附在后面）。「走哪里」分为代理（策略组旁显示它当前用的线路）、直连、拦截。预览用一句话说明这条规则，并显示规则原文、位置（点「更改」换插入位置）、覆盖它的已有规则和受影响的请求；底栏说明还差什么或可以保存。「表单 / 文本」挪到标题栏；打开时光标直接在网站输入框里。
 
 ## v0.3.15
 

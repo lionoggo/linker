@@ -20,15 +20,16 @@ export function Switch({ on, onChange, disabled, label }: { on: boolean; onChang
   );
 }
 
-export function Segmented<T extends string>({ value, options, onChange, compact }: { value: T; options: { value: T; label: string }[]; onChange: (v: T) => void; compact?: boolean }) {
+export function Segmented<T extends string>({ value, options, onChange, compact, full, label }: { value: T; options: { value: T; label: string }[]; onChange: (v: T) => void; compact?: boolean; full?: boolean; label?: string }) {
   return (
-    <div className="inline-flex rounded-lg bg-fg/[0.06] p-0.5">
+    <div className={`${full ? "flex w-full" : "inline-flex"} rounded-lg bg-fg/[0.06] p-0.5`} role="group" aria-label={label}>
       {options.map((o) => (
         <button
           key={o.value}
           type="button"
           onClick={() => onChange(o.value)}
-          className={`h-7 whitespace-nowrap rounded-md ${compact ? "px-2.5" : "px-3.5"} text-[13px] font-medium transition-all ${
+          aria-pressed={value === o.value}
+          className={`h-7 whitespace-nowrap rounded-md ${compact ? "px-2.5" : "px-3.5"} ${full ? "min-w-0 flex-1" : ""} text-[13px] font-medium transition-all ${
             value === o.value ? "bg-panel text-fg shadow-sm" : "text-muted hover:text-fg"
           }`}
         >
@@ -105,7 +106,7 @@ export function Empty({ icon, title, children }: { icon: ReactNode; title: strin
   );
 }
 
-export function Modal({ title, onClose, children, footer, wide, side, leading, trailing, bodyRef, bodyClassName }: { title: string; onClose: () => void; children: ReactNode; footer?: ReactNode; wide?: boolean; side?: boolean; leading?: ReactNode; trailing?: ReactNode; bodyRef?: React.RefObject<HTMLDivElement>; bodyClassName?: string }) {
+export function Modal({ title, onClose, children, footer, wide, side, flush, leading, trailing, bodyRef, bodyClassName }: { title: string; onClose: () => void; children: ReactNode; footer?: ReactNode; wide?: boolean | "xl"; side?: boolean; flush?: boolean; leading?: ReactNode; trailing?: ReactNode; bodyRef?: React.RefObject<HTMLDivElement>; bodyClassName?: string }) {
   const { t } = useT();
   const box = useRef<HTMLDivElement>(null);
   const foot = useRef<HTMLDivElement>(null);
@@ -155,7 +156,7 @@ export function Modal({ title, onClose, children, footer, wide, side, leading, t
         aria-modal="true"
         aria-label={title}
         tabIndex={-1}
-        className={`card flex max-h-full w-full flex-col shadow-2xl outline-none ${side ? "h-full max-w-[540px] rounded-none" : wide ? "max-w-2xl" : "max-w-lg"}`}
+        className={`card flex max-h-full w-full flex-col shadow-2xl outline-none ${side ? "h-full max-w-[540px] rounded-none" : wide === "xl" ? "max-w-[880px]" : wide ? "max-w-2xl" : "max-w-lg"}`}
         onMouseDown={(e) => e.stopPropagation()}
         onKeyDown={onKeyDown}
       >
@@ -165,7 +166,7 @@ export function Modal({ title, onClose, children, footer, wide, side, leading, t
             <X size={15} />
           </button></div>
         </div>
-        <div ref={bodyRef} className={`min-h-0 overflow-y-auto p-4 ${side ? "flex-1" : ""} ${bodyClassName ?? ""}`}>{children}</div>
+        <div ref={bodyRef} className={`min-h-0 overflow-y-auto ${flush ? "" : "p-4"} ${side ? "flex-1" : ""} ${bodyClassName ?? ""}`}>{children}</div>
         {footer && (
           <div ref={foot} className="flex justify-end gap-2 border-t border-line px-4 py-3">
             {footer}
