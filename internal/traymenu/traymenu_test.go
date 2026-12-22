@@ -46,20 +46,27 @@ func TestBuildRunning(t *testing.T) {
 	if sp, ok := m.Find(SpeedID); !ok || sp.Label != "↓ 2.0 MB/s  ↑ 80 KB/s" {
 		t.Fatalf("speed = %+v", sp)
 	}
-	if it, _ := find(m.Items, "Turn Off"); it.Action.Kind != ActToggleCore || it.Action.On {
+	// Turning Linker off sits by Quit, its consequence in the tooltip.
+	n := len(m.Items)
+	if it := m.Items[n-2]; !strings.HasPrefix(it.Label, "Turn Off") || it.Action.Kind != ActToggleCore || it.Action.On || it.Tooltip == "" || m.Items[n-1].Label != "Quit Linker" {
 		t.Fatalf("toggle = %+v", it)
 	}
-	if r, _ := find(m.Items, "Rule"); !r.Checked || r.Kind != Radio || r.Action.Mode != "rule" {
+	// The mode is one row naming it; the modes are in its submenu.
+	mode, ok := find(m.Items, "Outbound Mode")
+	if !ok || mode.Kind != Submenu || mode.Label != "Outbound Mode → Rule" {
+		t.Fatalf("mode = %+v", mode)
+	}
+	if r, _ := find(mode.Items, "Rule"); !r.Checked || r.Kind != Radio || r.Action.Mode != "rule" {
 		t.Fatalf("rule = %+v", r)
 	}
-	if g, _ := find(m.Items, "Global"); g.Checked {
-		t.Fatal("global checked")
+	if g, _ := find(mode.Items, "Global"); g.Checked || g.Action.Mode != "global" {
+		t.Fatalf("global = %+v", g)
 	}
 	if sp, _ := find(m.Items, "Set as System Proxy"); !sp.Checked || sp.Action.On {
 		t.Fatalf("system proxy = %+v (clicking turns it off)", sp)
 	}
 	// Groups: per-app groups are left out; the main group comes first.
-	proxy, ok := find(m.Items, "Proxy: Auto")
+	proxy, ok := find(m.Items, "Proxy → Auto")
 	if !ok || proxy.Kind != Submenu {
 		t.Fatalf("no Proxy submenu: %+v", m.Items)
 	}
@@ -77,6 +84,26 @@ func TestBuildRunning(t *testing.T) {
 	}
 	if test, _ := find(proxy.Items, "Test Latency"); test.Disabled || test.Action.Group != "Proxy" {
 		t.Fatalf("test = %+v", test)
+	}
+	// An automatic group is listed with the line it uses; its members
+	// show which, but cannot be picked.
+	auto, ok = find(m.Items, "Auto → jp-01")
+	if !ok || auto.Kind != Submenu || auto.Items[0].Label != "Picks the fastest automatically" {
+		t.Fatalf("auto group = %+v", auto)
+	}
+	for _, it := range auto.Items {
+		if it.Kind == Radio && (!it.Disabled || it.Action.Kind != "" || it.Checked != strings.HasPrefix(it.Label, "jp-01")) {
+			t.Fatalf("auto member = %+v", it)
+		}
+	}
+	if test, _ := find(auto.Items, "Test Latency"); test.Action.Group != "Auto" {
+		t.Fatalf("auto test = %+v", test)
+	}
+	// Windows and Linux show no menu tooltips: the consequence stays in the title.
+	win := in(status())
+	win.GOOS = "windows"
+	if off, _ := find(Build(win).Items, "Turn Off"); off.Label != "Turn Off Linker (apps using its port lose the network)" || off.Tooltip != "" {
+		t.Fatalf("windows turn off = %+v", off)
 	}
 	if cp, _ := find(m.Items, "Copy Terminal"); cp.Action.Text != "export https_proxy=http://127.0.0.1:7890 http_proxy=http://127.0.0.1:7890 all_proxy=socks5://127.0.0.1:7890" {
 		t.Fatalf("copy = %+v", cp)
@@ -97,7 +124,10 @@ func TestBuildStoppedAndOptions(t *testing.T) {
 	if on, _ := find(m.Items, "Turn On"); !on.Action.On {
 		t.Fatalf("turn on = %+v", on)
 	}
-	proxy, _ := find(m.Items, "Proxy:")
+	if _, ok := find(m.Items, "Turn Off"); ok {
+		t.Fatal("turn off offered while off")
+	}
+	proxy, _ := find(m.Items, "Proxy →")
 	if test, _ := find(proxy.Items, "Test Latency"); !test.Disabled {
 		t.Fatal("test enabled while off")
 	}
@@ -110,8 +140,9 @@ func TestBuildStoppedAndOptions(t *testing.T) {
 	}
 	// A mode set by a network policy says so.
 	st.Mode, st.NetworkPolicy = "direct", "Home"
-	if d, _ := find(Build(in(st)).Items, "Direct"); !d.Checked || d.Label != "Direct (network policy “Home”)" {
-		t.Fatalf("direct = %+v", d)
+	mode, _ := find(Build(in(st)).Items, "Outbound Mode")
+	if d, _ := find(mode.Items, "Direct"); !d.Checked || d.Label != "Direct (network policy “Home”)" || mode.Label != "Outbound Mode → Direct (network policy “Home”)" {
+		t.Fatalf("direct = %+v, row %q", d, mode.Label)
 	}
 }
 
@@ -142,11 +173,11 @@ func TestGroupLimits(t *testing.T) {
 		members = append(members, fmt.Sprintf("n%02d", i))
 	}
 	st.Groups = []core.GroupState{{Name: "Proxy", Type: "select", Members: members, Selected: "n40"}}
-	for i := range 5 {
+	for i := range maxGroups + 5 {
 		st.Groups = append(st.Groups, core.GroupState{Name: fmt.Sprint("G", i), Type: "select", Members: []string{"n00"}, Selected: "n00"})
 	}
 	m := Build(in(st))
-	proxy, _ := find(m.Items, "Proxy: n40")
+	proxy, _ := find(m.Items, "Proxy → n40")
 	radios := 0
 	for _, it := range proxy.Items {
 		if it.Kind == Radio {
@@ -159,11 +190,11 @@ func TestGroupLimits(t *testing.T) {
 	}
 	subs := 0
 	for _, it := range m.Items {
-		if it.Kind == Submenu {
+		if it.Kind == Submenu && it.Label != "Outbound Mode → Rule" {
 			subs++
 		}
 	}
-	more, _ := find(m.Items, "More Policy Groups (2)")
+	more, _ := find(m.Items, "More Policy Groups (6)")
 	if subs != maxGroups || more.Action.Page != "policies" {
 		t.Fatalf("submenus %d more %+v", subs, more)
 	}
@@ -202,8 +233,8 @@ func TestTraditionalChinese(t *testing.T) {
 	i := in(status())
 	i.Lang = i18n.ZhTW
 	m := Build(i)
-	for _, want := range []string{"Linker 已連線 · 127.0.0.1:7890", "規則", "全域", "設為系統代理", "複製終端機代理指令", "結束 Linker"} {
-		if _, ok := find(m.Items, want); !ok {
+	for _, want := range []string{"Linker 已連線 · 127.0.0.1:7890", "出站模式 → 規則", "( ) 全域", "設為系統代理", "~ 策略群組", "自動選最快的", "複製終端機代理指令", "完全關閉 Linker", "結束 Linker"} {
+		if !strings.Contains(Dump(m), want) {
 			t.Errorf("no %q", want)
 		}
 	}
@@ -220,8 +251,8 @@ func TestChinese(t *testing.T) {
 	i := in(status())
 	i.Lang = i18n.Zh
 	m := Build(i)
-	for _, want := range []string{"Linker 已连接 · 127.0.0.1:7890", "规则", "设为系统代理", "复制终端代理命令", "退出 Linker"} {
-		if _, ok := find(m.Items, want); !ok {
+	for _, want := range []string{"Linker 已连接 · 127.0.0.1:7890", "出站模式 → 规则", "设为系统代理", "~ 策略组", "复制终端代理命令", "彻底关闭 Linker", "退出 Linker"} {
+		if !strings.Contains(Dump(m), want) {
 			t.Errorf("no %q", want)
 		}
 	}
@@ -241,7 +272,7 @@ func TestLinesFromSubmenu(t *testing.T) {
 	st.Sources = []api.LineSource{{ID: "profile", Lines: 2}, {ID: "subscription:tapnow", Name: "tapnow", Lines: 12}, {ID: "subscription:other", Name: "other", Lines: 3}}
 	st.LinesFrom = "subscription:tapnow"
 	sub, ok := find(Build(in(st)).Items, "Subscription")
-	if !ok || sub.Label != "Subscription: tapnow" || sub.Kind != Submenu || len(sub.Items) != 4 {
+	if !ok || sub.Label != "Subscription → tapnow" || sub.Kind != Submenu || len(sub.Items) != 4 {
 		t.Fatalf("submenu: %+v", sub)
 	}
 	want := []struct {
@@ -257,7 +288,72 @@ func TestLinesFromSubmenu(t *testing.T) {
 	st.LinesFrom = ""
 	in := in(st)
 	in.Lang = i18n.Zh
-	if sub, _ := find(Build(in).Items, "订阅"); sub.Label != "订阅：全部" || !sub.Items[0].Checked {
+	if sub, _ := find(Build(in).Items, "订阅"); sub.Label != "订阅 → 全部" || !sub.Items[0].Checked {
 		t.Fatalf("zh: %+v", sub)
+	}
+}
+
+// The main group (the first select group) leads the list even when an
+// automatic group comes before it in the profile; the rest keep their order.
+func TestGroupOrder(t *testing.T) {
+	st := status()
+	st.Groups = []core.GroupState{
+		{Name: "Fast", Type: "url-test", Members: []string{"hk-01"}, Now: "hk-01"},
+		{Name: "Backup", Type: "fallback", Members: []string{"hk-01"}, Now: "hk-01"},
+		{Name: "Proxy", Type: "select", Members: []string{"Fast", "hk-01"}, Selected: "Fast"},
+		{Name: "AI", Type: "select", Members: []string{"hk-01"}, Selected: "hk-01"},
+	}
+	var got []string
+	for _, g := range menuGroups(st) {
+		got = append(got, g.Name)
+	}
+	if strings.Join(got, ",") != "Proxy,Fast,Backup,AI" {
+		t.Fatalf("order %v", got)
+	}
+	backup, _ := find(Build(in(st)).Items, "Backup → hk-01")
+	if backup.Items[0].Label != "Uses the first that works, in order" {
+		t.Fatalf("fallback = %+v", backup)
+	}
+}
+
+// An automatic group names and checks its direct member (Selected), not
+// the line at the end of nested groups (Now); a load-balance group names
+// none, since its member changes with every connection.
+func TestAutomaticGroupCurrent(t *testing.T) {
+	st := status()
+	st.Groups = []core.GroupState{
+		{Name: "Proxy", Type: "select", Members: []string{"Backup", "Spread"}, Selected: "Backup"},
+		{Name: "Backup", Type: "fallback", Members: []string{"Auto US", "Auto JP"}, Selected: "Auto US", Now: "us-03"},
+		{Name: "Spread", Type: "load-balance", Members: []string{"hk-01", "jp-01"}, Selected: "jp-01", Now: "jp-01"},
+		{Name: "Smart", Type: "smart", Members: []string{"hk-01", "jp-01"}, Selected: "hk-01", Now: "hk-01"},
+	}
+	m := Build(in(st))
+	backup, ok := find(m.Items, "Backup → Auto US")
+	if !ok {
+		t.Fatalf("no Backup → Auto US: %s", Dump(m))
+	}
+	if us, _ := find(backup.Items, "Auto US"); !us.Checked {
+		t.Fatalf("direct member not checked: %+v", backup.Items)
+	}
+	spread, _ := find(m.Items, "Spread")
+	if spread.Label != "Spread" {
+		t.Fatalf("load-balance row = %q", spread.Label)
+	}
+	for _, it := range spread.Items {
+		if it.Checked {
+			t.Fatalf("load-balance member checked: %+v", it)
+		}
+	}
+	proxy, _ := find(m.Items, "Proxy → Backup")
+	if sp, _ := find(proxy.Items, "Spread"); sp.Label != "Spread" {
+		t.Fatalf("load-balance member note = %q", sp.Label)
+	}
+	b := in(st)
+	b.Status.Groups[2].Selected, b.Status.Groups[2].Now = "hk-01", "hk-01"
+	if Build(b).Key() != m.Key() {
+		t.Fatal("a load-balance group's latest member rebuilt the menu")
+	}
+	if smart, _ := find(m.Items, "Smart → hk-01"); smart.Items[0].Label != "Picks the best for each site automatically" {
+		t.Fatalf("smart = %+v", smart)
 	}
 }

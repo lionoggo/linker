@@ -9,6 +9,10 @@ The built-in tailnet (profile `tailscale`) can now be driven from the API, the C
 - **Tunnel audit:** five findings about the built-in tailnet (`tailnet_state`, `tailnet_external_client`, `tailnet_exit_node`, `taildrop_pending`, `tailnet_inbound_protection`); with a built-in tailnet the general Tailscale-coexistence note is replaced.
 - **Self-hosted relays given by host name:** in enhanced mode the Linker Helper resolves a relay's host name through the direct resolver and pins its own resolver to the core's DNS, so a DERP node the coordination server gives by name only (Headscale's embedded relay) is reached at its real address instead of a Fake IP.
 - **Taildrop sends to a device reported offline:** a peer the coordination server reports as offline is no longer refused. Like `tailscale file cp`, Linker tries anyway and says so in the change's warnings; a real failure is reported as before. (The `taildrop.peer_offline` reason code is gone.)
+- **Sidebar in one level:** Overview (the home page, now titled as such), then Proxy (Lines, Rules, Devices), Activity (Requests, Data usage, Logs), Tools (Diagnostics, Tunnel audit, AI assistant) and Configuration (Profile, Backup & restore); nothing folds under Advanced any more. Settings sits at the bottom (⌘, / Ctrl+,) with the connection state, mode and speed; ⌘1…⌘7 open the pages from Overview to Logs in the order shown, so ⌘3 is now Rules and ⌘4 Devices (they were the other way round). The shortcuts do nothing while a dialog is open.
+- **Page names in links:** `linker://open?page=overview` and `#overview` now open Overview (the home page); Diagnostics is `diagnostics`. Texts that said "the line chosen on Home" say "the current line".
+- **Menu-bar menu lists every policy group:** up to 20 groups (was 4), automatic ones included with the line they use and their members' latency. The mode is one "Outbound Mode → Rule" row with the three modes in its submenu, and Turn Off Linker moved next to Quit, its consequence in the tooltip.
+- **Rule editor redesigned:** the form sits on the left and a live preview on the right. Match is Website (paste a URL; Include subdomains), App (recently active apps one click away), Service (the category presets, no longer folded away) or Other (the remaining conditions by plain name, the raw type beside it). Goes is Proxy (each group shows the line it uses now), Direct or Block. The preview says the rule in words, with its text, position (Change picks another insertion point), any rule that covers it and the affected requests; the footer says what is missing or that the rule can be saved. Form/Text moved to the title bar, and the website field has the focus when the editor opens.
 
 **中文**
 
@@ -19,6 +23,10 @@ The built-in tailnet (profile `tailscale`) can now be driven from the API, the C
 - **隧道体检：** 新增五项关于内置 tailnet 的检查（`tailnet_state`、`tailnet_external_client`、`tailnet_exit_node`、`taildrop_pending`、`tailnet_inbound_protection`）；有内置 tailnet 时，原来的 Tailscale 共存提示不再出现。
 - **只给主机名的自建中继：** 增强模式下，Linker Helper 会用直连解析器解析中继的主机名，并把自身进程的解析器固定到内核的 DNS 入口，因此协调服务器只给主机名的 DERP 节点（Headscale 内嵌中继）会连到真实地址，而不是 Fake IP。
 - **Taildrop 不再拒绝“报告离线”的设备：** 协调服务器报告离线的设备不再被拒绝。和 `tailscale file cp` 一样，Linker 会照常尝试，并在变更的警告里说明；真正发送失败仍按原样报错。（`taildrop.peer_offline` 这个原因代码已删除。）
+- **侧边栏只有一层：** 「概览」（原首页，页面也显示这个标题），然后是代理（线路、规则、设备）、活动（请求、流量统计、日志）、工具（网络诊断、隧道体检、AI 助手）、配置（配置文件、配置备份），不再有折叠的「高级」。设置固定在底部（⌘, / Ctrl+,），旁边显示连接状态、模式和速度；⌘1…⌘7 按显示顺序打开概览到日志，因此 ⌘3 现在是规则、⌘4 是设备（原来正好相反）。对话框打开时快捷键不生效。
+- **链接里的页面名：** `linker://open?page=overview` 和 `#overview` 现在打开概览（原首页）；网络诊断改为 `diagnostics`。原来「首页选的线路」「跟首页」等说法统一为「当前线路」。
+- **菜单栏列出全部策略组：** 最多 20 个（原来 4 个），自动组也在内，显示它正在用的线路和成员延迟。模式收成一行「出站模式 → 规则」，三种模式在子菜单里；「彻底关闭 Linker」挪到「退出」旁边，后果写在悬停提示里。
+- **规则编辑器改版：** 左边填写、右边实时预览。「匹配」分为网站（可直接粘贴网址；可选包含子域名）、应用（最近有流量的应用点一下就填好）、服务分类（原来折叠的分类预设）和其他条件（其余条件写中文名，原始类型附在后面）。「走哪里」分为代理（策略组旁显示它当前用的线路）、直连、拦截。预览用一句话说明这条规则，并显示规则原文、位置（点「更改」换插入位置）、覆盖它的已有规则和受影响的请求；底栏说明还差什么或可以保存。「表单 / 文本」挪到标题栏；打开时光标直接在网站输入框里。
 
 ## v0.3.15
 

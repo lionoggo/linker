@@ -51,7 +51,7 @@ var RouteDurations = []string{"1h", "4h", "tonight"}
 var Now = time.Now
 
 // Pages are the app pages linker://open may show.
-var Pages = []string{"home", "locations", "apps", "devices", "sites", "agents", "settings", "policies", "requests", "stats", "rules", "subscriptions", "overview", "backups", "profile", "audit"}
+var Pages = []string{"home", "locations", "apps", "devices", "sites", "agents", "settings", "policies", "requests", "stats", "rules", "subscriptions", "overview", "diagnostics", "backups", "profile", "audit"}
 
 // MaxLen bounds a whole link; MaxValue one parameter; MaxSubURL a
 // subscription address; MaxSubName its name.

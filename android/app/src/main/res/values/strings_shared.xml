@@ -16,7 +16,7 @@
     <string name="mode_global">Global</string>
     <string name="mode_direct">Direct</string>
     <string name="mode_rule_body">Follows the rules: local sites go direct, sites abroad through your line; per-app choices apply.</string>
-    <string name="mode_global_body">Every site goes through the line chosen on Home; rules and per-app choices are set aside.</string>
+    <string name="mode_global_body">Every site goes through the current line; rules and per-app choices are set aside.</string>
     <string name="home_line">Line</string>
     <string name="home_auto">Automatic (fastest)</string>
     <string name="home_change">Change</string>
@@ -189,7 +189,7 @@
     <string name="mod_pasted">pasted</string>
     <string name="mod_update_available">Update</string>
     <string name="mod_via">Rules naming a policy you don\'t have go</string>
-    <string name="mod_via_proxy">Like the home page</string>
+    <string name="mod_via_proxy">Like the current line</string>
     <string name="mod_via_auto">Fastest</string>
     <string name="mod_via_direct">Direct</string>
     <string name="mod_show_rules">Show the rules of %1$s</string>

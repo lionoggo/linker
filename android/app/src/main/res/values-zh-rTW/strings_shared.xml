@@ -16,7 +16,7 @@
     <string name="mode_global">全域</string>
     <string name="mode_direct">直連</string>
     <string name="mode_rule_body">按規則分流：國內網站直連，國外網站走線路；各 App 的單獨設定生效。</string>
-    <string name="mode_global_body">所有網站都走首頁選的線路；規則和各 App 的單獨設定暫不生效。</string>
+    <string name="mode_global_body">所有網站都走目前線路；規則和各 App 的單獨設定暫不生效。</string>
     <string name="home_line">目前線路</string>
     <string name="home_auto">自動（選最快的）</string>
     <string name="home_change">更換</string>
@@ -189,7 +189,7 @@
     <string name="mod_pasted">貼上</string>
     <string name="mod_update_available">有更新</string>
     <string name="mod_via">規則裡不認識的策略走</string>
-    <string name="mod_via_proxy">跟首頁</string>
+    <string name="mod_via_proxy">跟目前線路</string>
     <string name="mod_via_auto">最快</string>
     <string name="mod_via_direct">直連</string>
     <string name="mod_show_rules">展開「%1$s」的規則</string>

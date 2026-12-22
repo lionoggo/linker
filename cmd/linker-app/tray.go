@@ -112,6 +112,9 @@ func (t *tray) add(menu *application.Menu, items []traymenu.Item) {
 			mi = menu.Add(it.Label)
 		}
 		mi.SetEnabled(!it.Disabled && it.Kind != traymenu.Label)
+		if it.Tooltip != "" {
+			mi.SetTooltip(it.Tooltip)
+		}
 		if it.ID == traymenu.SpeedID {
 			t.speed = mi
 		}

@@ -66,7 +66,7 @@ uci commit linker
 /etc/init.d/linker restart
 ```
 
-From then on, every device on `br-lan` goes through Linker's rules. The **Devices** page lists the LAN's devices, named from the router's DHCP leases with their MAC addresses, with their traffic and recent requests, and lets you pick how each one connects (follow the rules, the Home page's line, a country, direct or blocked). A choice goes by IP address, so give a device a fixed address (LuCI: Network, DHCP and DNS, Static Leases) to keep it. The page warns when router mode is on but the LAN's DNS does not go to Linker yet. On the console: `linker device list`, `linker device route --ip … --via …`, `linker request list`.
+From then on, every device on `br-lan` goes through Linker's rules. The **Devices** page lists the LAN's devices, named from the router's DHCP leases with their MAC addresses, with their traffic and recent requests, and lets you pick how each one connects (follow the rules, the Overview page's line, a country, direct or blocked). A choice goes by IP address, so give a device a fixed address (LuCI: Network, DHCP and DNS, Static Leases) to keep it. The page warns when router mode is on but the LAN's DNS does not go to Linker yet. On the console: `linker device list`, `linker device route --ip … --via …`, `linker request list`.
 
 ## Settings (/etc/config/linker)
 

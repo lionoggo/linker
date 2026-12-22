@@ -50,7 +50,7 @@ const WEB = !DNS_ONLY && process.env.UI_SMOKE_WEB === "1";
 const WEB_PASSWORD = "ui-smoke-password"; // a fixture, not a secret
 
 // Pages in sidebar order (web/src/App.tsx).
-const PAGES = ["home", "locations", "rules", "requests", "devices", "agents", "settings", "policies", "stats", "logs", "subscriptions", "overview", "backups", "profile", "audit"];
+const PAGES = ["home", "locations", "rules", "requests", "devices", "agents", "settings", "policies", "stats", "logs", "subscriptions", "diagnostics", "backups", "profile", "audit"];
 const WIDTHS = [1100, 860];
 const THEMES = ["light", "dark"];
 
@@ -314,7 +314,6 @@ async function namedDNS(browser, base, api, shots) {
     await ctx.route("**/*", (r) => new URL(r.request().url()).origin === base ? r.continue() : r.abort());
     await ctx.addInitScript(() => {
       localStorage.setItem("linker.lang", "en");
-      localStorage.setItem("linker.advanced", "1");
       localStorage.setItem("linker.onboarding", "done");
     });
     const page = await ctx.newPage();
@@ -479,7 +478,6 @@ async function newPage(browser, base, theme, width, where) {
     ([th]) => {
       localStorage.setItem("linker.theme", th);
       localStorage.setItem("linker.lang", "en");
-      localStorage.setItem("linker.advanced", "1");
     },
     [theme],
   );
@@ -523,7 +521,7 @@ function windowScroll(page) {
   });
 }
 
-// sidebarShots saves the sidebar with Advanced open, in Chinese, light and
+// sidebarShots saves the sidebar, in Chinese, light and
 // dark, for reviewing its layout by eye.
 async function sidebarShots(browser, base, shots) {
   for (const theme of THEMES) {
@@ -531,7 +529,6 @@ async function sidebarShots(browser, base, shots) {
     await ctx.addInitScript(([th]) => {
       localStorage.setItem("linker.theme", th);
       localStorage.setItem("linker.lang", "zh");
-      localStorage.setItem("linker.advanced", "1");
     }, [theme]);
     const page = await ctx.newPage();
     await page.goto(`${base}/#rules`);
@@ -692,14 +689,14 @@ async function homeCards(browser, base, api, shots) {
       await step(page, problems, shots, `home cards: add every card (${width})`, async () => {
         await api("PATCH", "/v1/settings", { home_layout: { version: 1, cards: [] } });
         await page.reload();
-        await page.getByText("Your home page has no cards.").waitFor();
+        await page.getByText("Overview has no cards.").waitFor();
         await page.locator("main").getByRole("button", { name: "Add a card" }).last().click();
         const dialog = page.getByRole("dialog");
         await dialog.locator("[data-card-option]").first().waitFor();
         ids = await dialog.locator("[data-card-option]").evaluateAll((els) => els.map((e) => e.getAttribute("data-card-option")));
         if (ids.length < 8) throw new Error(`the picker offers ${ids.length} cards`);
         while (await dialog.locator("[data-card-option]").count()) await dialog.locator("[data-card-option]").first().getByRole("button", { name: "Add", exact: true }).click();
-        await dialog.getByText("Every card is already on your home page.").waitFor();
+        await dialog.getByText("Every card is already on Overview.").waitFor();
         await dialog.getByRole("button", { name: "Close" }).click();
         // While arranging, every card's name shows in full, also on the
         // narrowest cards (their controls go on a line of their own).
@@ -738,6 +735,16 @@ async function homeCards(browser, base, api, shots) {
       await ctx.close();
     }
   }
+}
+
+// outlet picks where a new or edited rule sends traffic: Direct and Block
+// are buttons, anything else comes from the proxy list.
+async function outlet(dlg, policy) {
+  const goes = dlg.getByRole("group", { name: "Goes", exact: true });
+  const label = { DIRECT: "Direct", REJECT: "Block" }[policy];
+  if (label) return goes.getByRole("button", { name: label, exact: true }).click();
+  await goes.getByRole("button", { name: "Proxy", exact: true }).click();
+  await dlg.getByRole("combobox", { name: "Policy", exact: true }).selectOption(policy);
 }
 
 async function until(fn, what, ms = 8000) {
@@ -818,11 +825,22 @@ async function interactions(browser, base, api, shots) {
       }
     });
 
-    await step(page, problems, shots, "sidebar: Advanced opens into labelled groups", async () => {
+    await step(page, problems, shots, "sidebar: one level of labelled groups, Settings pinned with the state", async () => {
       await go("home");
-      for (const label of ["Monitoring", "Configuration"]) {
-        if (!(await page.locator(`aside nav[aria-label="${label}"]`).count())) throw new Error(`no ${label} group`);
+      const want = { Proxy: "Lines,Rules,Devices", Activity: "Requests,Data usage,Logs", Configuration: "Profile,Backup & restore" };
+      for (const [label, items] of Object.entries(want)) {
+        const got = await page.locator(`aside nav [role=group][aria-label="${label}"] button`).evaluateAll((bs) => bs.map((b) => b.innerText.trim().split("\n")[0]).join(","));
+        if (got !== items) throw new Error(`${label}: ${got}`);
       }
+      if (!(await page.locator('aside nav [role=group][aria-label="Tools"] button', { hasText: "Diagnostics" }).count())) throw new Error("no Diagnostics under Tools");
+      if (await page.locator("aside button", { hasText: /^Advanced$/ }).count()) throw new Error("Advanced still folds pages away");
+      if (!/^(Connected|Not connected|Direct mode)/.test((await page.locator("aside [data-sidebar-status]").innerText()).trim())) throw new Error("no connection state at the bottom");
+      if ((await page.locator("main h1").innerText()) !== "Overview") throw new Error("Overview has no title");
+      await page.keyboard.press("ControlOrMeta+,");
+      await page.getByRole("heading", { name: "Settings", exact: true }).waitFor();
+      if ((await page.locator('aside [aria-current=page]').innerText()).trim() !== "Settings") throw new Error("Settings is not current after ⌘,");
+      await page.keyboard.press("ControlOrMeta+7");
+      await page.getByRole("heading", { name: "Logs", exact: true }).waitFor();
       // Subscriptions and Policy groups are tabs of the Lines page now.
       for (const gone of ["Policy groups", "Subscriptions"]) {
         if (await page.locator("aside nav button", { hasText: gone }).count()) throw new Error(`${gone} is still in the sidebar`);
@@ -832,7 +850,7 @@ async function interactions(browser, base, api, shots) {
     await step(page, problems, shots, "short window: the sidebar scrolls, the window does not", async () => {
       await page.setViewportSize({ width: 1100, height: 560 });
       await go("home");
-      const last = page.locator("aside nav button").last();
+      const last = page.locator("aside .sidebar-scroll nav button").last();
       await last.scrollIntoViewIfNeeded();
       await last.click();
       await page.waitForSelector("main h1");
@@ -1731,7 +1749,11 @@ async function interactions(browser, base, api, shots) {
         await page.getByRole("button", { name: "New rule", exact: true }).click();
         const add = page.getByRole("dialog", { name: "New rule", exact: true });
         const currentRules = await api("GET", "/v1/rules");
-        for (const option of await add.getByRole("combobox", { name: "Insertion point", exact: true }).locator("option").all()) {
+        await add.getByRole("textbox", { name: "Website", exact: true }).fill("insertion-choices.test");
+        await add.locator("[data-rule-position]").getByRole("button", { name: "Change", exact: true }).click();
+        const insertion = await add.getByRole("combobox", { name: "Insertion point", exact: true }).locator("option").all();
+        if (insertion.length < 2) throw new Error("insertion choices are missing");
+        for (const option of insertion) {
           const value = await option.getAttribute("value");
           if (!value) continue;
           const index = currentRules.rules.findIndex((r) => r.line === value);
@@ -2029,9 +2051,14 @@ async function interactions(browser, base, api, shots) {
       const before = (await api("GET", "/v1/rules")).rules.map((r) => r.line);
       await page.getByRole("button", { name: "New rule", exact: true }).click();
       const dlg = page.getByRole("dialog");
-      await dlg.getByRole("textbox", { name: "Website", exact: true }).fill("ui-smoke.test");
+      const site = dlg.getByRole("textbox", { name: "Website", exact: true });
+      await until(() => site.evaluate((el) => el === document.activeElement), "focus in the website field");
+      await page.screenshot({ path: path.join(shots, "rule-editor-empty.png") });
+      await site.fill("https://ui-smoke.test/some/page");
       await dlg.locator("select[aria-label=Policy]").selectOption("AI");
       await dlg.locator("[data-rule-apply]:enabled").waitFor();
+      await dlg.locator("[data-rule-summary]", { hasText: "ui-smoke.test" }).waitFor();
+      await page.screenshot({ path: path.join(shots, "rule-editor-site.png") });
       if ((await api("GET", "/v1/rules")).rules.map((r) => r.line).join("|") !== before.join("|")) throw new Error("draft wrote rules");
       await dlg.locator("[data-rule-apply]").click();
       await dlg.waitFor({ state: "detached" });
@@ -2040,7 +2067,7 @@ async function interactions(browser, base, api, shots) {
       if (rules[index] !== "DOMAIN-SUFFIX,ui-smoke.test,AI" || rules.filter((_, i) => i !== index).join("|") !== before.join("|")) throw new Error("new rule reordered existing conditions");
       const row = page.locator("main tbody tr", { hasText: "ui-smoke.test" });
       await row.getByRole("button", { name: /^Edit \d+$/ }).click();
-      await dlg.locator("select[aria-label=Policy]").selectOption("DIRECT");
+      await outlet(dlg, "DIRECT");
       await dlg.locator("[data-rule-apply]:enabled").waitFor();
       await dlg.locator("[data-rule-apply]").click();
       await dlg.waitFor({ state: "detached" });
@@ -2074,7 +2101,7 @@ async function interactions(browser, base, api, shots) {
           if (kind === "remove") await row.getByRole("button", { name: /^Remove rule / }).click();
           if (kind === "move") await row.getByRole("button", { name: "Move up", exact: true }).click();
           const dlg = page.getByRole("dialog");
-          if (kind === "update") await dlg.getByRole("combobox", { name: "Policy", exact: true }).selectOption("REJECT");
+          if (kind === "update") await outlet(dlg, "REJECT");
           await dlg.locator("[data-rule-apply]:enabled").waitFor();
           const reviewed = previews;
           const list = (await api("GET", "/v1/rules")).rules;
@@ -2091,7 +2118,7 @@ async function interactions(browser, base, api, shots) {
           if ((await api("GET", "/v1/rules")).rules.map((r) => r.line).join("|") !== before.join("|")) throw new Error("conflicted edit changed an unrelated condition");
           // A new selection resolves the target's current index before save.
           await row.getByRole("button", { name: /^Edit \d+$/ }).click();
-          await dlg.getByRole("combobox", { name: "Policy", exact: true }).selectOption("REJECT");
+          await outlet(dlg, "REJECT");
           await dlg.locator("[data-rule-apply]:enabled").waitFor();
           await dlg.locator("[data-rule-apply]").click();
           await dlg.waitFor({ state: "detached" });
@@ -2124,6 +2151,7 @@ async function interactions(browser, base, api, shots) {
         await dlg.getByRole("textbox", { name: "Website", exact: true }).fill("accounts.shadow-ui.test");
         await dlg.locator("select[aria-label=Policy]").selectOption("AI");
         await dlg.locator("[data-rule-shadow]").waitFor();
+        await page.screenshot({ path: path.join(shots, "rule-editor-covered.png") });
         if (!(await dlg.locator("[data-rule-apply]").isDisabled())) throw new Error("covered new rule can be applied without review");
         await dlg.locator("[data-rule-resolve]").click();
         await dlg.locator("[data-rule-apply]:enabled").waitFor();
@@ -2180,10 +2208,17 @@ async function interactions(browser, base, api, shots) {
         for (const [type, value, nr] of [["PROCESS-NAME", "Fidelity Helper", false], ["IP-CIDR", "198.51.100.0/24", true], ["DOMAIN-KEYWORD", "fidelity-keyword", false]]) {
           await page.getByRole("button", { name: "New rule", exact: true }).click();
           const dlg = page.getByRole("dialog", { name: "New rule", exact: true });
-          await dlg.getByRole("combobox", { name: "Type", exact: true }).selectOption(type);
-          await dlg.getByRole("textbox", { name: "Value", exact: true }).fill(value);
+          const match = dlg.getByRole("group", { name: "Match", exact: true });
+          if (type === "PROCESS-NAME") {
+            await match.getByRole("button", { name: "App", exact: true }).click();
+            await dlg.getByRole("textbox", { name: "App", exact: true }).fill(value);
+          } else {
+            await match.getByRole("button", { name: "Other", exact: true }).click();
+            await dlg.getByRole("combobox", { name: "Type", exact: true }).selectOption(type);
+            await dlg.getByRole("textbox", { name: "Value", exact: true }).fill(value);
+          }
           if (await dlg.getByRole("textbox", { name: "Website", exact: true }).count()) throw new Error("duplicate website input remains");
-          await dlg.getByRole("combobox", { name: "Policy", exact: true }).selectOption("REJECT");
+          await outlet(dlg, "REJECT");
           if (nr) await dlg.getByRole("checkbox", { name: /no-resolve/ }).check();
           if (type === "IP-CIDR") await page.screenshot({ path: path.join(shots, "rule-generic-editor.png") });
           await apply(dlg, `${type},${value},REJECT${nr ? ",no-resolve" : ""}`);
@@ -2195,19 +2230,20 @@ async function interactions(browser, base, api, shots) {
         await dlg.locator("textarea").fill("DOMAIN,mode.fidelity.test,REJECT");
         await dlg.locator("[data-rule-apply]:enabled").waitFor();
         await dlg.getByRole("button", { name: "Form", exact: true }).click();
-        if (await dlg.getByRole("combobox", { name: "Policy", exact: true }).inputValue() !== "REJECT") throw new Error("text policy did not transfer to form");
-        await dlg.getByRole("combobox", { name: "Policy", exact: true }).selectOption("DIRECT");
+        if (await dlg.getByRole("group", { name: "Goes", exact: true }).getByRole("button", { name: "Block", exact: true }).getAttribute("aria-pressed") !== "true") throw new Error("text policy did not transfer to form");
+        await outlet(dlg, "DIRECT");
         await dlg.getByRole("button", { name: "Text", exact: true }).click();
         if (await dlg.locator("textarea").inputValue() !== "DOMAIN,mode.fidelity.test,DIRECT") throw new Error("form policy did not transfer to text");
         await apply(dlg, "DOMAIN,mode.fidelity.test,DIRECT");
         await page.getByRole("button", { name: "New rule", exact: true }).click();
         dlg = page.getByRole("dialog", { name: "New rule", exact: true });
+        await dlg.getByRole("group", { name: "Match", exact: true }).getByRole("button", { name: "Other", exact: true }).click();
         await dlg.getByRole("combobox", { name: "Type", exact: true }).first().selectOption("AND");
         await dlg.getByRole("textbox", { name: "Value", exact: true }).fill("logic.fidelity.test");
         await dlg.getByRole("button", { name: "Add condition", exact: true }).click();
         await dlg.getByRole("combobox", { name: "Type", exact: true }).nth(2).selectOption("NETWORK");
         await dlg.getByRole("combobox", { name: "Value", exact: true }).selectOption("udp");
-        await dlg.getByRole("combobox", { name: "Policy", exact: true }).selectOption("REJECT");
+        await outlet(dlg, "REJECT");
         await apply(dlg, "AND,((DOMAIN-SUFFIX,logic.fidelity.test),(NETWORK,udp)),REJECT");
       } finally {
         for (const rule of added) await api("POST", "/v1/rules/remove", { rule });
@@ -2274,7 +2310,7 @@ async function interactions(browser, base, api, shots) {
         const index = Number(await row.getAttribute("data-rule-index"));
         await row.getByRole("button", { name: /^Edit \d+$/ }).click();
         const dlg = page.getByRole("dialog");
-        await dlg.getByRole("combobox", { name: "Policy", exact: true }).selectOption("REJECT");
+        await outlet(dlg, "REJECT");
         await dlg.locator("[data-rule-apply]:enabled").waitFor();
         await dlg.locator("[data-rule-apply]").click();
         await dlg.waitFor({ state: "detached" });
@@ -2586,7 +2622,6 @@ async function languageAndKeys(browser, base, api, shots) {
     const ctx = await browser.newContext({ viewport: { width: 1100, height: 800 } });
     await ctx.addInitScript(([l]) => {
       localStorage.setItem("linker.lang", l);
-      localStorage.setItem("linker.advanced", "1");
       localStorage.setItem("linker.onboarding", "done");
     }, [lang]);
     const page = await ctx.newPage();
@@ -2638,7 +2673,7 @@ async function languageAndKeys(browser, base, api, shots) {
       const entry = await page.locator("aside button", { hasText: "Tunnel audit" }).count();
       if (features.network_audit === false) {
         if (entry) throw new Error("the sidebar shows Tunnel audit where it is not offered");
-        if (!(await page.locator("aside [aria-current=page]", { hasText: "Home" }).count())) throw new Error("#audit did not go back to Home");
+        if (!(await page.locator("aside [aria-current=page]", { hasText: "Overview" }).count())) throw new Error("#audit did not go back to Overview");
       } else if (!entry) throw new Error("the sidebar hides Tunnel audit where it is offered");
     });
     await step(page, problems, shots, "Linker stops answering mid-session: the offline screen shows retries, then recovers", async () => {
@@ -2787,7 +2822,7 @@ async function languageAndKeys(browser, base, api, shots) {
     });
     await step(page, problems, shots, "a server's service (linker server install): desktop-only items give way to a note", async () => {
       await page.route("**/v1/app", (r) => r.fulfill({ json: { app: false, restart: false, server: true } }));
-      await page.goto(`${base}/#overview`);
+      await page.goto(`${base}/#diagnostics`);
       await page.reload();
       await page.locator("[data-server-proxy]").waitFor({ timeout: 8000 });
       if (await page.getByRole("switch", { name: "System proxy" }).count()) throw new Error("the system proxy switch shows on a server");

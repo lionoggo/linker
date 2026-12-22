@@ -206,7 +206,7 @@ export default function Logs() {
         <button className="btn-ghost whitespace-nowrap" disabled={exporting} onClick={exportReport} title={t("logs.exportHint")} data-logs-export>
           {exporting ? <Loader2 size={14} className="animate-spin" /> : <Download size={14} />} {t("logs.export")}
         </button>
-        <button className="btn-ghost whitespace-nowrap" onClick={() => goTo("overview")} data-logs-diagnose>
+        <button className="btn-ghost whitespace-nowrap" onClick={() => goTo("diagnostics")} data-logs-diagnose>
           <Activity size={14} /> {t("logs.diagnose")}
         </button>
       </PageHeader>
