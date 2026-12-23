@@ -20,7 +20,7 @@ import (
 // looks again every second, so changes made in the window, the CLI or by
 // an agent show up within a second; the menu is rebuilt only when its
 // content changed (traymenu.Model.Key), and otherwise just the speed line
-// and the title are updated.
+// and the title are updated (Windows and Linux redraw it, see traymenu.Redraw).
 type tray struct {
 	app  *application.App
 	svc  *daemon.Service
@@ -73,9 +73,18 @@ func (t *tray) refresh() {
 	application.InvokeAsync(func() {
 		t.mu.Lock()
 		defer t.mu.Unlock()
-		if k := m.Key(); k != t.key {
+		k := m.Key()
+		changed := k != t.key
+		if changed {
 			t.key = k
-			t.menu.Clear()
+			// Only Destroy releases the old items, those of submenus too:
+			// Clear leaves every one of them behind. Elsewhere Destroy
+			// would touch native items of a menu that may be open.
+			if runtime.GOOS == "darwin" {
+				t.menu.Destroy()
+			} else {
+				t.menu.Clear()
+			}
 			t.speed = nil
 			t.add(t.menu, m.Items)
 		} else if it, ok := m.Find(traymenu.SpeedID); ok && t.speed != nil {
@@ -89,7 +98,9 @@ func (t *tray) refresh() {
 			t.icon.SetTooltip(m.Tooltip)
 			t.tip = m.Tooltip
 		}
-		t.menu.Update()
+		if traymenu.Redraw(runtime.GOOS, changed) {
+			t.menu.Update()
+		}
 	})
 }
 
@@ -159,6 +170,11 @@ func (t *tray) run(a traymenu.Action) {
 		return
 	}
 	if err != nil {
+		// The click already moved the check mark and the state did not
+		// follow: have the menu drawn again from the state.
+		t.mu.Lock()
+		t.key = ""
+		t.mu.Unlock()
 		application.InvokeAsync(func() {
 			t.app.Dialog.Error().SetTitle(appName()).SetMessage(err.Error()).Show()
 		})
