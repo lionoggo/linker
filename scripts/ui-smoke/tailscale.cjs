@@ -102,13 +102,20 @@ async function fixture(browser, options = {}) {
     await page.goto(`http://linker-fixture.test/?fixture=${++navigation}#${hash}`);
     await page.locator(hash === "settings" ? "[data-accent-choice]" : "[data-rules-table]").first().waitFor();
   };
+  // The page can show what follows a request before the request is made (the
+  // login button reads "Reopen login page" while the browser is still being
+  // asked for): wait for the requests themselves, then compare.
+  const sent = async (from, paths) => {
+    for (let i = 0; i < 400 && state.mutations.length < from + paths.length; i++) await page.waitForTimeout(25);
+    assert.deepEqual(state.mutations.slice(from).map((m) => m.path), paths);
+  };
   const open = async () => { await page.getByRole("button", { name: "Manage Tailscale", exact: true }).click(); await page.locator("[data-tailscale-editor]").waitFor(); };
   const check = (name) => { assert.deepEqual(errors, []); console.log(`PASS ${name}`); pass++; };
-  return { context, page, state, go, open, check };
+  return { context, page, state, go, open, check, sent };
 }
 
 async function run(browser, engine) {
-  const { context, page, state, go, check } = await fixture(browser);
+  const { context, page, state, go, check, sent } = await fixture(browser);
   const home = () => page.locator('[data-tailnet-view="home"]');
   const panel = () => page.locator('[data-tailscale-panel]');
   const editor = () => page.locator('[data-tailscale-editor]');
@@ -216,7 +223,7 @@ async function run(browser, engine) {
     state.tailnet.state = 'NeedsLogin'; state.tailnet.joined = false; delete state.tailnet.auth_url;
     await go(); const beforeLogin = state.mutations.length; await openPanel();
     await page.getByRole('button', { name: 'Reopen login page', exact: true }).waitFor();
-    assert.deepEqual(state.mutations.slice(beforeLogin).map((m) => m.path), ['/v1/tailscale/login', '/v1/app/open-url']);
+    await sent(beforeLogin, ['/v1/tailscale/login', '/v1/app/open-url']);
     assert.equal(state.mutations.at(-1).input.url, state.loginURL);
     state.browserFailure = true; await page.getByRole('button', { name: 'Reopen login page', exact: true }).click();
     await panel().getByRole('alert').waitFor(); assert.equal(await page.getByRole('button', { name: 'Retry opening login page', exact: true }).count(), 1);
@@ -272,7 +279,7 @@ async function run(browser, engine) {
     state.tailnet.state = 'NeedsLogin'; state.tailnet.joined = false; state.tailnet.auth_url = state.loginURL;
     state.status.running = false; state.tailnet.running = false; await go();
     const beforeStart = state.mutations.length; await openPanel(); await page.getByRole('button', { name: 'Reopen login page', exact: true }).waitFor();
-    assert.deepEqual(state.mutations.slice(beforeStart).map((m) => m.path), ['/v1/core/start', '/v1/app/open-url']);
+    await sent(beforeStart, ['/v1/core/start', '/v1/app/open-url']);
     assert.equal(state.mutations[beforeStart].input.system_proxy, false); await close();
     check(`${engine}: a stopped core starts only after explicit Login without taking system proxy ownership`);
 
@@ -296,7 +303,7 @@ async function run(browser, engine) {
     await page.getByRole('button', { name: 'Upgrade Helper', exact: true }).click();
     await page.getByRole('button', { name: 'Confirm installation / upgrade', exact: true }).click();
     await page.getByRole('dialog').waitFor({ state: 'detached' });
-    assert.deepEqual(state.mutations.slice(beforeRunningUpgrade).map((m) => m.path), ['/v1/helper/install', '/v1/core/start']);
+    await sent(beforeRunningUpgrade, ['/v1/helper/install', '/v1/core/start']);
     assert.equal(state.mutations.at(-1).input.system_proxy, true);
     check(`${engine}: Helper upgrade restores a core that was running and its system proxy`);
     state.status.helper = 'outdated'; state.status.running = false; state.tailnet.running = false; await go();
@@ -317,6 +324,9 @@ async function run(browser, engine) {
     state.tailnet.joined = true; state.tailnet.running = true; state.tailnet.error = 'tailnet endpoint unavailable';
     await go();
     const cardMenu = page.locator('[data-tailscale-settings]').getByRole('button', { name: 'More actions', exact: true });
+    // go() waits for the page's settings, not for the tailnet's status: until
+    // that answers the card has nothing to act on and its menu is disabled.
+    await page.locator('[data-tailscale-summary]').waitFor();
     assert.equal(await cardMenu.isDisabled(), false);
     await cardMenu.click(); await page.getByRole('menuitem', { name: 'Disable built-in Tailscale', exact: true }).click();
     const beforeStatusDisable = state.mutations.length; await page.locator('[data-tailscale-mode-save]').click();
