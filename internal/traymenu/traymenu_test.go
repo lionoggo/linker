@@ -357,3 +357,22 @@ func TestAutomaticGroupCurrent(t *testing.T) {
 		t.Fatalf("smart = %+v", smart)
 	}
 }
+
+// Redrawing the macOS menu leaks memory in Wails: it must happen only
+// when the content changed.
+func TestRedraw(t *testing.T) {
+	for _, c := range []struct {
+		goos    string
+		changed bool
+		want    bool
+	}{
+		{"darwin", false, false},
+		{"darwin", true, true},
+		{"windows", false, true},
+		{"linux", false, true},
+	} {
+		if got := Redraw(c.goos, c.changed); got != c.want {
+			t.Errorf("Redraw(%q, %v) = %v, want %v", c.goos, c.changed, got, c.want)
+		}
+	}
+}

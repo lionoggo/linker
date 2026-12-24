@@ -72,6 +72,14 @@ type Model struct {
 	Items   []Item
 }
 
+// Redraw reports whether the menu has to be handed to the system again.
+// On macOS that creates every item anew, and Wails (v3.1.0) never frees
+// the title string of an item it creates, so it must happen only when the
+// content changed; the speed line is relabelled in place there.
+func Redraw(goos string, changed bool) bool {
+	return changed || goos != "darwin"
+}
+
 // SpeedID is the item that changes every second; it is updated in place.
 const SpeedID = "speed"
 
