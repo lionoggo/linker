@@ -1010,23 +1010,262 @@ async function interactions(browser, base, api, shots) {
       await until(async () => page.evaluate(() => document.activeElement?.hasAttribute("data-search")), "/ opens the search");
       await page.keyboard.type("two.test");
       await until(async () => /^1 of /.test(await shown.innerText()), "search");
-      // Details opens the observed request without writing a rule.
+      // A row opens its details in a side panel, writing no rule; the panel
+      // leaves the list usable and Escape closes it.
       const row = page.locator("main [data-request]").first();
-      await row.hover();
-      await row.locator("[data-request-details]").click();
+      await row.locator("button").click();
       await page.locator("[data-request-detail]").waitFor();
       await page.locator("[data-request-edit-rule]").waitFor();
       if (await page.locator("[data-route-site]").count()) throw new Error("direct route control remains");
+      if (await page.locator("[aria-modal=true]").count()) throw new Error("the details block the page");
       await page.keyboard.press("Escape");
+      await until(async () => (await page.locator("[data-request-detail]").count()) === 0, "Esc closes the details");
       await page.locator("main [data-search]").focus();
       await page.keyboard.press("Escape");
       await until(async () => (await page.locator("main [data-search]").count()) === 0 && (await shown.count()) === 0, "Esc clears and folds the search");
       await until(async () => page.evaluate(() => document.activeElement?.hasAttribute("data-search-toggle")), "focus back on the search icon");
+      // Arrows move the selection, and the selected row stays in view. The
+      // panel is beside the list at 1100px and over its right side at 860px.
+      for (let i = 0; i < 12; i++) await via(`row${i}.test`);
+      await until(async () => (await page.locator("main [data-request]").count()) >= 18, "a list longer than its card");
+      const layout = () =>
+        page.evaluate(() => {
+          const row = document.querySelector("main [data-request][aria-current]");
+          const a = row.getBoundingClientRect();
+          const list = document.querySelector("main [data-request-list]").getBoundingClientRect();
+          const panel = document.querySelector("[data-request-detail]").getBoundingClientRect();
+          // The row can be clicked at its left, and what it shows is not under the panel.
+          const hit = document.elementFromPoint(a.left + 20, a.top + a.height / 2);
+          const right = Math.max(...[...row.querySelectorAll("button span")].map((e) => e.getBoundingClientRect().right));
+          return { inView: a.top >= list.top - 1 && a.bottom <= list.bottom + 1, clickable: row.contains(hit), covered: right > panel.left + 1, beside: panel.left >= list.right, strip: panel.left - list.left, fullHeight: Math.abs(panel.height - list.height) };
+        });
+      const selectedRow = async (where, width) => {
+        const l = await layout();
+        if (!l.inView || !l.clickable || l.covered) throw new Error(`${width}px, ${where}: ${JSON.stringify(l)}`);
+        if (width >= 1024 ? !l.beside || l.fullHeight > 1 : l.beside || l.strip < 230) throw new Error(`${width}px, ${where}: the panel: ${JSON.stringify(l)}`);
+      };
+      // The top of a row, from the top of the list.
+      const rowTop = (n) => page.evaluate((i) => document.querySelectorAll("main [data-request]")[i].getBoundingClientRect().top - document.querySelector("main [data-request-list]").getBoundingClientRect().top, n);
+      const detail = page.locator("[data-request-detail]");
       for (const width of [860, 1100]) {
-        await page.setViewportSize({ width, height: 800 });
-        await sleep(150);
+        await page.setViewportSize({ width, height: 760 });
+        await page.locator("main [data-request-list]").evaluate((e) => (e.scrollTop = 200));
+        const shown = await page.evaluate(() => {
+          const list = document.querySelector("main [data-request-list]").getBoundingClientRect();
+          return [...document.querySelectorAll("main [data-request]")].findIndex((e) => e.getBoundingClientRect().top > list.top + 150);
+        });
+        // Opening and closing leave the row where it was.
+        const before = await rowTop(shown);
+        await page.locator("main [data-request] button").nth(shown).click();
+        await detail.waitFor();
+        if (Math.abs((await rowTop(shown)) - before) > 1) throw new Error(`${width}px: opening moved the row from ${before} to ${await rowTop(shown)}`);
+        await selectedRow("opened", width);
+        await page.keyboard.press("Escape");
+        await until(async () => (await detail.count()) === 0, "Esc closes the details");
+        if (Math.abs((await rowTop(shown)) - before) > 1) throw new Error(`${width}px: closing moved the row from ${before} to ${await rowTop(shown)}`);
+        await page.locator("main [data-request-list]").evaluate((e) => (e.scrollTop = 0));
+        await page.locator("main [data-request] button").first().click();
+        await detail.waitFor();
+        const count = await page.locator("main [data-request]").count();
+        for (let i = 1; i < count; i++) {
+          await page.keyboard.press("ArrowDown");
+          await sleep(20);
+          await selectedRow(`down ${i}`, width);
+        }
+        await page.keyboard.press("ArrowUp");
+        await sleep(20);
+        await selectedRow("up", width);
         const found = await overflow(page);
         if (found.length) throw new Error(`${width}px: ${found.join("; ")}`);
+        // Crossing the breakpoint keeps the selected row in view.
+        const other = width === 860 ? 1100 : 860;
+        await page.setViewportSize({ width: other, height: 760 });
+        await sleep(200);
+        await selectedRow(`resized from ${width}`, other);
+        await page.keyboard.press("Escape");
+        await until(async () => (await detail.count()) === 0, "Esc closes the details");
+        await page.locator("main [data-request-list]").evaluate((e) => (e.scrollTop = 0));
+      }
+      // Enter opens into the panel, another row swaps its content in place,
+      // and Escape gives the focus back to the selected row.
+      const rows = page.locator("main [data-request] button");
+      const title = page.locator("[data-request-detail] h2");
+      await page.setViewportSize({ width: 860, height: 760 }); // the panel floats here
+      await rows.nth(0).focus();
+      await page.keyboard.press("Enter");
+      await until(async () => page.evaluate(() => !!document.activeElement?.hasAttribute("data-request-detail")), "Enter moves focus into the details");
+      const first = await title.innerText();
+      await rows.nth(2).click({ position: { x: 30, y: 20 } }); // the strip left of the panel
+      await until(async () => (await title.innerText()) !== first, "another row swaps the details");
+      await page.keyboard.press("Escape");
+      await until(async () => page.evaluate(() => !!document.activeElement?.closest("main [data-request]")), "focus back on the row");
+      // The rule reads as the profile's line.
+      await page.locator("main [data-request] button", { hasText: "c.example.com" }).first().click();
+      await until(async () => (await page.locator("[data-request-detail]").innerText()).includes("DOMAIN-SUFFIX,example.com,AI"), "the profile's rule line");
+      await page.keyboard.press("Escape");
+      await page.setViewportSize({ width: 1100, height: 760 });
+    });
+
+    // Panel states: checked at both widths and, with UI_SMOKE_SHOTS=all,
+    // photographed in both themes and the languages given. pick is undefined
+    // for the page with nothing selected.
+    const panelShots = async (name, pick, langs = ["zh"]) => {
+      const panel = page.locator("[data-request-detail]");
+      const show = async (width) => {
+        await page.setViewportSize({ width, height: 760 });
+        if (!pick) return;
+        await pick();
+        await panel.waitFor();
+      };
+      const hide = async () => {
+        if (!pick) return;
+        await page.keyboard.press("Escape");
+        await until(async () => (await panel.count()) === 0, "Esc closes the details");
+      };
+      for (const width of WIDTHS) {
+        await show(width);
+        const found = await overflow(page);
+        if (found.length) throw new Error(`${name} at ${width}px: ${found.join("; ")}`);
+        // The close button and the actions stay in view, inside the panel.
+        const broken = pick && (await panel.evaluate((d) => {
+          const box = d.getBoundingClientRect();
+          return [...d.querySelectorAll("header button, footer button")].some((e) => {
+            const r = e.getBoundingClientRect();
+            return r.left < box.left - 1 || r.right > box.right + 1 || r.top < box.top - 1 || r.bottom > box.bottom + 1;
+          });
+        }));
+        if (broken) throw new Error(`${name} at ${width}px: a button is outside the panel`);
+        await hide();
+      }
+      if (!ALL_SHOTS) return;
+      // The language set by newPage is overridden.
+      await page.addInitScript(() => {
+        const l = sessionStorage.getItem("shot.lang");
+        if (l) localStorage.setItem("linker.lang", l);
+      });
+      const speak = async (lang) => {
+        await page.evaluate((l) => sessionStorage.setItem("shot.lang", l), lang);
+        await page.reload();
+      };
+      for (const lang of langs) {
+        await speak(lang);
+        for (const width of WIDTHS) {
+          await show(width);
+          for (const theme of THEMES) {
+            await page.evaluate((t) => (document.documentElement.dataset.theme = t), theme);
+            await sleep(500); // colour transitions
+            await page.screenshot({ path: path.join(shots, `request-panel-${name}-${lang}-${theme}-${width}.png`) });
+          }
+          await page.evaluate(() => (document.documentElement.dataset.theme = "light"));
+          await hide();
+        }
+      }
+      await speak("en");
+    };
+
+    await step(page, problems, shots, "Requests: an open connection can be closed from the details", async () => {
+      // A real connection held open by a local server, sent directly.
+      const held = http.createServer((req, res) => {
+        res.writeHead(200);
+        res.write("x".repeat(4096));
+      });
+      const port = await listen(held);
+      const listenAt = (await api("GET", "/v1/status")).listen;
+      const host = listenAt.slice(0, listenAt.lastIndexOf(":"));
+      let request;
+      try {
+        await api("POST", "/v1/groups/select", { group: "Proxy", member: "DIRECT" });
+        request = http.request({ host, port: Number(listenAt.slice(listenAt.lastIndexOf(":") + 1)), path: `http://127.0.0.1:${port}/`, headers: { host: `127.0.0.1:${port}` }, agent: false }, (res) => {
+          res.on("data", () => {});
+          res.on("error", () => {});
+        });
+        request.on("error", () => {});
+        request.end();
+        const open = async () => (await api("GET", "/v1/requests?state=active&limit=100")).requests.some((r) => r.dest_port === String(port));
+        await until(open, "an open connection");
+        await go("requests");
+        const row = page.locator("main [data-request] button", { hasText: `127.0.0.1:${port}` });
+        await panelShots("open", () => row.click());
+        await row.click();
+        // The final rule: the note says so, and promises nothing below it.
+        await until(async () => (await page.locator("[data-rule-note]").innerText()).includes("took the default route"), "the default route note");
+        await page.locator("[data-request-detail] footer button", { hasText: "Close connection" }).click();
+        await until(async () => !(await open()), "the connection closed");
+        await until(async () => (await page.locator("[data-request-detail] footer button", { hasText: "Close connection" }).count()) === 0, "no Close connection once it ended");
+        await page.keyboard.press("Escape");
+      } finally {
+        request?.destroy();
+        held.closeAllConnections();
+        held.close();
+        await api("POST", "/v1/groups/select", { group: "Proxy", member: "Tokyo 01" });
+      }
+    });
+
+    await step(page, problems, shots, "Requests: long names and a LAN device fit the row and the details (fixture data)", async () => {
+      // The page's own answers are replaced: a LAN device and long names
+      // cannot be produced by a daemon that only listens on this computer.
+      const { revision, rules } = await api("GET", "/v1/rules");
+      const index = rules.findIndex((r) => r.line.includes("example.com"));
+      const at = new Date(Date.now() - 125000).toISOString();
+      const base = { network: "tcp", dest_port: "443", inbound: "mixed/mixed-in", rule: "domain_suffix=example.com", rule_index: index, rule_revision: revision, upload: 92000, download: 48210000, start: at, via: "proxy" };
+      const line = "US West · IEPL premium relay (San Jose) 03";
+      const longHost = "a-very-long-subdomain-name.cdn-edge-node-17.assets.static-content.example.com";
+      const requests = [
+        { ...base, id: "fixture-long", host: longHost, app: "Microsoft Edge Beta Helper (Renderer)", source_ip: "127.0.0.1", source_port: "52001", chain: ["AI", line], active: true },
+        { ...base, id: "fixture-lan", host: "updates.example.com", source_ip: "192.0.2.20", source_port: "61022", chain: ["Proxy", "Tokyo 01"], active: true },
+        { ...base, id: "fixture-failed", host: "chat.example.com", app: "Telegram", source_ip: "127.0.0.1", source_port: "52098", chain: ["AI", line], end: at, upload: 0, download: 0, error: `${line}: connection refused`, error_code: "conn.refused" },
+        // Routed by other rules, and by a rule that is no profile line.
+        { ...base, id: "fixture-stale", host: "old.example.com", source_ip: "127.0.0.1", chain: ["AI", line], end: at, rule_revision: "earlier" },
+        { ...base, id: "fixture-builtin", host: "builtin.example.com", source_ip: "127.0.0.1", chain: ["DIRECT"], end: at, rule: "ip_is_private=true", rule_index: undefined },
+      ];
+      const reply = (body) => (route) => route.fulfill({ contentType: "application/json", body: JSON.stringify(body) });
+      const list = /\/v1\/requests(\?|$)/;
+      await page.route(list, reply({ requests, total: requests.length }));
+      await page.route("**/v1/devices", reply({ days: 90, devices: [{ ip: "192.0.2.20", name: "Living room TV", up: 0, down: 0, active: 1, recent: [], route: "follow" }] }));
+      try {
+        await go("home");
+        await go("requests");
+        const row = (id) => page.locator(`main [data-request="${id}"] button`);
+        await until(async () => (await row("fixture-lan").innerText()).includes("Living room TV"), "the device's name in its row");
+        const failed = await row("fixture-failed").innerText();
+        if (!failed.includes("US West") || !failed.includes("Connection refused")) throw new Error(`failed row: ${failed}`);
+        const tip = await row("fixture-failed").locator("[title*='Connection refused']").getAttribute("title");
+        if (tip !== `${line} · Connection refused`) throw new Error(`failed row tooltip: ${tip}`);
+        await panelShots("none");
+        await panelShots("failed", () => row("fixture-failed").click(), ["zh", "en", "zh-TW"]);
+        await panelShots("long", () => row("fixture-long").click());
+        // A long host is cut off, its port is not: in the row and the header.
+        await page.setViewportSize({ width: 860, height: 760 });
+        await row("fixture-long").click();
+        for (const where of ['main [data-request="fixture-long"] button', "[data-request-detail] h2"]) {
+          const shown = await page.locator(`${where} span`, { hasText: /^:443$/ }).first().evaluate((e) => {
+            const r = e.getBoundingClientRect();
+            return r.width > 10 && r.right <= e.parentElement.getBoundingClientRect().right + 1;
+          });
+          if (!shown) throw new Error(`the port is cut off in ${where}`);
+        }
+        await page.keyboard.press("Escape");
+        await panelShots("lan", () => row("fixture-lan").click());
+        // Beside the list the failed row still names its line and why.
+        await page.setViewportSize({ width: 860, height: 760 });
+        await row("fixture-lan").click();
+        const compact = row("fixture-failed");
+        if ((await compact.locator(`[title="Telegram → ${line} · Connection refused"]`).count()) !== 1) throw new Error("compact failed row: no full text on hover");
+        const reason = await compact.locator("span", { hasText: /^Connection refused$/ }).evaluate((e) => e.scrollWidth <= e.clientWidth && e.getBoundingClientRect().right <= document.querySelector("[data-request-detail]").getBoundingClientRect().left);
+        if (!reason) throw new Error("compact failed row: the reason is cut off");
+        await page.keyboard.press("Escape");
+        for (const [id, say] of [["fixture-stale", "may have changed"], ["fixture-builtin", "cannot be edited from this request"]]) {
+          await row(id).click();
+          await until(async () => (await page.locator("[data-rule-note]").innerText()).includes(say), `the note of ${id}`);
+          await page.keyboard.press("Escape");
+        }
+        await row("fixture-lan").click();
+        const text = await page.locator("[data-request-detail]").innerText();
+        if (!text.includes("Living room TV · 192.0.2.20:61022")) throw new Error(`LAN source: ${text}`);
+        await page.keyboard.press("Escape");
+      } finally {
+        await page.unroute(list);
+        await page.unroute("**/v1/devices");
       }
     });
 

@@ -1,53 +1,40 @@
 import { changeText, connFailure } from "../errors";
-import { memo, useMemo, useRef, useState } from "react";
-import { ArrowRight, Radio, X } from "lucide-react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Radio } from "lucide-react";
 import { api, type Request } from "../api";
 import { useApp } from "../state";
-import { useT, type T } from "../i18n";
-import { age, bytes } from "../format";
-import { Empty, Modal, PageHeader, PageLoad, usePoll, useToast } from "../components/ui";
+import { useT } from "../i18n";
+import { bytes } from "../format";
+import { Empty, PageHeader, PageLoad, usePoll, useToast } from "../components/ui";
 import { ActiveFilters, count, FilterChips, FilterPopover, FilterSection, FilterSummary, SearchToggle, useDebounced, useStored } from "../components/filters";
-import { inspectRequestRule } from "../rule-navigation";
-
-// layerText names where the matched rule comes from (an override, a
-// module, a temporary rule); nothing for your own rules.
-function layerText(layer: string | undefined, t: T): string | undefined {
-  if (!layer) return undefined;
-  if (layer.startsWith("override:")) return t("layer.override", { name: layer.slice("override:".length) });
-  if (layer.startsWith("module:")) return t("layer.module", { name: layer.slice("module:".length) });
-  return t("layer.temporary");
-}
-
-function LayerTag({ layer, t }: { layer?: string; t: T }) {
-  const text = layerText(layer, t);
-  if (!text) return null;
-  return (
-    <span className="inline-flex min-w-0 max-w-[12rem] shrink-0 items-center rounded border border-line px-1 py-px text-[10px] font-medium leading-none text-muted" title={text} data-layer={layer}>
-      <span className="truncate">{text}</span>
-    </span>
-  );
-}
-
-function clock(iso: string) {
-  return new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
-}
-
-function duration(r: Request) {
-  const end = r.end ? new Date(r.end).getTime() : Date.now();
-  const s = Math.max(0, (end - new Date(r.start).getTime()) / 1000);
-  if (s < 1) return `${Math.round(s * 1000)} ms`;
-  if (s < 60) return `${s.toFixed(s < 10 ? 1 : 0)} s`;
-  if (s < 3600) return `${Math.floor(s / 60)} min ${Math.floor(s % 60)} s`;
-  return `${Math.floor(s / 3600)} h ${Math.floor((s % 3600) / 60)} min`;
-}
+import { clock, fromHere, lineName, lineOf, RequestPanel, ruleLine, ruleText, StateMark, stateOf, Target } from "../components/RequestPanel";
 
 const STATES = ["all", "active", "closed", "failed"];
 const STATE_LABEL = { active: "req.active", closed: "req.closed", failed: "req.failed" } as const;
-const stateOf = (r: Request): "active" | "closed" | "failed" => (r.error ? "failed" : r.active ? "active" : "closed");
-const lineOf = (r: Request) => r.chain[r.chain.length - 1] ?? "";
 // Rows are drawn in blocks; blocks off screen are not laid out
 // (content-visibility), so a thousand requests scroll smoothly.
 const BLOCK = 50;
+// Row heights with their border: a table row, and the two-line row beside
+// the details.
+const ROW = 34;
+const ROW_COMPACT = 49;
+const HEADER = 28;
+// From this window width the details sit beside the list; below it they
+// float over its right side (Tailwind's lg).
+const WIDE = "(min-width: 1024px)";
+const COLUMNS = "grid grid-cols-[8px_64px_80px_minmax(0,1.6fr)_minmax(0,1fr)_64px] items-center gap-2 px-3 lg:grid-cols-[8px_64px_110px_minmax(0,1.6fr)_minmax(0,1fr)_64px]";
+
+function useWide() {
+  const [wide, setWide] = useState(() => window.matchMedia(WIDE).matches);
+  useEffect(() => {
+    const m = window.matchMedia(WIDE);
+    const change = () => setWide(m.matches);
+    change();
+    m.addEventListener("change", change);
+    return () => m.removeEventListener("change", change);
+  }, []);
+  return wide;
+}
 
 export default function Requests() {
   const { status } = useApp();
@@ -65,12 +52,23 @@ export default function Requests() {
   const [line, setLine] = useStored("linker.req.line", "all");
   const [rule, setRule] = useStored("linker.req.rule", "all");
   const [sel, setSel] = useState<string>();
+  const { data: rules } = usePoll(api.rules, 5000);
+  // Names for the LAN and tailnet devices requests come from.
+  const { data: clients } = usePoll(api.devices, 10000);
+  const devices = useMemo(() => {
+    const names = new Map<string, string>();
+    for (const d of clients?.devices ?? []) for (const ip of [d.ip, ...(d.tailnet?.addresses ?? [])]) if (d.name) names.set(ip, d.name);
+    return names;
+  }, [clients]);
+  const deviceOf = (r: Request) => (r.source_ip && !fromHere(r.source_ip) ? devices.get(r.source_ip) ?? r.source_name : undefined);
+  // Who asked: the program, or for another device its name or address.
+  const who = (r: Request) => r.app || deviceOf(r) || (r.source_ip && !fromHere(r.source_ip) ? r.source_ip : t("req.unknownApp"));
 
   const all = useMemo(() => data?.requests ?? [], [data]);
   const needle = qd.trim().toLowerCase();
   const bySearch = useMemo(
-    () => (needle ? all.filter((r) => [r.host, r.dest_ip, r.app, r.rule, ...r.chain].some((v) => v?.toLowerCase().includes(needle))) : all),
-    [all, needle],
+    () => (needle ? all.filter((r) => [r.host, r.dest_ip, r.app, r.rule, ruleLine(r, rules), ...r.chain].some((v) => v?.toLowerCase().includes(needle))) : all),
+    [all, needle, rules],
   );
   const keep = (r: Request, skip: string) =>
     (skip === "state" || state === "all" || stateOf(r) === state) &&
@@ -88,20 +86,100 @@ export default function Requests() {
   const stateCounts = new Map(facet("state", stateOf));
   const apps = facet("app", (r) => r.app ?? "");
   const lines = facet("line", lineOf);
-  const rules = facet("rule", (r) => r.rule);
+  const ruleCounts = facet("rule", (r) => r.rule);
   const rows = useMemo(() => bySearch.filter((r) => keep(r, "")), [bySearch, state, app, line, rule]); // eslint-disable-line react-hooks/exhaustive-deps
-  const lineName = (n: string) => (n === "DIRECT" ? t("req.viaDirect") : n === "REJECT" ? t("sites.r.reject") : n || "—");
+  // The filter matches the core's rule; it reads as the profile's line.
+  const ruleLabels = new Map<string, string>();
+  for (const r of all) if (!ruleLabels.has(r.rule) && ruleLine(r, rules)) ruleLabels.set(r.rule, ruleLine(r, rules)!);
+  const ruleLabel = (k: string) => ruleLabels.get(k) ?? (k === "final" ? t("reqd.final") : k || "—");
   const active = [
     app !== "all" && { key: "app", label: app || t("req.unknownApp"), clear: () => setApp("all") },
-    line !== "all" && { key: "line", label: lineName(line), clear: () => setLine("all") },
-    rule !== "all" && { key: "rule", label: rule, clear: () => setRule("all") },
+    line !== "all" && { key: "line", label: lineName(line, t), clear: () => setLine("all") },
+    rule !== "all" && { key: "rule", label: ruleLabel(rule), clear: () => setRule("all") },
   ].filter(Boolean) as { key: string; label: string; clear: () => void }[];
   const clear = () => (setQ(""), setState("all"), setApp("all"), setLine("all"), setRule("all"));
   const selected = all.find((r) => r.id === sel);
-  // The row and Details button open the same request information.
-  const pick = useRef((id: string, route: boolean) => {
-    setSel((cur) => (cur === id && !route ? undefined : id));
+  const list = useRef<HTMLDivElement>(null);
+  const panel = useRef<HTMLDivElement>(null);
+  const wide = useWide();
+  const selId = selected?.id;
+  const open = !!selId;
+  const rowOf = useCallback((id?: string) => (id ? list.current?.querySelector<HTMLElement>(`[data-request="${CSS.escape(id)}"]`) : undefined), []);
+  const focusRow = useCallback((id?: string) => rowOf(id)?.querySelector("button")?.focus({ preventScroll: true }), [rowOf]);
+  // offset is how far a row is below the top of the list's visible part.
+  const offset = useCallback((row: HTMLElement) => row.getBoundingClientRect().top - list.current!.getBoundingClientRect().top, []);
+  // Opening and closing the details changes the rows' height: the row acted
+  // on stays where it was on screen, so the list does not jump.
+  const anchor = useRef<{ id: string; y: number }>();
+  const hold = useRef((id: string) => {
+    const row = rowOf(id);
+    anchor.current = row ? { id, y: offset(row) } : undefined;
   }).current;
+  // hidden is how far the selected row is above (negative) or below
+  // (positive) what can be seen; 0 when it can be.
+  const hidden = useCallback(() => {
+    const row = rowOf(selId);
+    if (!row) return 0;
+    const top = offset(row) - (open ? 0 : HEADER);
+    if (top < 0) return top;
+    return Math.max(0, offset(row) + row.offsetHeight - list.current!.clientHeight);
+  }, [rowOf, offset, selId, open]);
+  const seen = useRef(true);
+  const reveal = useCallback(() => {
+    const d = hidden();
+    if (d && list.current) list.current.scrollTop += d;
+    seen.current = true;
+  }, [hidden]);
+  useLayoutEffect(() => {
+    const at = anchor.current;
+    const row = rowOf(at?.id);
+    anchor.current = undefined;
+    if (!at || !row) return;
+    const y = Math.max(open ? 0 : HEADER, Math.min(at.y, list.current!.clientHeight - row.offsetHeight));
+    list.current!.scrollTop += offset(row) - y;
+  }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
+  useLayoutEffect(reveal, [selId, wide]); // eslint-disable-line react-hooks/exhaustive-deps
+  // New requests push rows down: a selected row that was in view stays so.
+  // One the person scrolled away from is left alone.
+  useLayoutEffect(() => {
+    if (seen.current) reveal();
+  }, [rows]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const pick = useRef((id: string, keyboard: boolean) => {
+    hold(id);
+    setSel((cur) => (cur === id ? undefined : id));
+    // Opened by keyboard: focus goes into the details.
+    if (keyboard) setTimeout(() => panel.current?.focus(), 0);
+  }).current;
+  const dismiss = () => {
+    if (selId) hold(selId);
+    setSel(undefined);
+    focusRow(selId);
+  };
+  useEffect(() => {
+    if (!selId) return;
+    const key = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
+      const el = e.target as HTMLElement;
+      // Dialogs, popovers and fields keep their own keys.
+      if (document.querySelector("[role=dialog][aria-modal=true]") || el.closest?.("[role=dialog], input, textarea, select")) return;
+      if (e.key === "Escape") {
+        e.preventDefault();
+        dismiss();
+        return;
+      }
+      if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
+      if (el.closest?.("[data-panel-body]")) return; // scrolls the details
+      e.preventDefault();
+      const i = rows.findIndex((r) => r.id === selId);
+      const next = rows[i < 0 ? 0 : Math.min(rows.length - 1, Math.max(0, i + (e.key === "ArrowDown" ? 1 : -1)))];
+      if (!next) return;
+      setSel(next.id);
+      if (!panel.current?.contains(document.activeElement)) focusRow(next.id);
+    };
+    window.addEventListener("keydown", key);
+    return () => window.removeEventListener("keydown", key);
+  });
 
   const close = async (id?: string) => {
     try {
@@ -136,7 +214,7 @@ export default function Requests() {
               <FilterChips compact label={t("req.fApp")} value={app} onChange={setApp} options={apps.map(([k, n]) => ({ key: k, label: k || t("req.unknownApp"), count: n }))} />
             </FilterSection>
             <FilterSection label={t("req.fLine")}>
-              <FilterChips compact label={t("req.fLine")} value={line} onChange={setLine} options={lines.map(([k, n]) => ({ key: k, label: lineName(k), count: n }))} />
+              <FilterChips compact label={t("req.fLine")} value={line} onChange={setLine} options={lines.map(([k, n]) => ({ key: k, label: lineName(k, t), count: n }))} />
             </FilterSection>
             <FilterSection label={t("req.fRule")}>
               <FilterChips
@@ -145,7 +223,7 @@ export default function Requests() {
                 value={rule}
                 onChange={setRule}
                 max={6}
-                options={rules.map(([k, n]) => ({ key: k, label: <span className="truncate font-mono text-[11.5px]">{k || "—"}</span>, title: k, count: n }))}
+                options={ruleCounts.map(([k, n]) => ({ key: k, label: <span className="truncate font-mono text-[11px]">{ruleLabel(k)}</span>, title: ruleLabel(k), count: n }))}
               />
             </FilterSection>
           </FilterPopover>
@@ -153,8 +231,8 @@ export default function Requests() {
         <ActiveFilters items={active} />
         <FilterSummary active={state !== "all" || active.length > 0 || needle !== ""} onClear={clear} text={t("req.shown", { n: rows.length, total: all.length })} />
       </div>
-      <div className="relative flex min-h-0 flex-1 gap-4 px-10 pb-10">
-        <div className="min-w-0 flex-1 overflow-y-auto overflow-x-hidden">
+      <div className="relative flex min-h-0 flex-1 gap-3 px-10 pb-4">
+        <div className={open && wide ? "w-[clamp(340px,40%,420px)] min-w-0 shrink-0" : "min-w-0 flex-1"}>
           {!data ? (
             <PageLoad error={error} onRetry={reload} />
           ) : rows.length === 0 ? (
@@ -162,22 +240,45 @@ export default function Requests() {
               {all.length ? t("req.noMatchHint") : running ? t("req.emptyOn") : t("req.emptyOff")}
             </Empty>
           ) : (
-            <div className="card overflow-hidden" role="list">
-              {Array.from({ length: Math.ceil(rows.length / BLOCK) }, (_, b) => (
-                <div key={b} style={{ contentVisibility: "auto", containIntrinsicSize: `auto ${Math.min(BLOCK, rows.length - b * BLOCK) * 49}px` }}>
-                  {rows.slice(b * BLOCK, (b + 1) * BLOCK).map((r) => (
-                    <Row key={r.id} r={r} selected={r.id === sel} onPick={pick} />
-                  ))}
+            <div
+              ref={list}
+              className="card h-full overflow-y-auto overflow-x-hidden"
+              style={{ overflowAnchor: "none" }}
+              onScroll={() => (seen.current = hidden() === 0)}
+              data-request-list
+            >
+              {!open && (
+                <div aria-hidden="true" className={`${COLUMNS} sticky top-0 z-[1] border-b border-line bg-panel text-[11px] text-muted`} style={{ height: HEADER }}>
+                  <span />
+                  <span>{t("reqd.time")}</span>
+                  <span className="truncate">{t("req.fApp")}</span>
+                  <span className="truncate">{t("reqd.target")}</span>
+                  <span className="truncate">{t("req.fLine")}</span>
+                  <span className="truncate text-right">{t("req.traffic")}</span>
                 </div>
-              ))}
+              )}
+              <div role="list">
+                {Array.from({ length: Math.ceil(rows.length / BLOCK) }, (_, i) => (
+                  <div key={i} style={{ contentVisibility: "auto", containIntrinsicSize: `${Math.min(BLOCK, rows.length - i * BLOCK) * (open ? ROW_COMPACT : ROW)}px` }}>
+                    {rows.slice(i * BLOCK, (i + 1) * BLOCK).map((r) => (
+                      <Row key={r.id} r={r} who={who(r)} rule={ruleText(r, rules, t)} selected={r.id === sel} compact={open} covered={open && !wide} onPick={pick} />
+                    ))}
+                  </div>
+                ))}
+              </div>
             </div>
           )}
         </div>
         {selected && (
-          <Detail
+          <RequestPanel
+            ref={panel}
             r={selected}
+            rules={rules}
             running={running}
-            onClose={() => setSel(undefined)}
+            appLabel={who(selected)}
+            device={deviceOf(selected)}
+            floating={!wide}
+            onClose={dismiss}
             onDisconnect={() => close(selected.id)}
           />
         )}
@@ -186,94 +287,79 @@ export default function Requests() {
   );
 }
 
-// Row is redrawn only when its request changed (bytes, state) or the
-// selection did: the list is polled every 1.5 seconds.
+// Row is redrawn only when what it shows changed: the list is polled every
+// 1.5 seconds. It is a table row, or beside the details two lines; covered
+// keeps those left of the details floating over the list.
 const Row = memo(
-  function Row({ r, selected, onPick }: { r: Request; selected: boolean; onPick: (id: string, route: boolean) => void }) {
+  function Row({ r, who, rule, selected, compact, covered, onPick }: { r: Request; who: string; rule: string; selected: boolean; compact: boolean; covered: boolean; onPick: (id: string, keyboard: boolean) => void }) {
     const { t } = useT();
-    const last = lineOf(r);
+    const fail = connFailure(r, t);
+    const line = lineName(lineOf(r), t);
+    const quiet = selected ? "text-fg/75" : "text-muted";
+    const time = <span className={`shrink-0 font-mono text-[11px] tabular-nums ${quiet}`}>{clock(r.start)}</span>;
+    const traffic = bytes(r.upload + r.download);
     return (
-      <div
-        role="listitem"
-        aria-current={selected || undefined}
-        data-request={r.id}
-        className={`group flex w-full items-center border-b border-line/60 last:border-0 ${selected ? "bg-accent/[0.08]" : "hover:bg-fg/[0.02]"}`}
-      >
-        <button onClick={() => onPick(r.id, false)} className="flex min-w-0 flex-1 items-center gap-3 py-2 pl-4 text-left">
-          <div className="min-w-0 flex-1">
-            <div className="flex items-center gap-2">
-              <span className="truncate text-[13px] font-medium">{r.host || r.dest_ip}</span>
-              {r.active && <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-good" title={t("req.active")} />}
-              {r.error && (
-                <span className="shrink-0 rounded bg-bad/15 px-1 text-[10.5px] text-bad" title={connFailure(r, t)?.text}>
-                  {t("req.failed")}
-                </span>
-              )}
-            </div>
-            <div className="flex min-w-0 items-center gap-1.5 text-[11px] text-muted">
-              <span
-                className={`shrink-0 rounded px-1 ${last === "DIRECT" ? "bg-fg/[0.07]" : last === "REJECT" ? "bg-bad/15 text-bad" : "bg-accent/15 text-accent-ink"}`}
-              >
-                {last || "—"}
+      <div role="listitem" aria-current={selected || undefined} data-request={r.id} className="border-b border-line/60">
+        <button
+          // detail is 0 for a click made by Enter or Space.
+          onClick={(e) => onPick(r.id, e.detail === 0)}
+          className={`${compact ? "flex items-center gap-2 px-3" : COLUMNS} w-full text-left focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent ${selected ? "bg-accent/10 shadow-[inset_3px_0_0_rgb(var(--accent))]" : "hover:bg-fg/[0.02]"}`}
+          // The details float 8px inside the list's edge; see RequestPanel.
+          style={{ height: (compact ? ROW_COMPACT : ROW) - 1, paddingRight: covered ? "min(336px, calc(100% - 210px))" : undefined }}
+          title={rule}
+        >
+          <StateMark r={r} />
+          {compact ? (
+            <span className="min-w-0 flex-1">
+              <span className="flex items-center gap-2">
+                <Target r={r} className="flex-1 text-[12px]" />
+                {time}
               </span>
-              <LayerTag layer={r.layer} t={t} />
-              <span className="truncate font-mono">{r.rule}</span>
-            </div>
-          </div>
-          <div className="shrink-0 pr-2 text-right font-mono text-[11px] tabular-nums text-muted">
-            <div>{bytes(r.upload + r.download)}</div>
-            <div>{r.active ? age(r.start) : clock(r.start)}</div>
-          </div>
+              {/* The app takes at most two fifths and the line the rest; why it
+                  failed stays, and in the narrow strip the app leaves it room. */}
+              <span className="flex items-center gap-2 text-[11px]" title={`${who} → ${line}${fail ? ` · ${fail.text}` : ""}`}>
+                <span className={`flex min-w-0 flex-1 ${quiet}`}>
+                  {!(covered && fail) && (
+                    <>
+                      <span className="max-w-[40%] shrink-0 truncate">{who}</span>
+                      <span className="shrink-0 px-1">→</span>
+                    </>
+                  )}
+                  <span className="min-w-0 truncate">{line}</span>
+                </span>
+                <span className={`max-w-full shrink-0 truncate ${fail ? "font-semibold" : `font-mono tabular-nums ${quiet}`}`}>{fail ? fail.text : traffic}</span>
+              </span>
+            </span>
+          ) : (
+            <>
+              {time}
+              <span className="truncate text-[11px]" title={who}>{who}</span>
+              <Target r={r} className="text-[12px]" />
+              {/* A failed row names the line and why, one under the other:
+                  side by side both would be cut off in a narrow window. */}
+              <span className="min-w-0 text-[11px] leading-[14px]" title={fail ? `${line} · ${fail.text}` : line}>
+                <span className="block truncate">{line}</span>
+                {fail && <span className="block truncate text-[10px] font-semibold leading-[13px]">{fail.text}</span>}
+              </span>
+              <span className={`truncate text-right font-mono text-[11px] tabular-nums ${quiet}`}>{traffic}</span>
+            </>
+          )}
         </button>
-        <div className="w-24 shrink-0 pr-3 text-right">
-            <button
-              className="btn-ghost h-7 px-2 text-[12px] opacity-0 focus:opacity-100 group-hover:opacity-100"
-              onClick={() => onPick(r.id, true)}
-              title={t("req.details")}
-              data-request-details
-            >
-              {t("req.detailsBtn")}
-            </button>
-        </div>
       </div>
     );
   },
   (a, b) =>
     a.selected === b.selected &&
+    a.compact === b.compact &&
+    a.covered === b.covered &&
     a.onPick === b.onPick &&
+    a.who === b.who &&
+    a.rule === b.rule &&
     a.r.id === b.r.id &&
     a.r.active === b.r.active &&
     a.r.upload === b.r.upload &&
     a.r.download === b.r.download &&
     a.r.error === b.r.error &&
     a.r.error_code === b.r.error_code &&
-    a.r.layer === b.r.layer &&
-    // Times shown move on while it is open.
-    !a.r.active,
+    a.r.dest_ip === b.r.dest_ip,
 );
-
-function Detail({ r, running, onClose, onDisconnect }: {
-  r: Request; running: boolean; onClose: () => void; onDisconnect: () => void;
-}) {
-  const { t } = useT();
-  const { data } = usePoll(api.rules, 5000);
-  const same = !!r.rule_revision && r.rule_revision === data?.revision;
-  const canEdit = same && r.rule_index !== undefined && !!data?.rules[r.rule_index];
-  const canSource = same && !!r.layer;
-  const current = canEdit ? data?.rules[r.rule_index!] : undefined;
-  const ordinal = canEdit ? (data?.effective?.findIndex((e) => !e.layer && e.index === r.rule_index) ?? r.rule_index!) + 1 : undefined;
-  const fail = connFailure(r, t);
-  const field = (label: string, value: React.ReactNode) => <div className="flex items-start gap-3 py-1.5 text-[12px]"><span className="w-20 shrink-0 text-muted">{label}</span><span className="min-w-0 flex-1 break-all">{value}</span></div>;
-  return <Modal side title={t("req.details")} onClose={onClose} footer={<>
-    {r.active && running && <button className="btn-ghost" onClick={onDisconnect}><X size={13} />{t("req.close")}</button>}
-    <button className="btn-primary" onClick={() => inspectRequestRule(r, canEdit || canSource)} data-request-edit-rule>{t(canEdit ? "ruleedit.editMatched" : canSource ? "ruleedit.openSource" : "ruleedit.currentRules")}</button>
-  </>}>
-    <div className="space-y-5" data-request-detail>
-      <div><div className="break-all font-mono text-[20px] font-medium">{r.host || r.dest_ip}</div><div className="mt-2 text-[11px] text-muted">{r.active ? t("req.openFor", { d: duration(r) }) : t("req.closedAfter", { d: duration(r) })} · {r.network} · {r.dest_port || "—"}</div></div>
-      <div><div className="label">{t("req.route")}</div><div className="mt-2 flex flex-wrap items-center gap-1.5">{r.chain.map((n, i) => <span key={i} className="inline-flex items-center gap-1.5">{i > 0 && <ArrowRight size={12} className="text-muted" />}<span className={i === r.chain.length - 1 ? "font-medium text-accent2" : "text-[12px] text-muted"}>{n}</span></span>)}</div></div>
-      <div className="rounded-lg border border-line bg-accent/[0.07] p-3.5"><div className="text-[13px] font-medium">{t("ruleedit.why")}</div>{current && ordinal && <div className="mt-2 text-[12px] text-accent2">{t("ruleedit.at", { n: ordinal })}</div>}<div className="mt-2 selectable break-all font-mono text-[11px]">{current?.line || r.rule || "—"}</div><div className="mt-2"><LayerTag layer={r.layer} t={t} /></div>{!canEdit && !canSource && <p className="mt-2 text-[11px] leading-relaxed text-muted">{t(same ? "ruleedit.noMatchReference" : "ruleedit.changedRecord")}</p>}</div>
-      <details className="rounded-lg border border-line p-3"><summary className="cursor-pointer text-[12px] font-medium">{t("ruleedit.connectionInfo")}</summary><div className="mt-2">{r.app && field(t("req.fApp"), r.app)}{r.process && field(t("req.process"), <span className="font-mono text-[11px]">{r.process}</span>)}{field(t("req.target"), [r.dest_ip, r.dest_port].filter(Boolean).join(":"))}{field(t("req.traffic"), `↑ ${bytes(r.upload)} · ↓ ${bytes(r.download)}`)}{field(t("req.started"), clock(r.start))}{r.end && field(t("req.ended"), clock(r.end))}{r.inbound && field(t("req.inbound"), r.inbound)}</div></details>
-      {fail && <div data-error-code={r.error_code} className="rounded-lg bg-bad/10 p-3 text-[12px] text-bad">{fail.node ? `${fail.node} · ${fail.text}` : fail.text}</div>}
-    </div>
-  </Modal>;
-}
