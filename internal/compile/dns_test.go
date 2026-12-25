@@ -140,6 +140,103 @@ func TestHostsAnswers(t *testing.T) {
 	}
 }
 
+// dns.hosts answers are predefined and skip the core's DNS filter, so with
+// IPv6 off the compiler drops public IPv6 records itself (ULA and private
+// addresses stay). The name keeps its rules, with an empty answer when no
+// address is left: it must not fall through to an upstream server. Aliases
+// have no answer and stay.
+func TestHostsPublicIPv6Filtered(t *testing.T) {
+	const y = `dns:
+  hosts:
+    "dual.test": [10.0.0.5, "2001:db8::1", "fd12::1"]
+    "public.test": ["2001:db8::2"]
+    "alias.test": upstream.test
+rules:
+  - MATCH,Proxy
+`
+	for _, tc := range []struct {
+		name       string
+		extra      string
+		keepPublic bool
+	}{
+		{"ipv6 off", "ipv6: false\n", false},
+		{"allow ULA", "ipv6: false\nipv6_allow_ula: true\n", false},
+		{"ipv6 on", "ipv6: true\n", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, err := profile.Parse([]byte(base + tc.extra + y))
+			if err != nil {
+				t.Fatal(err)
+			}
+			r, err := p.Resolve(nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			res, err := SingBox(r, Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			dns := mustJSON(t, res.Config["dns"])
+			route := mustJSON(t, res.Config["route"])
+			if !tc.keepPublic && strings.Contains(dns, "2001:db8") {
+				t.Fatalf("public IPv6 leaked into DNS answers:\n%s", dns)
+			}
+			if !strings.Contains(dns, "10.0.0.5") || !strings.Contains(dns, "fd12::1") {
+				t.Fatalf("IPv4 or ULA address dropped:\n%s", dns)
+			}
+			if !strings.Contains(dns, "public.test") || !strings.Contains(route, "public.test") {
+				t.Fatalf("a public-only hosts name lost its rules:\n%s\n%s", dns, route)
+			}
+			if !strings.Contains(route, `"alias.test"`) || !strings.Contains(route, `"override_address":"upstream.test"`) {
+				t.Fatalf("alias lost while filtering hosts:\n%s", route)
+			}
+			warned := strings.Join(res.Warnings, "\n")
+			if tc.keepPublic {
+				if strings.Contains(warned, "public IPv6") {
+					t.Fatalf("warning with IPv6 on: %s", warned)
+				}
+			} else if len(res.Warnings) != 1 || !strings.Contains(warned, "2 public IPv6 address(es) ignored") {
+				t.Fatalf("warnings = %q", res.Warnings)
+			}
+		})
+	}
+
+	// The named-resolver step skips every hosts name, a public-only one
+	// too: its (empty) answer is fixed.
+	const named = `ipv6: false
+ipv6_allow_ula: true
+dns:
+  hosts:
+    "public.test": ["2001:db8::2"]
+    "lan.test": ["fd12::1"]
+  servers: [{name: work, url: "https://192.0.2.1/dns-query", via: REJECT}]
+  policy: [{match: "work.test", resolver: work}]
+rules: ["MATCH,DIRECT"]
+`
+	p, err := profile.Parse([]byte(base + named))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := p.Resolve(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := SingBox(r, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	route := mustJSON(t, res.Config["route"])
+	skips := 0
+	for _, r := range res.Config["route"].(obj)["rules"].([]any) {
+		if s := mustJSON(t, r); strings.Contains(s, `"invert":true`) && strings.Contains(s, "public.test") && strings.Contains(s, "lan.test") {
+			skips++
+		}
+	}
+	if skips == 0 {
+		t.Fatalf("a hosts name lost its named lookup skip:\n%s", route)
+	}
+}
+
 func TestDNSPolicyServers(t *testing.T) {
 	m := build(t, base+dnsProfile, Options{})
 	servers := m["dns"].(map[string]any)["servers"].([]any)

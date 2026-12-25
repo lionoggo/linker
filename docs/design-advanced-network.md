@@ -29,6 +29,7 @@ CHANGELOG says so.
 | SOCKS port | `socks_listen: 127.0.0.1:7892` | off | an extra inbound `{type: socks, tag: socks-in, listen, listen_port}` |
 | HTTP port | `http_listen: 127.0.0.1:7893` | off | an extra inbound `{type: http, tag: http-in, listen, listen_port}` |
 | IPv6 | `ipv6: false` | on, as today | `dns.strategy: ipv4_only` (today `prefer_ipv4`); the fake IP server gets no `inet6_range`; public IPv6 refused, private and ULA IPv6 by the rules; in enhanced mode still captured by the TUN (see below) |
+| IPv6 ULA | `ipv6_allow_ula: true` | false | with `ipv6: false`: `dns.strategy: prefer_ipv4` and the core filters public AAAA answers from every DNS transport; public IPv6 entries in `dns.hosts` are ignored with a warning; the public IPv6 reject rule stays; Fake IPv6 is off so AAAA answers stay real; no effect while IPv6 is on |
 | TUN stack | `tun_stack: system \| gvisor \| mixed` | `mixed`, as today | `inbounds[tun].stack` |
 | TUN MTU | `tun_mtu: 1500` (1280–9000) | not set (sing-box's 9000), as today | `inbounds[tun].mtu` |
 | Strict route | `tun_strict_route: false` | on, as today | `inbounds[tun].strict_route` |
@@ -53,6 +54,14 @@ Notes per item:
 - **IPv6 off** is an explicit `false`. Absent or `true` keeps today's
   behaviour: on when the system has IPv6, and the TUN is IPv4-only on a
   Linux system without IPv6 (`hasIPv6`).
+- **IPv6 ULA** is an opt-in `ipv6_allow_ula: true` that only applies with
+  `ipv6: false`: it keeps non-public IPv6 (ULA `fc00::/7`, link-local,
+  loopback) in DNS and rules while public IPv6 stays filtered in DNS and
+  refused by the route rule. Fake IPv6 is off in this mode (AAAA answers stay
+  real), public IPv6 in `dns.hosts` is ignored with a warning, and enhanced
+  mode refuses an older Linker Helper that cannot filter public IPv6. It has
+  no effect while IPv6 is on, nor in enhanced mode or for a gateway on a
+  system without IPv6 (Linker warns and runs with IPv6 off).
 - **TUN stack.** `gvisor` needs the `with_gvisor` build tag. Linker, the
   Helper and every release are built with it. `system` is what routers
   (gateway) already use.
@@ -81,6 +90,7 @@ Notes per item:
 | --- | --- | --- | --- |
 | SOCKS/HTTP ports | reload of the core (as for `listen`) | no | not shown, not compiled (a phone has no local ports) |
 | IPv6 | reload | in enhanced mode, through the Helper as today (the Helper runs the core) | not compiled: the phone apps have no IPv6 switch |
+| IPv6 ULA | reload | in enhanced mode, through the Helper as today | not compiled: the phone apps have no IPv6 switch |
 | TUN stack / MTU / strict route | reload; applies only with enhanced mode on (the controls say so) | yes: enhanced mode is the Helper's; no new Helper rights or protocol | not shown, not compiled (the system VPN sets these) |
 | Fake IP filter | reload | in enhanced mode, as today | compiled when Fake IP is on (the phones use it); not shown |
 
@@ -107,7 +117,7 @@ TUN keeps its own fixed settings.
 `GET /v1/settings` gains these fields:
 
 - `socks_listen`, `http_listen`
-- `ipv6`
+- `ipv6`, `ipv6_allow_ula`
 - `tun_stack`, `tun_mtu`, `tun_strict_route`
 - `fake_ip_filter`
 
@@ -122,7 +132,7 @@ CLI: `linker settings set` gains these flags; all take `--dry-run`, and
 unset flags keep their value:
 
 - `--socks-listen`, `--http-listen`
-- `--ipv6 on|off`
+- `--ipv6 on|off`, `--ipv6-allow-ula on|off`
 - `--tun-stack`, `--tun-mtu`, `--tun-strict-route on|off`
 - `--fake-ip-filter` (repeatable; `--fake-ip-filter ''` clears)
 
@@ -164,7 +174,7 @@ The new fields are declared in `commands.go`, so they show up in
    - API, CLI and MCP, docs
    - the Settings **Advanced network** section with the two ports
 2. **IPv6 and TUN**:
-   - `ipv6`, `tun_stack`, `tun_mtu`, `tun_strict_route`
+   - `ipv6`, `ipv6_allow_ula`, `tun_stack`, `tun_mtu`, `tun_strict_route`
    - their API, CLI and MCP fields, and their controls in the section
 3. **Fake IP filter**:
    - `fake_ip_filter`, Clash import

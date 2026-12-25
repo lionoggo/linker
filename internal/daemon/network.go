@@ -459,8 +459,9 @@ func (s *Service) failReloadLocked(summary string, err error) error {
 
 // Automatic reloads (a network change, temporary rules that ended or were
 // removed) change state that is already kept. When the Linker Helper that
-// runs a named DNS core does not answer, such a reload cannot be made, nor
-// can the core be taken as stopped: the reload waits (pendingReload) and
+// runs a named DNS or ipv6_allow_ula core does not answer, such a reload
+// cannot be made, nor can the core be taken as stopped: the reload waits
+// (pendingReload) and
 // TempLoop retries it with a growing, bounded delay. A retry builds the
 // state in force then (profile, network overlay, layers), never the state
 // of the moment it was first asked for, so an edit that was refused or
@@ -503,12 +504,14 @@ func errHelperStatusUnknown() error {
 }
 
 // protectedHelperLocked reports whether the running core is known to be a
-// named DNS core in the Linker Helper, as loaded by this daemon and not
-// suspended. Only then is an unanswered status taken as unknown rather
+// named DNS or ipv6_allow_ula core in the Linker Helper (a reload of either
+// asks the Helper what it supports), as loaded by this daemon and not
+// suspended, or one that a saved ipv6_allow_ula profile waits to replace. Only then is an unanswered status taken as unknown rather
 // than stopped. Callers hold s.mu.
 func (s *Service) protectedHelperLocked() bool {
 	sw, ok := s.core.(switcher)
-	return ok && sw.Remoted() && s.runNamedDNS && !s.dnsReloadSuspended
+	ula := s.runULA || s.st.Running && s.allowULA(s.prof)
+	return ok && sw.Remoted() && (s.runNamedDNS || ula) && !s.dnsReloadSuspended
 }
 
 // autoRunStateLocked reports whether the core runs, for automatic reloads.

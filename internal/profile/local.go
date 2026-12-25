@@ -59,7 +59,7 @@ func ImportLocal(current, imported *Profile, override []string) (*Profile, []Loc
 	p.Mode, p.Global = current.Mode, current.Global
 	p.Listen, p.AllowLAN, p.BrowserListen = current.Listen, current.AllowLAN, current.BrowserListen
 	p.SOCKSListen, p.HTTPListen = current.SOCKSListen, current.HTTPListen
-	p.IPv6, p.TUNStack, p.TUNMTU, p.TUNStrictRoute = current.IPv6, current.TUNStack, current.TUNMTU, current.TUNStrictRoute
+	p.IPv6, p.IPv6AllowULA, p.TUNStack, p.TUNMTU, p.TUNStrictRoute = current.IPv6, current.IPv6AllowULA, current.TUNStack, current.TUNMTU, current.TUNStrictRoute
 	p.TUN, p.TUNPreserveTailscale, p.FakeIP = current.TUN, current.TUNPreserveTailscale, current.FakeIP
 	p.FakeIPFilter = slices.Clone(current.FakeIPFilter)
 	p.TestURL = current.TestURL

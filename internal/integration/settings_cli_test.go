@@ -39,3 +39,37 @@ func TestSettingsSetLikeTheApp(t *testing.T) {
 		t.Fatalf("quick links outside the app: %d %s", code, errs)
 	}
 }
+
+// settings set --ipv6-allow-ula saves the ULA switch, a later patch of
+// another setting keeps it, and turning it off returns to the strict mode.
+func TestSettingsIPv6AllowULA(t *testing.T) {
+	h := newHarness(t)
+	if code, out, errs := h.run("settings", "set", "--no-ipv6", "--ipv6-allow-ula"); code != cli.ExitOK {
+		t.Fatalf("set: %d %s %s", code, out, errs)
+	}
+	show := func() api.Settings {
+		t.Helper()
+		code, out, errs := h.run("settings", "show")
+		var st api.Settings
+		if code != cli.ExitOK || json.Unmarshal([]byte(out), &st) != nil {
+			t.Fatalf("show: %d %s %s", code, out, errs)
+		}
+		return st
+	}
+	st := show()
+	if st.IPv6 == nil || *st.IPv6 || st.IPv6AllowULA == nil || !*st.IPv6AllowULA {
+		t.Fatalf("settings = %+v, want ipv6 off and ipv6_allow_ula on", st)
+	}
+	if code, out, errs := h.run("settings", "set", "--allow-lan"); code != cli.ExitOK {
+		t.Fatalf("patch other setting: %d %s %s", code, out, errs)
+	}
+	if st = show(); st.IPv6AllowULA == nil || !*st.IPv6AllowULA {
+		t.Fatalf("ipv6_allow_ula lost after another patch: %+v", st)
+	}
+	if code, out, errs := h.run("settings", "set", "--no-ipv6-allow-ula"); code != cli.ExitOK {
+		t.Fatalf("turn off: %d %s %s", code, out, errs)
+	}
+	if st = show(); st.IPv6AllowULA == nil || *st.IPv6AllowULA {
+		t.Fatalf("ipv6_allow_ula = %v, want false", st.IPv6AllowULA)
+	}
+}

@@ -2,6 +2,7 @@ package profile
 
 import (
 	"fmt"
+	"net/netip"
 	"strings"
 )
 
@@ -118,3 +119,25 @@ func ParseFakeIPFilter(e string) (FakeIPFilterEntry, bool) {
 
 // IPv6Off: IPv6 is turned off (ipv6: false).
 func (p *Profile) IPv6Off() bool { return p.IPv6 != nil && !*p.IPv6 }
+
+// IsPublicIPv6 matches sing-box's ip_is_private semantics: private (ULA
+// fc00::/7), loopback, multicast, link-local and unspecified addresses are
+// not public.
+func IsPublicIPv6(ip netip.Addr) bool {
+	ip = ip.Unmap()
+	return ip.Is6() && !(ip.IsPrivate() || ip.IsLoopback() || ip.IsMulticast() ||
+		ip.IsLinkLocalUnicast() || ip.IsInterfaceLocalMulticast() || ip.IsUnspecified())
+}
+
+// IsPublicIPv4 reports whether ip is a public IPv4 address; unlike
+// ip_is_private it leaves out shared addresses (100.64.0.0/10, tailnets) and
+// the reserved ranges.
+func IsPublicIPv4(ip netip.Addr) bool {
+	ip = ip.Unmap()
+	if !ip.Is4() {
+		return false
+	}
+	b := ip.As4()
+	return b[0] != 0 && b[0] < 224 && !(b[0] == 100 && b[1]&0xc0 == 64) &&
+		!ip.IsPrivate() && !ip.IsLoopback() && !ip.IsLinkLocalUnicast()
+}

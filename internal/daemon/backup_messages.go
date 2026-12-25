@@ -7,6 +7,9 @@ import (
 
 // Keep legacy English strings for existing CLI/MCP clients. UI clients use
 // stable codes/parameters and never need to parse or translate server prose.
+// helperIssue starts a preview issue about the Linker Helper.
+const helperIssue = "Linker Helper: "
+
 func backupMessages(messages []string) []api.BackupMessage {
 	out := []api.BackupMessage{}
 	fixed := map[string]string{
@@ -25,7 +28,7 @@ func backupMessages(messages []string) []api.BackupMessage {
 		m := api.BackupMessage{Code: code}
 		if !ok {
 			m.Code = "validation"
-			for _, pair := range [][2]string{{"node: ", "node"}, {"subscription: ", "subscription"}, {"rule set: ", "rule_set"}, {"setting: ", "setting"}, {"subscription unavailable: ", "subscription_unavailable"}, {"subscription has no usable nodes: ", "subscription_empty"}, {moduleNoAddress, "module_no_address"}, {nodeNoCredentials, "missing_credentials"}} {
+			for _, pair := range [][2]string{{"node: ", "node"}, {"subscription: ", "subscription"}, {"rule set: ", "rule_set"}, {"setting: ", "setting"}, {"subscription unavailable: ", "subscription_unavailable"}, {"subscription has no usable nodes: ", "subscription_empty"}, {moduleNoAddress, "module_no_address"}, {nodeNoCredentials, "missing_credentials"}, {helperIssue, "helper"}} {
 				if name, found := strings.CutPrefix(message, pair[0]); found {
 					m.Code = pair[1]
 					m.Params = map[string]string{"name": name}

@@ -19,8 +19,12 @@ import (
 )
 
 var _ core.DNSResolver = (*Core)(nil)
+var _ core.IPv6ULACapability = (*Core)(nil)
 
 func (*Core) SupportsNamedDNS() bool { return true }
+
+// SupportsIPv6ULA implements core.IPv6ULACapability.
+func (*Core) SupportsIPv6ULA() bool { return true }
 
 // Keep the native DNS transports (and their detours). Only their error
 // boundary changes: a terminal DNS route must return SERVFAIL on the wire,
@@ -30,8 +34,14 @@ type namedDNSRegistry struct{ *boxdns.TransportRegistry }
 
 func (r namedDNSRegistry) CreateDNSTransport(ctx context.Context, logger log.ContextLogger, tag, typ string, opts any) (adapter.DNSTransport, error) {
 	t, err := r.TransportRegistry.CreateDNSTransport(ctx, logger, tag, typ, opts)
-	if err != nil || !strings.HasPrefix(tag, compile.TagDNSResolver) {
+	if err != nil {
 		return t, err
+	}
+	if ulaFilterEnabled(ctx) {
+		t = wrapULA(t)
+	}
+	if !strings.HasPrefix(tag, compile.TagDNSResolver) {
+		return t, nil
 	}
 	switch typ {
 	case C.DNSTypeUDP, C.DNSTypeTCP, C.DNSTypeTLS, C.DNSTypeHTTPS, C.DNSTypeQUIC, C.DNSTypeHTTP3, compile.TypeTailscaleDNS:

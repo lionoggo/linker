@@ -204,6 +204,17 @@ func (d *Core) HelperSupportsTailnetContext(ctx context.Context) (bool, error) {
 	return false, nil
 }
 
+// HelperSupportsIPv6ULAContext reports whether the Helper's core filters
+// public IPv6 DNS answers for ipv6_allow_ula, with the probe's error.
+func (d *Core) HelperSupportsIPv6ULAContext(ctx context.Context) (bool, error) {
+	if h, ok := d.Remote.(interface {
+		SupportsIPv6ULAContext(context.Context) (bool, error)
+	}); ok {
+		return h.SupportsIPv6ULAContext(ctx)
+	}
+	return false, nil
+}
+
 func (d *Core) cur() core.Core {
 	d.mu.Lock()
 	defer d.mu.Unlock()

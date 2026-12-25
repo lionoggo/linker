@@ -197,7 +197,9 @@ func (s *Service) checkRestoreLocked(p *profile.Profile, selected map[string]str
 	if _, _, _, err := s.build(p); err != nil {
 		return errorf(api.CodeInvalid, "check node, group, rule and resource settings", "backup core validation failed")
 	}
-	return nil
+	// The restore would refuse it too (applyConfig): say so in the preview.
+	_, err = s.checkULAChange(p)
+	return err
 }
 func (s *Service) PreviewRestore(req api.RestorePreviewRequest) (api.RestorePreview, error) {
 	return s.PreviewRestoreContext(context.Background(), req)
@@ -294,7 +296,12 @@ func (s *Service) PreviewRestoreContext(ctx context.Context, req api.RestorePrev
 	}
 	if err != nil {
 		// This error is deliberately constructed without imported values.
-		out.Issues = append(out.Issues, err.Error())
+		issue := err.Error()
+		var e *api.Error
+		if errors.As(err, &e) && e.Code == api.CodeUnavailable && e.Suggestion != "" {
+			issue = helperIssue + issue + "; " + e.Suggestion
+		}
+		out.Issues = append(out.Issues, issue)
 		return out, nil
 	}
 	if s.restorePreviews == nil {
@@ -440,6 +447,9 @@ func (s *Service) RestoreBackup(req api.RestoreRequest) (result api.RestoreResul
 		s.st.Selected = oldSelected
 		if err = s.writeStateLocked(); err != nil {
 			return api.RestoreResult{}, errorf(api.CodeInternal, "use the retained recovery point after fixing file permissions", "restore failed and group choices could not be restored")
+		}
+		if isHelperStateUnknown(applyErr) {
+			return api.RestoreResult{}, applyErr // names no imported value
 		}
 		if applyErr != nil {
 			return api.RestoreResult{}, errorf(api.CodeUnavailable, "configuration was not replaced; recovery point is available", "restore did not apply")

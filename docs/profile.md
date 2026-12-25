@@ -17,6 +17,7 @@ browser_listen: 127.0.0.1:7891   # authenticated proxy for IN-USER rules
 socks_listen: 127.0.0.1:7892     # optional: an extra SOCKS5-only port (absent: none)
 http_listen: 127.0.0.1:7893      # optional: an extra HTTP-only port (absent: none)
 ipv6: false                      # optional: IPv4 only; public IPv6 refused (absent: on; desktop only)
+ipv6_allow_ula: true             # optional: with ipv6 off, allow non-public IPv6 (ULA fc00::/7) in DNS and rules; public IPv6 stays filtered and refused
 tun_stack: gvisor                # optional: enhanced mode's stack: system, gvisor, mixed (absent: mixed)
 tun_mtu: 1500                    # optional: enhanced mode's MTU, 1280-9000 (absent: the core's default)
 tun_strict_route: false          # optional: absent or true keeps strict routing (off only to debug)
@@ -73,6 +74,16 @@ rules:
   - GEOIP,cn,DIRECT
   - MATCH,Proxy
 ```
+
+`ipv6_allow_ula: true` only has an effect with `ipv6: false`: DNS asks for both A and AAAA (strategy `prefer_ipv4`), public IPv6 answers are removed from DNS responses while non-public IPv6 (ULA `fc00::/7`, link-local, loopback) stays, and the route rule that refuses public IPv6 stays in place. Public IPv6 addresses in `dns.hosts` are ignored with a warning (a name left without addresses gets an empty answer and is not looked up elsewhere), and Fake IPv6 is off so AAAA answers stay real (an alias in `dns.hosts` gets an empty AAAA answer). It has no effect while IPv6 is on; in enhanced mode or for a gateway on a system without IPv6 it has no effect either (with a warning). Enhanced mode refuses it when the Linker Helper is too old to filter public IPv6. Phones have no IPv6 switch and ignore both fields.
+
+Using internal IPv6 services with `ipv6_allow_ula`:
+
+- Resolving is not routing. Send internal names direct with a domain rule (`DOMAIN-SUFFIX,corp.example,DIRECT`); add `IP-CIDR,fc00::/7,DIRECT` for connections made to the addresses themselves. In enhanced mode with Fake IP, Linker remembers which name an address was given for, so domain rules also apply to protocols that name no host, such as SSH. It keeps one name per address, the last one looked up, for as long as the DNS answer is valid. When several names share an address, such a connection can therefore follow the rule of another of these names; give them the same policy, or use separate addresses. Connections that name their host (HTTPS, HTTP) are not affected. This also applies to the real IPv4 answers given in this mode.
+- In enhanced mode with Fake IP, AAAA queries in rule mode go to the direct resolver only: its ULA (`fc00::/7`) addresses are kept and anything else is answered empty (also `::` and `::1`, which blocking DNS servers give), without asking `dns.remote`. Privacy: that resolver (often the network's own) therefore sees the names of proxied sites too, as it already does when there are IP rules. An internal name that only another server knows needs a `dns.policy` entry.
+- In global mode with Fake IP nobody is asked and AAAA is answered empty, except for `dns.policy`, `fake_ip_filter` and local names. Add internal IPv6 names to one of the first two.
+- With Fake IP, a name with *only* an IPv6 address still gets a fake IPv4 answer for its A query, because the two queries are separate, and an app may prefer it; the connection then follows the rules by name, so an address rule alone does not match. Use a domain rule or `fake_ip_filter`.
+- When Linker looks a name up itself and it has both a public IPv4 address and a non-public IPv6 one, the IPv6 one is ignored and the name goes by the rules as without `ipv6_allow_ula`; otherwise a rule for the internal network would send the public address direct, past the proxy.
 
 ## Node types
 

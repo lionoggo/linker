@@ -492,6 +492,22 @@ export default function Settings() {
             <Switch label={t("set.ipv6")} on={s.ipv6 !== false} disabled={busy} onChange={(v) => save({ ipv6: v })} />
           </Row>
           {!server && (
+            <Row
+              title={t("set.ipv6AllowULA")}
+              hint={
+                s.ipv6 !== false ? (
+                  <span className="text-warn">{t("set.ipv6AllowULA.hintOn")}</span>
+                ) : !status?.tun ? (
+                  t("set.ipv6AllowULA.hintTun")
+                ) : (
+                  t("set.ipv6AllowULA.hint")
+                )
+              }
+            >
+              <Switch label={t("set.ipv6AllowULA")} on={s.ipv6_allow_ula === true} disabled={busy} onChange={(v) => save({ ipv6_allow_ula: v })} />
+            </Row>
+          )}
+          {!server && (
             <>
             <div className="label border-y border-line px-5 py-2" data-advanced-tun>
               {t("set.tunGroup")}

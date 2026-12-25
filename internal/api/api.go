@@ -961,7 +961,12 @@ type Settings struct {
 	// IPv6, TUNStack, TUNMTU and TUNStrictRoute: GET gives the values in
 	// force (ipv6 true, stack mixed, mtu 0 = the core's default, strict
 	// route true when not set); a PUT that leaves one out keeps it.
+	// IPv6AllowULA, with IPv6 off, lets non-public IPv6 (ULA fc00::/7,
+	// link-local, loopback) resolve and follow the rules while public IPv6
+	// stays filtered in DNS and refused by the routing rules; no effect
+	// while IPv6 is on.
 	IPv6           *bool   `json:"ipv6,omitempty"`
+	IPv6AllowULA   *bool   `json:"ipv6_allow_ula,omitempty"`
 	TUNStack       *string `json:"tun_stack,omitempty"`
 	TUNMTU         *int    `json:"tun_mtu,omitempty"`
 	TUNStrictRoute *bool   `json:"tun_strict_route,omitempty"`
@@ -1031,6 +1036,7 @@ type SettingsPatch struct {
 	SOCKSListen          *string                       `json:"socks_listen,omitempty"` // "" turns it off
 	HTTPListen           *string                       `json:"http_listen,omitempty"`  // "" turns it off
 	IPv6                 *bool                         `json:"ipv6,omitempty"`
+	IPv6AllowULA         *bool                         `json:"ipv6_allow_ula,omitempty"`
 	TUNStack             *string                       `json:"tun_stack,omitempty"` // system, gvisor or mixed
 	TUNMTU               *int                          `json:"tun_mtu,omitempty"`   // 1280-9000; 0: the core's default
 	TUNStrictRoute       *bool                         `json:"tun_strict_route,omitempty"`

@@ -329,7 +329,11 @@ func (s *Service) reloadForRuleSetCopies(targets []ruleSetTarget, changed map[st
 			return nil, bound, fail(err)
 		}
 	} else {
-		running = s.core.Running()
+		// A protected Helper core that does not answer is not stopped:
+		// apply queues the reload.
+		var known bool
+		running, known = s.autoRunStateLocked()
+		running = running || !known
 	}
 	if !running {
 		return nil, bound, nil // a stopped core loads the copies when it starts

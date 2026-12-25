@@ -2164,8 +2164,13 @@ async function interactions(browser, base, api, shots) {
       const adv = page.locator("[data-advanced-network]");
       if (!(await adv.evaluate((d) => d.open))) await adv.locator("summary").click();
       const ipv6 = adv.locator('[role=switch][aria-label="IPv6"]');
+      const ula = adv.locator('[role=switch][aria-label="Allow private ULA IPv6"]');
       await ipv6.click();
       await until(async () => (await api("GET", "/v1/settings")).ipv6 === false, "ipv6 off saved");
+      await ula.click();
+      await until(async () => (await api("GET", "/v1/settings")).ipv6_allow_ula === true, "ULA on saved");
+      await ula.click();
+      await until(async () => (await api("GET", "/v1/settings")).ipv6_allow_ula === false, "ULA off again");
       await ipv6.click();
       await until(async () => (await api("GET", "/v1/settings")).ipv6 === true, "ipv6 on again");
       await adv.getByLabel("Network stack").selectOption("gvisor");

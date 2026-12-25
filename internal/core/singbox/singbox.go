@@ -97,6 +97,7 @@ func (c *Core) CheckRules(config []byte) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	ctx = withULAQueryFilter(ctx, opts)
 	b, err := box.New(box.Options{Options: opts, Context: ctx})
 	if err != nil {
 		return nil, fmt.Errorf("sing-box: %w", err)
@@ -153,6 +154,7 @@ func (c *Core) Start(config []byte) error {
 		cancel()
 		return err
 	}
+	ctx = withULAQueryFilter(ctx, opts)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	// Listeners must be released before the new box binds the same ports.

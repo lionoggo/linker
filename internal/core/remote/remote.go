@@ -81,6 +81,9 @@ type (
 		// Tailscale: the helper runs the embedded tailnet (state hand-over,
 		// Taildrop over this socket).
 		Tailscale bool `json:",omitempty"`
+		// IPv6ULA: the helper's core filters public IPv6 DNS answers for the
+		// compiled ipv6_allow_ula shape.
+		IPv6ULA bool `json:",omitempty"`
 		// Process is the helper process's memory and CPU time, when
 		// asked for (infoReq); helpers before it leave it out.
 		Process *procstat.Sample `json:",omitempty"`
@@ -150,8 +153,9 @@ func Handler(c core.Core) http.Handler {
 		_ = dec(r, &q) // an empty or {} body: the basics
 		dns, ok := c.(core.NamedDNSCapability)
 		tn, tok := c.(core.TailnetCapability)
+		ula, uok := c.(core.IPv6ULACapability)
 		out := infoResp{Name: c.Name(), Version: c.Version(), Running: c.Running(), Protocol: core.HelperProtocolVersion, Linker: version.Version, NamedDNS: ok && dns.SupportsNamedDNS(),
-			Tailscale: tok && tn.SupportsTailnet()}
+			Tailscale: tok && tn.SupportsTailnet(), IPv6ULA: uok && ula.SupportsIPv6ULA()}
 		if q.Process {
 			self := procstat.Self()
 			out.Process = &self
@@ -519,6 +523,14 @@ func (c *Client) SupportsNamedDNSContext(ctx context.Context) (bool, error) {
 	var i infoResp
 	err := c.call(ctx, "/info", nil, &i)
 	return i.NamedDNS, err
+}
+
+// SupportsIPv6ULAContext is false for helpers whose core does not filter
+// public IPv6 DNS answers in the ipv6_allow_ula shape.
+func (c *Client) SupportsIPv6ULAContext(ctx context.Context) (bool, error) {
+	var i infoResp
+	err := c.call(ctx, "/info", nil, &i)
+	return i.IPv6ULA, err
 }
 
 func (c *Client) info() infoResp {

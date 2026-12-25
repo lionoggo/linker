@@ -159,17 +159,17 @@ func (s *Service) savedDNSReloadError(ch api.Change, err error, previous ...*pro
 	return e
 }
 
-func isFakeIP(s string) bool {
+func isFakeIP(s string, ipv6Off bool) bool {
 	ip, err := netip.ParseAddr(s)
 	if err != nil {
 		return false
 	}
-	for _, p := range fakeRanges {
-		if p.Contains(ip) {
-			return true
-		}
+	if fakeRanges[0].Contains(ip) {
+		return true
 	}
-	return false
+	// With IPv6 off the compiled config has no Fake IPv6 range (and with
+	// ipv6_allow_ula, real ULA addresses may use fc00::/18).
+	return !ipv6Off && fakeRanges[1].Contains(ip)
 }
 
 // DNSQuery explains which DNS server answers a name and, while the core
@@ -184,6 +184,7 @@ func (s *Service) DNSQuery(ctx context.Context, req api.DNSQuery) (*api.DNSQuery
 	c := s.core
 	suspended := s.dnsReloadSuspended
 	named := s.protectsDNS()
+	ipv6Off := !s.mobile() && p.IPv6Off()
 	inSync := !named || s.runDNSRevision != "" && s.runDNSRevision == s.rev
 	generation := s.runDNSGeneration
 	s.mu.Unlock()
@@ -191,6 +192,17 @@ func (s *Service) DNSQuery(ctx context.Context, req api.DNSQuery) (*api.DNSQuery
 	running := c != nil && c.Running()
 	if err != nil {
 		return nil, errorf(api.CodeInvalid, "", "%v", err)
+	}
+	if s.mobile() && r.IPv6Off() {
+		// The phone apps have no IPv6 switch: ipv6: false does not apply.
+		rp, pp := *r, *r.Profile
+		pp.IPv6 = nil
+		rp.Profile, r = &pp, &rp
+	}
+	if r.IPv6AllowULA && !s.allowULA(p) {
+		rp, pp := *r, *r.Profile
+		pp.IPv6AllowULA = false // no effect here, as compiled
+		rp.Profile, r = &pp, &rp
 	}
 	ex, err := route.ExplainDNS(r, req.Name, req.Type)
 	if err != nil {
@@ -230,7 +242,7 @@ func (s *Service) DNSQuery(ctx context.Context, req api.DNSQuery) (*api.DNSQuery
 	// What the app really got decides, not the expectation.
 	out.FakeIP = false
 	for _, a := range resp.Answers {
-		if (a.Type == "A" || a.Type == "AAAA") && isFakeIP(a.Data) {
+		if (a.Type == "A" || a.Type == "AAAA") && isFakeIP(a.Data, ipv6Off) {
 			out.FakeIP = true
 		}
 	}

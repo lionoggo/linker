@@ -98,6 +98,10 @@ type Profile struct {
 	// connections are refused (in enhanced mode too: they never go around
 	// the proxy). Absent or true: as before.
 	IPv6 *bool `yaml:"ipv6,omitempty" json:"ipv6,omitempty"`
+	// IPv6AllowULA, with IPv6 off, still lets non-public IPv6 (ULA fc00::/7,
+	// link-local, loopback) resolve and follow the rules; public IPv6 stays
+	// filtered in DNS and refused by routing rules. No effect while IPv6 is on.
+	IPv6AllowULA bool `yaml:"ipv6_allow_ula,omitempty" json:"ipv6_allow_ula,omitempty"`
 	// TUNPreserveTailscale explicitly bypasses tailnet address ranges and known
 	// Tailscale process names. It is opt-in, including in global mode.
 	TUNPreserveTailscale bool `yaml:"tun_preserve_tailscale,omitempty" json:"tun_preserve_tailscale,omitempty"`

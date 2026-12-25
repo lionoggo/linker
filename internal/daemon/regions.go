@@ -211,7 +211,9 @@ func (s *Service) reloadIfCountriesMoved(before, after map[string]api.Region) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !s.core.Running() || !slices.ContainsFunc(s.prof.Groups, func(g profile.Group) bool { return g.Country != "" }) {
+	// A protected Helper core that does not answer is not stopped: apply
+	// queues the reload.
+	if running, known := s.autoRunStateLocked(); known && !running || !slices.ContainsFunc(s.prof.Groups, func(g profile.Group) bool { return g.Country != "" }) {
 		return
 	}
 	if _, err := s.apply(s.prof, false, sum(api.SumNodesLocated, "node locations changed")); err != nil {

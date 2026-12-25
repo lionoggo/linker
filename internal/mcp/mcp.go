@@ -507,6 +507,7 @@ var tools = []tool{
 			"socks_listen":        str("an extra SOCKS5-only port, e.g. 127.0.0.1:7892; empty turns it off (with allow_lan, open to the LAN without a password)"),
 			"http_listen":         str("an extra HTTP-only port, e.g. 127.0.0.1:7893; empty turns it off (with allow_lan, open to the LAN without a password)"),
 			"ipv6":                boolean("IPv6; false: names resolve to IPv4 only and IPv6 connections are refused (never sent around the proxy)"),
+			"ipv6_allow_ula":      boolean("with IPv6 off, allow non-public IPv6 (ULA fc00::/7) in DNS and rules while public IPv6 stays filtered and refused; no effect while IPv6 is on"),
 			"tun_stack":           map[string]any{"type": "string", "enum": []string{"system", "gvisor", "mixed"}, "description": "enhanced mode's network stack"},
 			"tun_mtu":             map[string]any{"type": "integer", "description": "enhanced mode's interface MTU, 1280 to 9000; 0: the core's default"},
 			"fake_ip_filter":      strs("names that keep their real answer while Fake IP is on: example.com, +.example.com (with subdomains), .example.com (subdomains only), *.example.com, geosite:<category>, rule-set:<name> (at most 500; replaces the list; [] clears it)"),

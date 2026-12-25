@@ -628,6 +628,7 @@ export interface Settings {
   socks_listen?: string; // extra SOCKS-only port, "" = off
   http_listen?: string; // extra HTTP-only port, "" = off
   ipv6?: boolean; // false: IPv4 only, IPv6 connections refused
+  ipv6_allow_ula?: boolean; // with ipv6 off: allow non-public (ULA) IPv6, still filter/refuse public IPv6
   tun_stack?: "system" | "gvisor" | "mixed" | string; // enhanced mode's stack
   tun_mtu?: number; // enhanced mode's MTU, 1280-9000; 0 = the core's default
   tun_strict_route?: boolean; // enhanced mode keeps traffic from going around it

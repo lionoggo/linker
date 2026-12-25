@@ -288,10 +288,16 @@ type Service struct {
 	// Named DNS lookup explanations must not describe a revision that
 	// failed to replace the running core. Protected by mu.
 	builtNamedDNS, runNamedDNS bool
-	runDNSRevision             string
-	runDNSGeneration           uint64
-	dnsReloadSuspended         bool
-	layerSkipped               map[string]bool
+	// The same pair for ipv6_allow_ula: whether the last built and the
+	// running config rely on the core's public IPv6 DNS filter.
+	builtULA, runULA bool
+	// helperFirst marks a dry run of turning enhanced mode on where the real
+	// run installs or updates the Linker Helper before applying (SetTUN).
+	helperFirst        bool
+	runDNSRevision     string
+	runDNSGeneration   uint64
+	dnsReloadSuspended bool
+	layerSkipped       map[string]bool
 	// mods is each module's content (read once), modView how the last
 	// build used it, modPreviews modules waiting to be added (modules.go).
 	mods        map[string]*profile.Module
@@ -733,6 +739,7 @@ func (s *Service) build(p *profile.Profile) (*profile.Resolved, *compile.Result,
 		return s.layers.layerOf(i, s.ovr.owner)
 	})
 	s.builtNamedDNS = len(r.DNS.Servers) > 0
+	s.builtULA = s.allowULA(p)
 	s.builtFiles = files
 	return r, res, cfg, nil
 }
@@ -792,13 +799,21 @@ func (s *Service) applyConfig(p *profile.Profile, dry bool, sm summary, backupRe
 	}
 	ch.Changed = ch.Revision != s.rev
 	if dry {
+		_, err := s.checkULAChange(p)
 		s.netOv = prevOv
+		if err != nil {
+			if !s.helperFirst {
+				return api.Change{}, err
+			}
+			ch.Warnings = append(ch.Warnings, "turning enhanced mode on installs or updates the Linker Helper first: "+err.Error())
+		}
 		ch.Revision = s.rev
 		return ch, nil
 	}
 	// Calls with s.prof explicitly refresh downloaded rules, subscription
 	// data or locations without editing YAML. They must still reload.
-	if !ch.Changed && !s.restoring && p != s.prof && !s.placementStale(p) {
+	// So must an unchanged profile whose reload still waits for the Helper.
+	if !ch.Changed && !s.restoring && p != s.prof && s.reloadPending == nil && !s.placementStale(p) {
 		s.netOv = prevOv
 		ch.Applied = true
 		return ch, nil
@@ -825,6 +840,14 @@ func (s *Service) applyConfig(p *profile.Profile, dry bool, sm summary, backupRe
 			s.netOv = prevOv
 			return api.Change{}, err
 		}
+	}
+	ula, err := s.checkULAChange(p)
+	if err != nil {
+		s.netOv = prevOv
+		return api.Change{}, err
+	}
+	if ula.involved {
+		wasRunning = ula.running
 	}
 	if backupReason == "" && (len(s.prof.DNS.Servers) > 0 || len(p.DNS.Servers) > 0) &&
 		(!slices.Equal(s.prof.DNS.Servers, p.DNS.Servers) || !slices.Equal(s.prof.DNS.Policy, p.DNS.Policy)) {
@@ -856,7 +879,7 @@ func (s *Service) applyConfig(p *profile.Profile, dry bool, sm summary, backupRe
 	s.updateLogSecrets()
 	s.gatewayOn.Store(p.GatewayOn())
 	ch.Applied = true
-	if !named {
+	if !named && !ula.involved {
 		wasRunning = s.core.Running()
 	}
 	if wasRunning {
@@ -879,6 +902,13 @@ func (s *Service) applyConfig(p *profile.Profile, dry bool, sm summary, backupRe
 			return ch, err
 		}
 		if err := s.pickCore(p); err != nil {
+			if !named && ula.involved && isHelperStateUnknown(err) && s.protectedHelperLocked() {
+				// It answered before saving and stopped since: the running
+				// core stays as it is until it answers again.
+				s.markReloadPendingLocked(sm.text, err, nil)
+				ch.Warnings = append(ch.Warnings, warnReloadLater)
+				return ch, nil
+			}
 			if named {
 				err = s.failDNSReload(err, len(p.DNS.Servers) > 0, prevProfile)
 				err = s.savedDNSReloadError(ch, err, prevProfile)
@@ -902,9 +932,14 @@ func (s *Service) applyConfig(p *profile.Profile, dry bool, sm summary, backupRe
 		// New nodes (an import, a subscription update) get located too;
 		// nodes with a recent result are skipped.
 		s.locateInBackground()
+	} else if ula.later {
+		s.markReloadPendingLocked(sm.text, errHelperStatusUnknown(), nil)
+		ch.Warnings = append(ch.Warnings, warnReloadLater)
 	}
 	return ch, nil
 }
+
+const warnReloadLater = "saved, but the Linker Helper does not answer, so its core may still run the previous configuration; Linker reloads it when the Helper answers"
 
 // placementStale reports a running core that is not where p wants it (in
 // the Helper or in-process), as after a Helper reinstall: an unchanged
@@ -943,6 +978,11 @@ func (s *Service) pickCore(p *profile.Profile) error {
 	}
 	if remote && p.Tailscale != nil && !s.mobile() {
 		if err := s.checkTailnetHelper(); err != nil {
+			return err
+		}
+	}
+	if remote && s.allowULA(p) {
+		if err := s.checkIPv6ULAHelper(); err != nil {
 			return err
 		}
 	}
@@ -992,6 +1032,76 @@ func (s *Service) checkNamedDNSHelper() error {
 	return nil
 }
 
+// allowULA reports whether p runs the ipv6_allow_ula mode on this platform.
+// As in the compiler, enhanced mode and the gateway need IPv6 on the system.
+func (s *Service) allowULA(p *profile.Profile) bool {
+	return !s.mobile() && p.IPv6AllowULA && p.IPv6Off() && (hasIPv6() || !p.TUN && !p.GatewayOn())
+}
+
+// checkULAChange refuses p before it is saved when a running core would
+// have to reload into a Linker Helper that cannot filter public IPv6 (or
+// does not say): once saved, every later reload would fail too. A stopped
+// core is checked when it starts (pickCore). A Helper that does not say
+// whether its core runs is not a stopped one, unless the core was stopped on
+// purpose: p would be saved but never loaded. Turning ipv6_allow_ula or
+// enhanced mode off is still saved then, or a dead Helper could never be
+// left; so are downloaded nodes and rules (p is s.prof), whose files are
+// replaced already. The reload waits for its answer. Callers hold s.mu.
+func (s *Service) checkULAChange(p *profile.Profile) (c ulaChange, err error) {
+	if !s.allowULA(p) && !s.runULA {
+		return c, nil
+	}
+	c.involved = true
+	c.running, err = s.coreRunningForDNSChange()
+	if err != nil {
+		off := !s.allowULA(p) || s.prof.TUN && !p.TUN
+		if !s.st.Running || off || p == s.prof {
+			c.later = s.st.Running
+			return c, nil
+		}
+		return c, err
+	}
+	if c.running && s.allowULA(p) && s.wantRemote(p) {
+		err = s.checkIPv6ULAHelper()
+		if p == s.prof && isHelperStateUnknown(err) {
+			c.running, c.later, err = false, true, nil
+		}
+	}
+	return c, err
+}
+
+// ulaChange is what checkULAChange learned.
+type ulaChange struct {
+	// involved: ipv6_allow_ula is in the new profile or the running core.
+	// Only then does running say whether the core runs.
+	involved, running bool
+	// later: the change is saved, and loaded once the Helper answers.
+	later bool
+}
+
+// checkIPv6ULAHelper refuses enhanced mode with ipv6_allow_ula when the
+// Linker Helper's core cannot filter public IPv6 DNS answers. An older
+// Helper would accept the compiled config without filtering, so DIRECT
+// could reach public IPv6.
+func (s *Service) checkIPv6ULAHelper() error {
+	h, ok := s.core.(interface {
+		HelperSupportsIPv6ULAContext(context.Context) (bool, error)
+	})
+	if !ok {
+		return nil // only the daemon's dual core talks to the installed Helper
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	supported, err := h.HelperSupportsIPv6ULAContext(ctx)
+	if err != nil && remote.Unreachable(err) {
+		return &helperStateUnknown{errorf(api.CodeUnavailable, "check that the Linker Helper is running, then try again", "the Linker Helper did not answer whether it filters public IPv6")}
+	}
+	if err != nil || !supported {
+		return actFirst(errorf(api.CodeUnavailable, "install or update the Linker Helper (the app offers to), or turn ipv6_allow_ula off", "the Linker Helper is too old to filter public IPv6 in enhanced mode"))
+	}
+	return nil
+}
+
 // helperStateUnknown marks a failure to learn the Helper's state (it could
 // not be reached or did not answer in time), as opposed to a configuration
 // it rejected. A reload that fails this way keeps the running core.
@@ -1010,7 +1120,10 @@ func isHelperStateUnknown(err error) bool {
 // helper's core runs. Moving the core back into Linker then would mean
 // waiting for the proxy port: on macOS a port another user (root) used
 // stays closed to Linker while its connections linger in TIME_WAIT,
-// about 30 seconds. Callers hold s.mu.
+// about 30 seconds. With ipv6_allow_ula already in use and a Helper that
+// says it cannot filter public IPv6 it moves back all the same: that core
+// cannot be reloaded where it is, and would keep enhanced mode on. (Turning
+// the setting on is refused instead, see checkULAChange.) Callers hold s.mu.
 func (s *Service) wantRemote(p *profile.Profile) bool {
 	if p.TUN {
 		return true
@@ -1018,6 +1131,11 @@ func (s *Service) wantRemote(p *profile.Profile) bool {
 	sw, ok := s.core.(switcher)
 	if !ok {
 		return false
+	}
+	if !s.handing && sw.Remoted() && s.allowULA(p) && (s.runULA || s.allowULA(s.prof)) {
+		if err := s.checkIPv6ULAHelper(); err != nil && !isHelperStateUnknown(err) {
+			return false
+		}
 	}
 	if s.handing || (s.st.HelperCore && (s.protectsDNS() || s.helperCoreRunning())) {
 		return true // handing it over for an update, or taking it over after one
@@ -1060,6 +1178,9 @@ func (s *Service) handOffToHelper() {
 		s.handing = false
 		if err == nil && len(s.prof.DNS.Servers) > 0 {
 			err = s.checkNamedDNSHelper()
+		}
+		if err == nil && s.allowULA(s.prof) {
+			err = s.checkIPv6ULAHelper()
 		}
 		if err == nil {
 			err = sw.UseRemote(true)
@@ -1450,7 +1571,7 @@ func (s *Service) stopLocked(force bool) (api.Change, error) {
 	if err == nil {
 		s.event("stop", "Linker stopped")
 		s.st.HelperCore = false
-		s.runNamedDNS, s.dnsReloadSuspended = false, false
+		s.runNamedDNS, s.runULA, s.dnsReloadSuspended = false, false, false
 		s.runDNSRevision = ""
 		s.runDNSGeneration++
 	}
@@ -2359,7 +2480,7 @@ func (s *Service) Select(req api.SelectRequest) (api.Change, error) {
 		return ch, nil
 	}
 	var running bool
-	if s.protectsDNS() {
+	if s.protectsDNS() || s.protectedHelperLocked() {
 		running, err = s.coreRunningForDNSChange()
 		if err != nil {
 			return api.Change{}, err
@@ -2570,6 +2691,34 @@ func (s *Service) RemoveRule(req api.RuleRemove) (api.Change, error) {
 	return s.apply(p, req.DryRun, sum(api.SumRuleRemoved, "rule %q removed", "rule", line))
 }
 
+// coreAddresses is what the core keeps of a name's addresses with IPv6 off:
+// IPv4 only, or with ipv6_allow_ula also non-public IPv6. dropMixed leaves
+// that out when the name has a public IPv4 address (the compiler's
+// dropMixedULA). A fake IPv4 (the OS resolver asks Linker in enhanced mode)
+// is no address of the name.
+func coreAddresses(ips []string, allowULA, dropMixed bool) []string {
+	var v4, v6 []string
+	public4 := false
+	for _, s := range ips {
+		ip, err := netip.ParseAddr(s)
+		if err != nil {
+			continue
+		}
+		switch ip = ip.Unmap(); {
+		case isFakeIP(ip.String(), true):
+		case ip.Is4():
+			v4 = append(v4, s)
+			public4 = public4 || profile.IsPublicIPv4(ip)
+		case !profile.IsPublicIPv6(ip):
+			v6 = append(v6, s)
+		}
+	}
+	if !allowULA || dropMixed && public4 {
+		return v4
+	}
+	return append(v4, v6...)
+}
+
 // Explain reports which rule and node a request would use.
 func (s *Service) Explain(ctx context.Context, req api.ExplainRequest) (*route.Explanation, error) {
 	var lookupGeneration uint64
@@ -2650,6 +2799,12 @@ func (s *Service) Explain(ctx context.Context, req api.ExplainRequest) (*route.E
 			}
 		}
 		return ""
+	}
+	if lookup && !s.mobile() && r.IPv6Off() {
+		// With Fake IP the app connects to the address it was given; the
+		// core looks up only names from dns.hosts and named resolvers.
+		_, host := profile.LookupHost(r.Hosts, strings.ToLower(strings.TrimSuffix(req.Host, ".")))
+		req.IPs = coreAddresses(req.IPs, s.allowULA(s.prof), !r.UsesFakeIP() || named || host)
 	}
 	req.ASNPrefixes = s.asnPrefixes(s.prof)
 	req.NetworkSnapshot = s.buildNetwork()

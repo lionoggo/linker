@@ -118,6 +118,7 @@ func (s *Service) startCore(cfg []byte, previous ...*profile.Profile) error {
 	s.runRules.Store(&m)
 	s.runReferences.Store(&ruleReferences{Revision: s.ruleConfigBase(), LoadedAt: time.Now(), Indexes: s.builtIndexes, Layers: m})
 	s.runNamedDNS, s.runDNSRevision = s.builtNamedDNS, s.rev
+	s.runULA = s.builtULA
 	s.dnsReloadSuspended = false
 	s.runDNSGeneration++
 	// Whatever loaded this config built the state in force: an automatic

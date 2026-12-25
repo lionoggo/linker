@@ -3,6 +3,7 @@ package compile
 import (
 	"encoding/json"
 	"fmt"
+	"net/netip"
 	"strings"
 	"testing"
 
@@ -659,6 +660,126 @@ func TestIPv6Off(t *testing.T) {
 	}
 }
 
+// IPv6AllowULA keeps non-public IPv6 while IPv6 stays off: DNS asks for
+// both families (the core filters public AAAA answers), the public IPv6
+// reject rule stays, the TUN keeps its IPv6 address and exclusions, and
+// Fake IPv6 is off so AAAA answers stay real (a fake IPv6 would hide a
+// direct or ULA destination from IP rules, and fc00::/18 overlaps ULA).
+func TestIPv6AllowULA(t *testing.T) {
+	y := base + `tun: true
+tun_preserve_tailscale: true
+ipv6: false
+ipv6_allow_ula: true
+rules:
+  - DOMAIN-SUFFIX,cn,DIRECT
+  - MATCH,Proxy
+`
+	m := build(t, y, Options{})
+	dns := m["dns"].(map[string]any)
+	if dns["strategy"] != "prefer_ipv4" {
+		t.Fatalf("strategy %v", dns["strategy"])
+	}
+	if dns["reverse_mapping"] != true {
+		t.Fatal("domain rules would not apply to connections to a real ULA")
+	}
+	reject := false
+	for _, r := range rules(m) {
+		if isIPv6Reject(r) {
+			reject = true
+			break
+		}
+	}
+	if !reject {
+		t.Fatal("public IPv6 reject rule is missing")
+	}
+	tun := tunInbound(t, m)
+	if got := fmt.Sprint(tun["route_exclude_address"]); got != "[100.64.0.0/10 fd7a:115c:a1e0::/48]" {
+		t.Fatalf("TUN exclusions changed: %v", tun["route_exclude_address"])
+	}
+	if !strings.Contains(fmt.Sprint(tun["address"]), "fdfe:") {
+		t.Fatalf("the TUN lost its IPv6 address: %v", tun["address"])
+	}
+	var fake map[string]any
+	for _, s := range dns["servers"].([]any) {
+		if s := s.(map[string]any); s["type"] == "fakeip" {
+			fake = s
+		}
+	}
+	if fake == nil || fake["inet6_range"] != nil {
+		t.Fatalf("Fake IPv6 must be off with ipv6_allow_ula: %v", dns["servers"])
+	}
+	rs := dns["rules"].([]any)
+	last := rs[len(rs)-1].(map[string]any)
+	if last["server"] != TagDNSFake || fmt.Sprint(last["query_type"]) != "[A]" {
+		t.Fatalf("the fake rule should answer A only: %v", last)
+	}
+
+	// A proxy-only desktop (no TUN) with IPv6 off on the system compiles:
+	// only enhanced mode needs an IPv6 address on its interface.
+	m = build(t, strings.Replace(y, "tun: true\n", "", 1), Options{TUNIPv4Only: true})
+	if m["dns"].(map[string]any)["strategy"] != "prefer_ipv4" {
+		t.Fatal("proxy-only strategy changed")
+	}
+
+	// IPv6 on: the switch has no extra effect (and changes nothing).
+	m = build(t, strings.Replace(y, "ipv6: false", "ipv6: true", 1), Options{})
+	if m["dns"].(map[string]any)["strategy"] != "prefer_ipv4" {
+		t.Fatal("strategy changed with IPv6 on")
+	}
+	for _, r := range rules(m) {
+		if isIPv6Reject(r) {
+			t.Fatal("public IPv6 refused with IPv6 on")
+		}
+	}
+
+	// IPv6 off without the switch keeps the old strict IPv4-only behavior.
+	m = build(t, strings.Replace(y, "ipv6_allow_ula: true", "ipv6_allow_ula: false", 1), Options{})
+	if m["dns"].(map[string]any)["strategy"] != "ipv4_only" {
+		t.Fatal("strict IPv4-only changed")
+	}
+	if m["dns"].(map[string]any)["reverse_mapping"] != nil {
+		t.Fatal("reverse mapping without ipv6_allow_ula")
+	}
+	for _, s := range m["dns"].(map[string]any)["servers"].([]any) {
+		if s := s.(map[string]any); s["type"] == "fakeip" && s["inet6_range"] != nil {
+			t.Fatal("fake IPv6 range with the switch off")
+		}
+	}
+
+	// Phones have no IPv6 switch: the field does nothing there.
+	m = build(t, y, Options{Platform: PlatformIOS})
+	if m["dns"].(map[string]any)["strategy"] != "prefer_ipv4" {
+		t.Fatal("phone strategy changed")
+	}
+	for _, r := range rules(m) {
+		if isIPv6Reject(r) {
+			t.Fatal("phone refuses public IPv6")
+		}
+	}
+
+	// Without IPv6 on the enhanced-mode interface there is none to allow:
+	// the core still starts, as with plain IPv6 off, and says so.
+	p, err := profile.Parse([]byte(y))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := p.Resolve(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := SingBox(r, Options{TUNIPv4Only: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(strings.Join(res.Warnings, "\n"), "ipv6_allow_ula has no effect") {
+		t.Fatalf("no warning: %v", res.Warnings)
+	}
+	d := build(t, y, Options{TUNIPv4Only: true})["dns"].(map[string]any)
+	if d["strategy"] != "ipv4_only" || d["reverse_mapping"] != nil {
+		t.Fatalf("not plain IPv6 off without IPv6 on the TUN: %v", d)
+	}
+}
+
 // Enhanced mode's stack, MTU and strict route; phones and the gateway
 // keep their own; bad values are refused.
 func TestTUNOptions(t *testing.T) {
@@ -687,5 +808,72 @@ func TestTUNOptions(t *testing.T) {
 		if _, err := SingBox(r, Options{}); err == nil {
 			t.Errorf("accepted %s", y)
 		}
+	}
+}
+
+// publicIPv4 lists exactly the public IPv4 space.
+func TestPublicIPv4Ranges(t *testing.T) {
+	var ps []netip.Prefix
+	for _, s := range publicIPv4 {
+		ps = append(ps, netip.MustParsePrefix(s).Masked())
+		if ps[len(ps)-1].String() != s {
+			t.Errorf("%s is not a network address", s)
+		}
+	}
+	for a := 1; a < 240; a++ {
+		for b := 0; b < 256; b++ {
+			// 172.16.0.0/12 and 100.64.0.0/10 are the finest edges: a /16
+			// step sees them all.
+			ip := netip.AddrFrom4([4]byte{byte(a), byte(b), 1, 1})
+			want := profile.IsPublicIPv4(ip)
+			n := 0
+			for _, p := range ps {
+				if p.Contains(ip) {
+					n++
+				}
+			}
+			if (n == 1) != want || n > 1 {
+				t.Fatalf("%s is in %d ranges, public %v", ip, n, want)
+			}
+		}
+	}
+}
+
+// A name with a public IPv4 address and a ULA loses the ULA right after every
+// lookup, before any rule sees its addresses, whatever the rules are; only
+// with ipv6_allow_ula.
+func TestDropMixedULA(t *testing.T) {
+	const on = "ipv6: false\nipv6_allow_ula: true\n"
+	const hosts = "dns:\n  hosts: {nas.test: [203.0.113.10, \"fd12::1\"]}\n"
+	const named = "dns:\n  servers: [{name: work, url: \"https://192.0.2.1/dns-query\", via: REJECT}]\n  policy: [{match: work.test, resolver: work}]\n"
+	const tail = "rules:\n  - GEOIP,private,DIRECT\n  - MATCH,Proxy\n"
+	for _, tc := range []struct {
+		name, y string
+		want    int
+	}{
+		{"IP rule", on + tail, 1},
+		{"hosts", on + hosts + tail, 2},
+		{"named resolver", on + named + tail, 2},
+		{"named resolver, Fake IP", "tun: true\n" + on + named + tail, 1},
+		{"no lookup", on + "rules:\n  - DOMAIN-SUFFIX,cn,DIRECT\n  - MATCH,Proxy\n", 0},
+		{"strict", "ipv6: false\n" + hosts + tail, 0},
+		{"IPv6 on", "ipv6_allow_ula: true\n" + hosts + tail, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rs := rules(build(t, base+tc.y, Options{}))
+			n := 0
+			for i, r := range rs {
+				if r["strategy"] != "ipv4_only" {
+					continue
+				}
+				n++
+				if prev := rs[i-1]; prev["action"] != "resolve" || prev["server"] != r["server"] {
+					t.Errorf("rule %d does not follow its lookup: %v after %v", i, r, prev)
+				}
+			}
+			if n != tc.want {
+				t.Errorf("%d IPv4-only lookups, want %d: %s", n, tc.want, mustJSON(t, rs))
+			}
+		})
 	}
 }

@@ -52,7 +52,14 @@ func (s *Service) SetTUN(req api.TUNRequest) (api.Change, error) {
 	if req.Enabled {
 		sm = sum(api.SumTUNOn, "enhanced mode on: every app's traffic goes through Linker")
 	}
+	if req.Enabled && req.DryRun && s.installHelper != nil {
+		state, update := s.helperStatus()
+		sw, _ := s.core.(switcher)
+		inHelper := sw != nil && sw.Remoted() && s.core.Running() || s.st.HelperCore
+		s.helperFirst = state == "missing" || state == "outdated" || update && !prev.TUN && !inHelper
+	}
 	ch, err := s.apply(p, req.DryRun, sm)
+	s.helperFirst = false
 	if recoverHeldDNS && ch.Applied && !ch.Reloaded {
 		// A failed reload deliberately kept DNS pointed at Linker even
 		// after its listeners stopped. Explicitly turning enhanced mode
@@ -71,7 +78,7 @@ func (s *Service) SetTUN(req api.TUNRequest) (api.Change, error) {
 			s.lastErr = err.Error()
 		} else {
 			s.st.HelperCore, s.st.Running = false, false
-			s.runNamedDNS, s.dnsReloadSuspended = false, false
+			s.runNamedDNS, s.runULA, s.dnsReloadSuspended = false, false, false
 			s.runDNSRevision = ""
 			s.runDNSGeneration++
 			s.lastErr = ""
