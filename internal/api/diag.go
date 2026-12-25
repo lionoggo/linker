@@ -92,6 +92,7 @@ type DiagSettings struct {
 	SOCKSListen   string          `json:"socks_listen,omitempty"`
 	HTTPListen    string          `json:"http_listen,omitempty"`
 	IPv6          *bool           `json:"ipv6,omitempty"` // false when turned off; absent when on
+	IPv6AllowULA  bool            `json:"ipv6_allow_ula,omitempty"`
 	TUNStack      string          `json:"tun_stack,omitempty"`
 	TUNMTU        int             `json:"tun_mtu,omitempty"`
 	TUNStrict     *bool           `json:"tun_strict_route,omitempty"` // false when turned off; absent when on

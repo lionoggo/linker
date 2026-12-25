@@ -158,6 +158,15 @@ func (f *filtered) SupportsNamedDNS() bool {
 	return ok && c.SupportsNamedDNS()
 }
 
+// SupportsIPv6ULA passes the core's public-IPv6 DNS filter capability on to
+// the daemon (remote.Handler serves it at /info).
+func (f *filtered) SupportsIPv6ULA() bool {
+	c, ok := f.Core.(core.IPv6ULACapability)
+	return ok && c.SupportsIPv6ULA()
+}
+
+var _ core.IPv6ULACapability = (*filtered)(nil)
+
 // SetLogSink passes the core's log lines on (remote.Handler serves them
 // at /logs), when the core has any.
 func (f *filtered) SetLogSink(fn func(core.LogLine)) {

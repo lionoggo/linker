@@ -17,19 +17,23 @@ const (
 	DNSStepIPCheck = "ip-check" // direct resolver; real answer only if an IP rule covers it
 	DNSStepFakeIP  = "fake-ip"  // a fake IP; the line resolves the name
 	DNSStepFinal   = "final"    // the final resolver
+	DNSStepIPv6Off = "ipv6-off" // IPv6 is off: an empty AAAA answer, nobody asked
 )
 
 // Reason codes. ReasonArgs keys are given after each.
 const (
-	DNSReasonHosts      = "hosts"       // key
-	DNSReasonHostsEmpty = "hosts-empty" // key, type: the entry has no records of the type
-	DNSReasonAlias      = "alias"       // key, alias
-	DNSReasonPolicy     = "policy"      // match
-	DNSReasonLocal      = "local"       // suffix
-	DNSReasonDirectRule = "direct-rule" // rule
-	DNSReasonIPCheck    = "ip-check"    // rule
+	DNSReasonHosts      = "hosts"          // key
+	DNSReasonHostsEmpty = "hosts-empty"    // key, type: the entry has no records of the type
+	DNSReasonAlias      = "alias"          // key, alias
+	DNSReasonPolicy     = "policy"         // match
+	DNSReasonLocal      = "local"          // suffix
+	DNSReasonFakeFilter = "fake-ip-filter" // entry
+	DNSReasonDirectRule = "direct-rule"    // rule
+	DNSReasonIPCheck    = "ip-check"       // rule
 	DNSReasonFakeIP     = "fake-ip"
 	DNSReasonFinal      = "final" // server: direct or remote
+	DNSReasonIPv6Off    = "ipv6-off"
+	DNSReasonIPv6ULA    = "ipv6-ula" // ipv6_allow_ula: only a non-public direct answer is kept
 )
 
 // DNSExplanation says how Linker's DNS would answer a query.
@@ -39,7 +43,8 @@ type DNSExplanation struct {
 	// Step is which part of the DNS settings decides (DNSStep*).
 	Step string `json:"step"`
 	// Server is the resolver asked: "hosts", "direct", "remote",
-	// "fake-ip", a dns.policy address or a named resolver.
+	// "fake-ip", a dns.policy address, a named resolver, or "none" (an
+	// empty answer without asking).
 	Server string `json:"server"`
 	// Address is the resolver's address as configured, when there is one.
 	Address string `json:"address,omitempty"`
@@ -104,10 +109,22 @@ func ExplainDNS(r *profile.Resolved, name, qtype string) (*DNSExplanation, error
 		return ex
 	}
 
+	// With IPv6 off, AAAA is answered empty; ipv6_allow_ula keeps the
+	// non-public addresses.
+	noIPv6 := func() *DNSExplanation {
+		ex.Step, ex.Server = DNSStepIPv6Off, "none"
+		reason(DNSReasonIPv6Off, "IPv6 is off, so the AAAA answer is empty")
+		return withAlias(ex)
+	}
+	aaaaOff := qtype == "AAAA" && r.IPv6Off()
+
 	if h, ok := profile.LookupHost(r.Hosts, name); ok {
 		if h.Alias == "" {
 			ex.Step, ex.Server, ex.Match = DNSStepHosts, "hosts", h.Key
 			for _, ip := range h.IPs {
+				if aaaaOff && profile.IsPublicIPv6(ip) {
+					continue // left out of the answer
+				}
 				if (qtype == "A" && ip.Is4()) || (qtype == "AAAA" && !ip.Is4()) {
 					ex.Hosts = append(ex.Hosts, ip.String())
 				}
@@ -120,11 +137,19 @@ func ExplainDNS(r *profile.Resolved, name, qtype string) (*DNSExplanation, error
 			return ex, nil
 		}
 		ex.Alias = h.Alias
+		if fake && aaaaOff {
+			ex.Match = h.Key
+			return noIPv6(), nil
+		}
 		if fake && addrQuery {
 			ex.Step, ex.Server, ex.Match, ex.FakeIP = DNSStepAlias, "fake-ip", h.Key, true
 			reason(DNSReasonAlias, fmt.Sprintf("dns.hosts maps %s to %s: the app gets a fake IP and connections go to %s", h.Key, h.Alias, h.Alias), "key", h.Key, "alias", h.Alias)
 			return ex, nil
 		}
+	}
+
+	if aaaaOff && !r.IPv6AllowULA {
+		return noIPv6(), nil
 	}
 
 	for _, pol := range r.DNS.Policy {
@@ -163,6 +188,31 @@ func ExplainDNS(r *profile.Resolved, name, qtype string) (*DNSExplanation, error
 			}
 		}
 	}
+	if fake {
+		for _, e := range r.FakeIPFilter {
+			f, ok := profile.ParseFakeIPFilter(e)
+			if !ok {
+				continue
+			}
+			hit := false
+			switch f.Kind {
+			case profile.FakeIPFilterExact:
+				hit = name == f.Value
+			case profile.FakeIPFilterSuffix:
+				hit = hasSuffix(name, f.Value)
+			case profile.FakeIPFilterSub:
+				hit = strings.HasSuffix(name, "."+f.Value)
+			case profile.FakeIPFilterOne:
+				label, ok := strings.CutSuffix(name, "."+f.Value)
+				hit = ok && label != "" && !strings.Contains(label, ".")
+			default:
+				ex.Uncertain = append(ex.Uncertain, "fake_ip_filter "+e+" (needs rule-set data)")
+			}
+			if hit {
+				return withAlias(direct(DNSStepDirect, e, DNSReasonFakeFilter, "fake_ip_filter keeps its real address, so the direct resolver answers", "entry", e)), nil
+			}
+		}
+	}
 	server, addr, via := remoteServer(r)
 	if (server == "remote" || fake) && r.Mode == profile.ModeRule {
 		for _, rule := range r.Rules {
@@ -178,6 +228,13 @@ func ExplainDNS(r *profile.Resolved, name, qtype string) (*DNSExplanation, error
 				ex.Uncertain = append(ex.Uncertain, rule.Line+" (needs rule-set data)")
 			}
 		}
+	}
+	if fake && aaaaOff && r.Mode == profile.ModeGlobal {
+		return noIPv6(), nil // nobody is asked: the name goes to the line
+	}
+	if fake && aaaaOff {
+		return withAlias(direct(DNSStepIPCheck, "", DNSReasonIPv6ULA,
+			"IPv6 is off except private addresses: the direct resolver is asked, and only a private (ULA) address is kept; otherwise the answer is empty")), nil
 	}
 	if fake && addrQuery {
 		if r.Mode == profile.ModeRule {

@@ -95,6 +95,8 @@ export default function Backups() {
         return t("backup.msg.cache_failed", { name });
       case "proxy_failed":
         return t("backup.msg.proxy_failed", { name });
+      case "helper":
+        return t("backup.msg.helper");
       case "module_no_address":
         return t("backup.msg.module_no_address", { name });
       case "missing_credentials":

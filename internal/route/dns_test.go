@@ -86,3 +86,45 @@ func TestExplainDNS(t *testing.T) {
 		t.Fatal("an IP address should be refused")
 	}
 }
+
+// With IPv6 off, AAAA explanations follow the compiled config: empty, or
+// (ipv6_allow_ula) only the direct resolver's non-public addresses.
+func TestExplainDNSIPv6Off(t *testing.T) {
+	base := strings.Replace(dnsBase, "    old.test: new.test\n", "    old.test: new.test\n    six.test: [\"2606:4700::1\", \"fd12::1\"]\n    pub.test: \"2606:4700::1\"\n", 1)
+	const off, ula = "ipv6: false\n", "ipv6: false\nipv6_allow_ula: true\n"
+	const filter = "fake_ip_filter: [\"+.filter.test\", \"*.one.test\", \".sub.test\"]\n"
+	for _, c := range []struct {
+		extra, name, qtype   string
+		step, server, reason string
+		fake                 bool
+	}{
+		{ula + "tun: true\n", "other.test", "AAAA", DNSStepIPCheck, "direct", DNSReasonIPv6ULA, false},
+		{ula + "tun: true\n", "old.test", "AAAA", DNSStepIPv6Off, "none", DNSReasonIPv6Off, false},
+		{ula + "tun: true\n", "old.test", "A", DNSStepAlias, "fake-ip", DNSReasonAlias, true},
+		{ula + "tun: true\n", "corp.example", "AAAA", DNSStepPolicy, "10.0.0.53", DNSReasonPolicy, false},
+		{ula + "tun: true\nmode: global\n", "other.test", "AAAA", DNSStepIPv6Off, "none", DNSReasonIPv6Off, false},
+		{ula + "tun: true\nmode: global\n" + filter, "git.filter.test", "AAAA", DNSStepDirect, "direct", DNSReasonFakeFilter, false},
+		{ula + "tun: true\n" + filter, "filter.test", "A", DNSStepDirect, "direct", DNSReasonFakeFilter, false},
+		{ula + "tun: true\n" + filter, "a.one.test", "AAAA", DNSStepDirect, "direct", DNSReasonFakeFilter, false},
+		{ula + "tun: true\n" + filter, "a.b.one.test", "AAAA", DNSStepIPCheck, "direct", DNSReasonIPv6ULA, false},
+		{ula + "tun: true\n" + filter, "sub.test", "AAAA", DNSStepIPCheck, "direct", DNSReasonIPv6ULA, false},
+		{ula + filter, "git.filter.test", "AAAA", DNSStepFinal, "remote", DNSReasonFinal, false},
+		{ula, "other.test", "AAAA", DNSStepFinal, "remote", DNSReasonFinal, false},
+		{ula, "pub.test", "AAAA", DNSStepHosts, "hosts", DNSReasonHostsEmpty, false},
+		{ula, "six.test", "AAAA", DNSStepHosts, "hosts", DNSReasonHosts, false},
+		{off + "tun: true\n", "other.test", "AAAA", DNSStepIPv6Off, "none", DNSReasonIPv6Off, false},
+		{off, "corp.example", "AAAA", DNSStepIPv6Off, "none", DNSReasonIPv6Off, false},
+		{"ipv6_allow_ula: true\ntun: true\n", "old.test", "AAAA", DNSStepAlias, "fake-ip", DNSReasonAlias, true},
+	} {
+		ex, err := ExplainDNS(resolved(t, c.extra+base), c.name, c.qtype)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ex.Step != c.step || ex.Server != c.server || ex.ReasonCode != c.reason || ex.FakeIP != c.fake {
+			t.Errorf("%q %s %s = %+v", c.extra, c.name, c.qtype, ex)
+		}
+		if strings.Contains(strings.Join(ex.Hosts, " "), "2606:") {
+			t.Errorf("%s lists a public address the core leaves out: %v", c.name, ex.Hosts)
+		}
+	}
+}

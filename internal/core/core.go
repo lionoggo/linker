@@ -18,6 +18,14 @@ type NamedDNSCapability interface {
 	SupportsNamedDNS() bool
 }
 
+// IPv6ULACapability is advertised by cores that filter public IPv6 DNS
+// answers for the compiled ipv6_allow_ula shape (prefer_ipv4 plus the
+// public IPv6 reject rule). An older Helper lacks it and would accept the
+// config without filtering.
+type IPv6ULACapability interface {
+	SupportsIPv6ULA() bool
+}
+
 // DNSReloadSuspender closes listeners without undoing an enhanced-mode
 // DNS takeover after a failed named DNS configuration replacement.
 type DNSReloadSuspender interface {

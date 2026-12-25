@@ -64,7 +64,7 @@ func (s *Service) Diagnostics() api.Diagnostics {
 	}
 	d.Settings = api.DiagSettings{
 		Listen: p.Listen, BrowserListen: p.BrowserListen, SOCKSListen: p.SOCKSListen, HTTPListen: p.HTTPListen,
-		IPv6: p.IPv6, TUNStack: p.TUNStack, TUNMTU: p.TUNMTU, TUNStrict: p.TUNStrictRoute, AllowLAN: p.AllowLAN, WebPassword: len(readWebPassword(s.home)) > 0,
+		IPv6: p.IPv6, IPv6AllowULA: p.IPv6AllowULA, TUNStack: p.TUNStack, TUNMTU: p.TUNMTU, TUNStrict: p.TUNStrictRoute, AllowLAN: p.AllowLAN, WebPassword: len(readWebPassword(s.home)) > 0,
 		TestURL: clean(maskLogURL(p.TestURL)), FakeIP: p.FakeIP,
 		DNSRemote: dnsURL(p.DNS.Remote), DNSDirect: dnsURL(p.DNS.Direct), DNSHosts: len(p.DNS.Hosts), DNSPolicy: len(p.DNS.Policy),
 		LogLevel: s.logLevel(),

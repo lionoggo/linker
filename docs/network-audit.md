@@ -194,6 +194,15 @@ compiler/core validation, and CLI/API/MCP integration. No test rewrites the user
 real DNS or route table. Live read-only inspection and production WebKit rendering
 can be checked without changing the network.
 
+The IPv6 policy has its own offline coverage: with `ipv6: false` and
+`ipv6_allow_ula: true`, a local DNS upstream returns mixed public/ULA answers and
+the core keeps only non-public IPv6, turns an all-public answer into NODATA with
+a cacheable negative SOA, keeps the public IPv6 reject rule and leaves
+`ipv6: true` untouched; the compiled config keeps the TUN's IPv6 address and
+route exclusions, drops public IPv6 from `dns.hosts`, turns Fake IPv6 off, and
+an older Linker Helper without the filter capability is refused in enhanced
+mode. Diagnostics report `ipv6_allow_ula` alongside `ipv6`.
+
 Before claiming Tailscale coexistence, run a separate two-device matrix: ordinary
 tailnet, MagicDNS, accepted subnet routes and exit-node refusal/explicit warning;
 both startup orders; Linker off/system-proxy/enhanced modes; IPv4/IPv6; sleep/wake;

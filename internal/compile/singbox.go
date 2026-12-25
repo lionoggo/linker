@@ -330,6 +330,9 @@ func (c *compiler) warn(format string, a ...any) {
 
 func (c *compiler) run() (*Result, error) {
 	r := c.r
+	if r.IPv6AllowULA && c.ipv6Off() && !c.allowULA() {
+		c.warn("ipv6_allow_ula has no effect: this system has no IPv6, so enhanced mode runs with IPv6 off")
+	}
 	c.protectedDNSOutbounds = r.DNSDetourPolicies()
 	var outbounds, endpoints []any
 	for _, n := range r.Nodes {
@@ -828,6 +831,9 @@ func (c *compiler) route() (obj, error) {
 		m := hostMatcher(hosts...)
 		m["action"] = "resolve"
 		rules = append(rules, m)
+		if c.allowULA() {
+			rules = append(rules, dropMixedULA(nil, obj{}))
+		}
 	}
 	// dns.policy names going DIRECT are looked up through their servers
 	// (policyResolve); add appends that lookup when there is one.
@@ -1073,6 +1079,9 @@ func (c *compiler) route() (obj, error) {
 				lookup["invert"] = true
 			}
 			rules = append(rules, lookup)
+			if c.allowULA() {
+				rules = append(rules, dropMixedULA(nil, obj{}))
+			}
 			resolved = true
 		}
 		if rule.Policy == profile.PolicyDirect {
@@ -1248,9 +1257,17 @@ func (c *compiler) dns() (obj, error) {
 		final = TagDNSRemote
 	}
 	fake := r.UsesFakeIP()
+	fakeIPv6 := !c.opt.TUNIPv4Only && !c.ipv6Off()
+	// With ipv6_allow_ula, Fake IPv6 is off and AAAA queries stay real:
+	// a fake IPv6 address would hide a direct (or ULA) destination from IP
+	// rules, and fc00::/18 overlaps the real ULA range.
+	fakeTypes := []string{"A", "AAAA"}
+	if c.allowULA() {
+		fakeTypes = []string{"A"}
+	}
 	if fake {
 		fs := obj{"type": "fakeip", "tag": TagDNSFake, "inet4_range": FakeIPv4}
-		if !c.opt.TUNIPv4Only && !c.ipv6Off() {
+		if fakeIPv6 {
 			fs["inet6_range"] = FakeIPv6
 		}
 		servers = append(servers, fs)
@@ -1273,7 +1290,8 @@ func (c *compiler) dns() (obj, error) {
 	//  3. local names, then names rules send direct: the direct resolver;
 	//  4. IP rules: the direct resolver's answer when it falls under one;
 	//  5. fake IPs (enhanced mode), else the final resolver.
-	rules := hostsDNSRules(r.Hosts)
+	rules := c.hostsDNSRules()
+	c.warnHostsPublicIPv6()
 	if r.Tailscale != nil {
 		// The tailnet's MagicDNS names: real tailnet addresses, never fake.
 		rules = append(rules, obj{"preferred_by": []string{TagDNSTailnet}, "server": TagDNSTailnet})
@@ -1284,8 +1302,16 @@ func (c *compiler) dns() (obj, error) {
 		// alias target.
 		for _, g := range aliasGroups(r.Hosts) {
 			m := hostMatcher(g.entries...)
-			m["query_type"], m["server"], m["rewrite_ttl"] = []string{"A", "AAAA"}, TagDNSFake, fakeIPTTL
+			m["query_type"], m["server"], m["rewrite_ttl"] = fakeTypes, TagDNSFake, fakeIPTTL
 			rules = append(rules, m)
+			if c.allowULA() {
+				// No fake IPv6 here: answer AAAA empty, so the alias name
+				// does not reach an upstream server, whose real address
+				// would bypass the alias.
+				m := hostMatcher(g.entries...)
+				m["query_type"], m["action"] = []string{"AAAA"}, "predefined"
+				rules = append(rules, m)
+			}
 		}
 	}
 	rules = append(rules, policy...)
@@ -1319,6 +1345,7 @@ func (c *compiler) dns() (obj, error) {
 		// proxied names are resolved on the far side. (The route has no
 		// resolve step in this mode: it would send the proxy the local,
 		// possibly poisoned, answer.)
+		evaluated := false
 		if r.Mode == profile.ModeRule {
 			var byIP []any
 			for _, rule := range r.Rules {
@@ -1329,8 +1356,15 @@ func (c *compiler) dns() (obj, error) {
 				}
 			}
 			if len(byIP) > 0 {
-				evaluate := obj{"query_type": []string{"A", "AAAA"}, "action": "evaluate", "server": TagDNSDirect}
-				rules = append(append(rules, evaluate), byIP...)
+				rules = append(rules, obj{"query_type": []string{"A", "AAAA"}, "action": "evaluate", "server": TagDNSDirect})
+				if c.allowULA() {
+					// "::" and "::1" are how a DNS server blocks a name, not
+					// an address of it: GEOIP,private must not hand them to
+					// the app, which would connect to this computer.
+					rules = append(rules, obj{"query_type": []string{"AAAA"}, "match_response": true, "ip_cidr": []string{"::/127"}, "action": "predefined"})
+				}
+				rules = append(rules, byIP...)
+				evaluated = true
 			}
 		}
 		if r.Tailscale != nil {
@@ -1338,13 +1372,40 @@ func (c *compiler) dns() (obj, error) {
 			// a fake address means nothing on their side.
 			rules = append(rules, obj{"inbound": []string{c.tailnetTag()}, "query_type": []string{"A", "AAAA"}, "server": final})
 		}
-		rules = append(rules, obj{"query_type": []string{"A", "AAAA"}, "server": TagDNSFake, "rewrite_ttl": fakeIPTTL})
+		if c.allowULA() {
+			// AAAA has no fake answer here. Ask the direct resolver only (the
+			// evaluated answer above, when IP rules asked it already), keep a
+			// ULA whether or not an IP rule covers it, and answer anything
+			// else empty (public addresses, and the loopback or unspecified
+			// ones that blocking DNS servers give): a proxied name is not looked up
+			// again at the final resolver. In global mode nothing asks: every
+			// name goes to the line, and must not reach the local network's
+			// DNS server; dns.policy, fake_ip_filter and local names, matched
+			// above, still get real answers.
+			aaaa := []string{"AAAA"}
+			if r.Mode != profile.ModeGlobal {
+				if !evaluated {
+					rules = append(rules, obj{"query_type": aaaa, "action": "evaluate", "server": TagDNSDirect})
+				}
+				rules = append(rules, obj{"query_type": aaaa, "match_response": true, "ip_cidr": []string{"fc00::/7"}, "action": "respond"})
+			}
+			rules = append(rules, obj{"query_type": aaaa, "action": "predefined"})
+		}
+		rules = append(rules, obj{"query_type": fakeTypes, "server": TagDNSFake, "rewrite_ttl": fakeIPTTL})
 	}
 	strategy := "prefer_ipv4"
-	if c.ipv6Off() {
+	if c.ipv6Off() && !c.allowULA() {
 		strategy = "ipv4_only"
 	}
 	dns := obj{"servers": servers, "final": final, "strategy": strategy}
+	if fake && c.allowULA() {
+		// Apps connect to a real ULA, not to a fake IP that carries the
+		// name. Remember which name each answer was for, so domain rules
+		// apply to protocols that name no host (SSH, databases) too. The
+		// core keeps one name per address, the last one looked up, and
+		// cannot be told to do so for ULA only (docs/profile.md).
+		dns["reverse_mapping"] = true
+	}
 	if len(rules) > 0 {
 		dns["rules"] = rules
 	}
@@ -1899,3 +1960,47 @@ func (c *compiler) fakeIPFilterRules() []any {
 // ipv6Off: IPv6 is turned off here. The phone apps have no IPv6 switch,
 // so ipv6: false (from a restored backup, say) does not apply there.
 func (c *compiler) ipv6Off() bool { return c.r.IPv6Off() && !c.mobile() }
+
+// allowULA: IPv6 is off but non-public IPv6 (ULA) stays allowed; not in
+// enhanced mode or for a gateway on a system without IPv6, where there is
+// none to allow and plain IPv6 off applies. The
+// embedded core reads the compiled shape (prefer_ipv4 plus the public IPv6
+// reject rule) to filter public AAAA answers; keep the two in step.
+func (c *compiler) allowULA() bool {
+	return c.r.IPv6AllowULA && c.ipv6Off() && !(c.opt.TUNIPv4Only && (c.r.TUN || c.r.GatewayOn()))
+}
+
+// publicIPv4 is every public IPv4 range: the complement of the private,
+// shared (100.64.0.0/10, tailnets), loopback, link-local, multicast and
+// reserved ones.
+var publicIPv4 = []string{
+	"1.0.0.0/8", "2.0.0.0/7", "4.0.0.0/6", "8.0.0.0/7", "11.0.0.0/8", "12.0.0.0/6", "16.0.0.0/4", "32.0.0.0/3",
+	"64.0.0.0/3", "96.0.0.0/6", "100.0.0.0/10", "100.128.0.0/9", "101.0.0.0/8", "102.0.0.0/7", "104.0.0.0/5", "112.0.0.0/5", "120.0.0.0/6", "124.0.0.0/7", "126.0.0.0/8",
+	"128.0.0.0/3", "160.0.0.0/5", "168.0.0.0/8", "169.0.0.0/9", "169.128.0.0/10", "169.192.0.0/11", "169.224.0.0/12",
+	"169.240.0.0/13", "169.248.0.0/14", "169.252.0.0/15", "169.255.0.0/16", "170.0.0.0/7",
+	"172.0.0.0/12", "172.32.0.0/11", "172.64.0.0/10", "172.128.0.0/9", "173.0.0.0/8", "174.0.0.0/7", "176.0.0.0/4",
+	"192.0.0.0/9", "192.128.0.0/11", "192.160.0.0/13", "192.169.0.0/16", "192.170.0.0/15", "192.172.0.0/14",
+	"192.176.0.0/12", "192.192.0.0/10", "193.0.0.0/8", "194.0.0.0/7", "196.0.0.0/6", "200.0.0.0/5", "208.0.0.0/4",
+}
+
+// nonPublicIPv6 is what ip_is_private matches, and the core's DNS filter
+// keeps, among IPv6 addresses.
+var nonPublicIPv6 = []string{"fc00::/7", "fe80::/10", "ff00::/8", "::/127"}
+
+// dropMixedULA follows a resolve step (lookup is a fresh copy of its action
+// and server) with ipv6_allow_ula on. An IP rule matches when any address
+// does, so for a name with both a public IPv4 address and a non-public IPv6
+// one, a rule meant for the internal network would send the public address
+// direct, past the proxy. Such a name keeps its IPv4 addresses only and goes
+// by the rules as it does without ipv6_allow_ula. cond limits it (nil: every
+// connection).
+func dropMixedULA(cond any, lookup obj) obj {
+	var parts []any
+	if cond != nil {
+		parts = append(parts, clone(cond))
+	}
+	lookup["type"], lookup["mode"] = "logical", "and"
+	lookup["rules"] = append(parts, obj{"ip_cidr": nonPublicIPv6}, obj{"ip_cidr": publicIPv4})
+	lookup["action"], lookup["strategy"] = "resolve", "ipv4_only"
+	return lookup
+}

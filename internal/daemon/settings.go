@@ -25,7 +25,7 @@ func (s *Service) Settings() api.Settings {
 		TUNPreserveTailscale: &p.TUNPreserveTailscale,
 		Listen:               p.Listen, AllowLAN: p.AllowLAN, BrowserListen: p.BrowserListen, TestURL: p.TestURL,
 		SOCKSListen: ptrTo(p.SOCKSListen), HTTPListen: ptrTo(p.HTTPListen),
-		IPv6: ptrTo(!p.IPv6Off()), TUNStack: ptrTo(cmp.Or(p.TUNStack, profile.TUNStackMixed)), TUNMTU: ptrTo(p.TUNMTU),
+		IPv6: ptrTo(!p.IPv6Off()), IPv6AllowULA: ptrTo(p.IPv6AllowULA), TUNStack: ptrTo(cmp.Or(p.TUNStack, profile.TUNStackMixed)), TUNMTU: ptrTo(p.TUNMTU),
 		TUNStrictRoute: ptrTo(p.TUNStrictRoute == nil || *p.TUNStrictRoute), FakeIPFilter: ptrTo(append([]string{}, p.FakeIPFilter...)),
 		DNSRemote: append([]string{}, p.DNS.Remote...), DNSDirect: append([]string{}, p.DNS.Direct...),
 		DNSHosts: map[string]profile.HostValue{}, DNSPolicy: append([]profile.DNSPolicy{}, p.DNS.Policy...),
@@ -221,7 +221,7 @@ func (s *Service) PatchSettings(p api.SettingsPatch) (api.Change, error) {
 	if p.HTTPListen != nil {
 		req.HTTPListen = p.HTTPListen
 	}
-	req.IPv6, req.TUNStack, req.TUNMTU, req.TUNStrictRoute = p.IPv6, p.TUNStack, p.TUNMTU, p.TUNStrictRoute
+	req.IPv6, req.IPv6AllowULA, req.TUNStack, req.TUNMTU, req.TUNStrictRoute = p.IPv6, p.IPv6AllowULA, p.TUNStack, p.TUNMTU, p.TUNStrictRoute
 	req.FakeIPFilter = p.FakeIPFilter
 	if p.TestURL != nil {
 		req.TestURL = *p.TestURL
@@ -441,6 +441,9 @@ func (s *Service) setSettings(req api.Settings) (api.Change, error) {
 			p.IPv6 = ptrTo(false)
 		}
 	}
+	if req.IPv6AllowULA != nil {
+		p.IPv6AllowULA = *req.IPv6AllowULA
+	}
 	if req.TUNStack != nil {
 		p.TUNStack = strings.TrimSpace(*req.TUNStack)
 		if p.TUNStack == profile.TUNStackMixed {
@@ -545,7 +548,7 @@ func (s *Service) setSettings(req api.Settings) (api.Change, error) {
 	)
 	if p.TUNPreserveTailscale == s.prof.TUNPreserveTailscale && p.Listen == s.prof.Listen && p.AllowLAN == s.prof.AllowLAN && p.BrowserListen == s.prof.BrowserListen &&
 		p.SOCKSListen == s.prof.SOCKSListen && p.HTTPListen == s.prof.HTTPListen &&
-		p.IPv6Off() == s.prof.IPv6Off() && slices.Equal(p.FakeIPFilter, s.prof.FakeIPFilter) &&
+		p.IPv6Off() == s.prof.IPv6Off() && p.IPv6AllowULA == s.prof.IPv6AllowULA && slices.Equal(p.FakeIPFilter, s.prof.FakeIPFilter) &&
 		cmp.Or(p.TUNStack, profile.TUNStackMixed) == cmp.Or(s.prof.TUNStack, profile.TUNStackMixed) &&
 		p.TUNMTU == s.prof.TUNMTU && tunStrictRoute(p) == tunStrictRoute(s.prof) &&
 		p.TestURL == s.prof.TestURL && strings.Join(p.DNS.Remote, ",") == strings.Join(s.prof.DNS.Remote, ",") &&

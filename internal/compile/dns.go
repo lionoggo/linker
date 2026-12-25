@@ -162,9 +162,10 @@ func splitHosts(entries []profile.HostEntry) []profile.HostEntry {
 
 // hostsDNSRules answer hosts names with their addresses (predefined
 // answers): A and AAAA from the entry, an empty answer for any other
-// type, so a mapped name never reaches an upstream server.
-func hostsDNSRules(entries []profile.HostEntry) []any {
-	all := ipHosts(entries)
+// type, so a mapped name never reaches an upstream server. That holds for
+// a name whose addresses the IPv6 policy leaves out too: its answer is empty.
+func (c *compiler) hostsDNSRules() []any {
+	all := ipHosts(c.r.Hosts)
 	if len(all) == 0 {
 		return nil // aliases: connections are redirected, see route()
 	}
@@ -173,7 +174,7 @@ func hostsDNSRules(entries []profile.HostEntry) []any {
 		for _, fam := range []struct {
 			typ string
 			ips []netip.Addr
-		}{{"A", e.IPv4()}, {"AAAA", e.IPv6()}} {
+		}{{"A", e.IPv4()}, {"AAAA", c.hostIPv6(e)}} {
 			r := hostMatcher(e)
 			r["query_type"] = []string{fam.typ}
 			r["action"] = "predefined"
@@ -226,6 +227,42 @@ func ipHosts(entries []profile.HostEntry) []profile.HostEntry {
 		}
 	}
 	return out
+}
+
+// hostIPv6 is the entry's IPv6 addresses an answer may carry. dns.hosts
+// answers are predefined and never pass through the core's DNS filter, so
+// with IPv6 off the public ones are left out here. Only the answer shrinks:
+// the entry keeps matching its names, so they are not looked up elsewhere.
+func (c *compiler) hostIPv6(e profile.HostEntry) []netip.Addr {
+	ips := e.IPv6()
+	if !c.ipv6Off() {
+		return ips
+	}
+	var kept []netip.Addr
+	for _, ip := range ips {
+		if !profile.IsPublicIPv6(ip) {
+			kept = append(kept, ip)
+		}
+	}
+	return kept
+}
+
+// warnHostsPublicIPv6 says how many dns.hosts addresses hostIPv6 leaves out.
+func (c *compiler) warnHostsPublicIPv6() {
+	if !c.ipv6Off() {
+		return
+	}
+	n := 0
+	for _, e := range c.r.Hosts {
+		for _, ip := range e.IPs {
+			if profile.IsPublicIPv6(ip) {
+				n++
+			}
+		}
+	}
+	if n > 0 {
+		c.warn("dns.hosts: %d public IPv6 address(es) ignored while IPv6 is off", n)
+	}
 }
 
 // withAliases precedes a route rule with one copy per alias target that
@@ -410,7 +447,7 @@ func (c *compiler) namedPolicyResolves() []any {
 		if m == nil {
 			return
 		}
-		parts := []any{m, noDestinationIP(), obj{"network": []string{"tcp", "udp"}}}
+		parts := []any{m, obj{"network": []string{"tcp", "udp"}}}
 		if len(c.r.Hosts) > 0 {
 			skipHosts := hostMatcher(c.r.Hosts...)
 			skipHosts["invert"] = true
@@ -420,9 +457,15 @@ func (c *compiler) namedPolicyResolves() []any {
 			skip["invert"] = true
 			parts = append(parts, skip)
 		}
-		r := obj{"type": "logical", "mode": "and", "rules": parts, "action": "resolve"}
+		unresolved := append([]any{m, noDestinationIP()}, parts[1:]...)
+		r := obj{"type": "logical", "mode": "and", "rules": unresolved, "action": "resolve"}
 		namedDNSOptions(r, resolver)
 		rules = append(rules, r)
+		if c.allowULA() {
+			again := obj{}
+			namedDNSOptions(again, resolver)
+			rules = append(rules, dropMixedULA(obj{"type": "logical", "mode": "and", "rules": parts}, again))
+		}
 		earlier = append(earlier, next...)
 		next = nil
 	}
