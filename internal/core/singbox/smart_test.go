@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -92,16 +93,31 @@ rules:
 	g := waitFor("both tested", func(g core.GroupState) bool {
 		return (g.Now == "A" || g.Now == "B") && g.Scores["A"].Samples > 0 && g.Scores["B"].Samples > 0
 	})
-	cur, other := g.Now, map[string]string{"A": "B", "B": "A"}[g.Now]
-	if g.Type != "smart" || g.LastSwitch == nil || g.LastSwitch.From != "" || g.LastSwitch.To != cur || g.Scores[cur].Score <= 0 || g.Scores[cur].SuccessRate != 1 || g.Scores[cur].Down {
-		t.Fatalf("start: %+v (switch %+v)", g, g.LastSwitch)
-	}
 	b, err := c.running()
 	if err != nil {
 		t.Fatal(err)
 	}
 	ob, _ := b.Outbound().Outbound("Smart")
 	sm := ob.(*smart)
+	// Real connections are samples too, so both members can have one while
+	// the first health check is still running. Let that round finish: if it
+	// ran on past the stop below, its failed test would take the member down
+	// before any request reached it.
+	waitFor("the first check done", func(core.GroupState) bool {
+		sm.mu.Lock()
+		defer sm.mu.Unlock()
+		for i := range sm.members {
+			if !slices.ContainsFunc(sm.hist[i].results, func(r smartResult) bool { return r.test }) {
+				return false
+			}
+		}
+		return !sm.checking
+	})
+	g = state()
+	cur, other := g.Now, map[string]string{"A": "B", "B": "A"}[g.Now]
+	if g.Type != "smart" || g.LastSwitch == nil || g.LastSwitch.From != "" || g.LastSwitch.To != cur || g.Scores[cur].Score <= 0 || g.Scores[cur].SuccessRate != 1 || g.Scores[cur].Down {
+		t.Fatalf("start: %+v (switch %+v)", g, g.LastSwitch)
+	}
 	// The backend's destination keeps its own member: requests sent before
 	// the first check decided raced, and the winner may be the other one.
 	// Stop the member it is on; that is the one whose failures it sees.
