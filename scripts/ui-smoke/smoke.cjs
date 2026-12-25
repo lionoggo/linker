@@ -2131,6 +2131,30 @@ async function interactions(browser, base, api, shots) {
       await until(async () => (await api("GET", "/v1/notifications")).settings.failover === false, "failover off again");
     });
 
+    // A closed or hidden window must not keep asking: in the app a request
+    // nobody answers is kept for good.
+    await step(page, problems, shots, "Notifications: a hidden page does not ask, and catches up once shown", async () => {
+      let looks = 0;
+      const count = (r) => new URL(r.url()).pathname === "/v1/notifications" && looks++;
+      const visibility = (state) => page.evaluate((s) => {
+        Object.defineProperty(document, "visibilityState", { configurable: true, get: () => s });
+        document.dispatchEvent(new Event("visibilitychange"));
+      }, state);
+      page.on("request", count);
+      try {
+        await visibility("hidden");
+        looks = 0;
+        await sleep(11000);
+        if (looks) throw new Error(`the hidden page asked for notifications ${looks} times`);
+        await visibility("visible");
+        await sleep(1000);
+        if (!looks) throw new Error("the page did not look once shown again");
+      } finally {
+        page.off("request", count);
+        await page.evaluate(() => delete document.visibilityState);
+      }
+    });
+
     await step(page, problems, shots, "Settings › Advanced network: folded by default; a SOCKS port saves, a clash is refused in words, empty turns it off", async () => {
       await go("settings");
       const adv = page.locator("[data-advanced-network]");

@@ -1094,7 +1094,7 @@ export const api = {
   clashLinks: () => call<{ supported: boolean; on: boolean }>("GET", "/v1/app/clash-links", undefined, 3000).catch(() => null),
   setClashLinks: (on: boolean) => call<{ supported: boolean; on: boolean }>("PUT", "/v1/app/clash-links", { on }),
   // Notifications (docs/api.md): switches by kind, and the recent ones after since.
-  notifications: (since = 0) => call<Notifications>("GET", `/v1/notifications?since=${since}`),
+  notifications: (since = 0) => call<Notifications>("GET", `/v1/notifications?since=${since}`, undefined, 10_000),
   setNotifications: (settings: Record<string, boolean>) => call<Notifications>("PATCH", "/v1/notifications", { settings }),
   // In the app only: ask the system for permission to notify (macOS asks once).
   authorizeNotifications: () => call<{ authorized: boolean }>("POST", "/v1/app/notifications/authorize").catch(() => null),
