@@ -66,6 +66,22 @@ fails when a pair drops below its threshold and prints this table with
 component puts `text-accent` on an accent tint (use `text-accent-ink`), and
 checks that the dark ink and hover are the dark accent as before.
 
+## Status colours
+
+Green, amber and red say how things are, often as text, so they are not part
+of the accent choice and keep 4.5:1 on the panel, the page, the sidebar and
+their own tint at 15%.
+
+| Token | Light mode (RGB) | Dark mode (RGB) |
+| --- | --- | --- |
+| `--good` | 45 112 73 | 132 186 150 |
+| `--warn` | 135 91 18 | 218 182 118 |
+| `--bad` | 166 62 52 | 222 136 124 |
+
+The light tones were lighter before (good 92 150 112, warn 190 146 80, bad
+192 98 88), which fell below 4.5:1 on white. Dark mode is unchanged.
+`TestStatusContrast` in the same test file checks them.
+
 ## Where the choice is kept
 
 The accent colour is a preference of this computer, so Linker keeps it in its

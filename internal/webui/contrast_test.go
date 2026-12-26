@@ -238,3 +238,36 @@ func TestNoAccentTextOnAccentTint(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// The status colours (text-good, text-warn, text-bad) are read as text:
+// 4.5:1 on the panel, the page, the sidebar and their own faint tint
+// (a badge or notice with bg-warn/10 or /15).
+func TestStatusContrast(t *testing.T) {
+	b, err := os.ReadFile(filepath.Join("..", "..", "web", "src", "index.css"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var tab strings.Builder
+	tab.WriteString("| Colour | Theme | on panel | on page | on sidebar | on its tint |\n| --- | --- | --- | --- | --- | --- |\n")
+	f := func(v float64) string { return fmt.Sprintf("%.2f", math.Floor(v*100)/100) }
+	for _, name := range []string{"good", "warn", "bad"} {
+		for _, theme := range []struct{ name, sel string }{{"light", ":root"}, {"dark", `:root[data-theme="dark"]`}} {
+			vars := cssBlock(t, string(b), theme.sel)
+			c := parseRGB(t, vars["--"+name], vars)
+			panel := parseRGB(t, vars["--panel"], vars)
+			on := []float64{
+				ratio(c, panel),
+				ratio(c, parseRGB(t, vars["--bg"], vars)),
+				ratio(c, parseRGB(t, vars["--sidebar"], vars)),
+				ratio(c, over(c, panel, 0.15)),
+			}
+			fmt.Fprintf(&tab, "| %s | %s | %s | %s | %s | %s |\n", name, theme.name, f(on[0]), f(on[1]), f(on[2]), f(on[3]))
+			for i, where := range []string{"the panel", "the page", "the sidebar", "its tint"} {
+				if on[i] < 4.5 {
+					t.Errorf("%s: --%s on %s is %.2f:1, want 4.5:1", theme.name, name, where, on[i])
+				}
+			}
+		}
+	}
+	t.Log("\n" + tab.String())
+}
