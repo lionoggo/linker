@@ -4,7 +4,7 @@ import { api, type Temporary, type TempRule } from "../api";
 import { changeText, whenText } from "../errors";
 import { useT } from "../i18n";
 import { leftText } from "./TemporaryRules";
-import { usePopover } from "./filters";
+import { popoverClass, usePopover } from "./filters";
 import { usePoll, useToast } from "./ui";
 
 // How long a route chosen in a route menu lasts: for good, or temporarily
@@ -136,7 +136,7 @@ export function TempTag({ rule, onChanged }: { rule: TempRule; onChanged: () => 
           role="dialog"
           aria-label={what}
           onKeyDown={p.onKeyDown}
-          className="card fixed z-40 w-72 space-y-2.5 p-3 shadow-lg"
+          className={`${popoverClass} w-72 space-y-2.5`}
           style={p.pos}
         >
           <div>

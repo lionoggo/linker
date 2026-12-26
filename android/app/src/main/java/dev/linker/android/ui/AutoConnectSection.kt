@@ -2,7 +2,12 @@ package dev.linker.android.ui
 
 import android.content.Intent
 import android.provider.Settings
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -62,34 +67,35 @@ fun AutoConnectSection(state: AppState) {
         onPauseOrDispose { job.cancel() }
     }
 
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Row(
-            Modifier.toggleable(value = startOnBoot, role = Role.Switch, onValueChange = {
+    Column {
+        SwitchRow(
+            stringResource(R.string.auto_start),
+            stringResource(R.string.auto_start_hint),
+            startOnBoot,
+            onChange = {
                 startOnBoot = it
                 VpnState.setStartOnBoot(context, it)
-            }),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(Modifier.weight(1f)) {
-                Text(stringResource(R.string.auto_start), style = MaterialTheme.typography.bodyLarge)
-                Text(stringResource(R.string.auto_start_hint), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            },
+        )
+        RowDivider()
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(stringResource(R.string.always_on_title), style = MaterialTheme.typography.bodyLarge)
+            Text(stringResource(R.string.always_on_body), style = MaterialTheme.typography.bodySmall, color = linkerColors.muted)
+            system?.let { s ->
+                val (text, tone) = when {
+                    s.lockdown -> R.string.always_on_lockdown to linkerColors.good
+                    s.alwaysOn -> R.string.always_on_on to linkerColors.good
+                    else -> R.string.always_on_off to linkerColors.muted
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Box(Modifier.size(8.dp).background(tone, CircleShape))
+                    Text(stringResource(text), style = MaterialTheme.typography.bodyMedium)
+                }
             }
-            Spacer(Modifier.width(12.dp))
-            Switch(checked = startOnBoot, onCheckedChange = null)
+            Spacer(Modifier.size(4.dp))
+            GhostButton(stringResource(R.string.open_vpn_settings), {
+                runCatching { context.startActivity(Intent(Settings.ACTION_VPN_SETTINGS)) }
+            })
         }
-
-        Text(stringResource(R.string.always_on_title), style = MaterialTheme.typography.bodyLarge)
-        Text(stringResource(R.string.always_on_body), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        system?.let { s ->
-            val text = when {
-                s.lockdown -> R.string.always_on_lockdown
-                s.alwaysOn -> R.string.always_on_on
-                else -> R.string.always_on_off
-            }
-            Text(stringResource(text), style = MaterialTheme.typography.bodyMedium)
-        }
-        OutlinedButton(onClick = {
-            runCatching { context.startActivity(Intent(Settings.ACTION_VPN_SETTINGS)) }
-        }) { Text(stringResource(R.string.open_vpn_settings)) }
     }
 }

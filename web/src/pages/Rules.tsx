@@ -3,7 +3,8 @@ import { AlertCircle, ChevronDown, ChevronUp, FlaskConical, GripVertical, Layers
 import { api, type EffectiveRule, type Explanation, type Rule, type RuleEditRequest, type RuleSample, type RuleSource, type RuleTypes } from "../api";
 import { useApp } from "../state";
 import { useT, type T } from "../i18n";
-import { PageHeader, PageLoad, usePoll, useToast } from "../components/ui";
+import { Checkbox, PageHeader, PageLoad, usePoll, useToast } from "../components/ui";
+import { GoneBadge } from "../components/GoneLine";
 import { RuleEditor } from "../components/RuleEditor";
 import { RuleChange } from "../components/RuleChange";
 import { RuleLists } from "../components/RuleLists";
@@ -89,6 +90,7 @@ function RuleTest({ onResult, numberOf, revision }: { onResult: (ex?: Explanatio
                   </span>
                   {ex.rule && <span className="selectable break-all font-mono text-[11.5px]">{ex.rule}</span>}
                 </div>
+                {ex.sub_rule && <div className="mt-1 text-[11.5px] text-muted">{t("rules.test.subRule", { name: ex.sub_rule, n: ex.sub_index ?? 0 })}</div>}
                 <div className="mt-1 flex flex-wrap items-center gap-1">
                   {(ex.chain ?? [ex.policy]).map((c, i) => (
                     <span key={i} className="inline-flex items-center gap-1">
@@ -105,7 +107,7 @@ function RuleTest({ onResult, numberOf, revision }: { onResult: (ex?: Explanatio
               </>
             ) : null}
           </div>
-          <button className="btn-icon -mr-1 -mt-0.5 h-6 w-6" onClick={clear} aria-label={t("rules.test.clear")}>
+          <button className="btn-icon -me-1 -mt-0.5 h-6 w-6" onClick={clear} aria-label={t("rules.test.clear")}>
             <X size={12} />
           </button>
         </div>
@@ -117,10 +119,17 @@ function RuleTest({ onResult, numberOf, revision }: { onResult: (ex?: Explanatio
 interface Entry extends EffectiveRule { ordinal: number }
 
 const typeTones: Record<string, string> = {
-  "PROCESS-NAME": "bg-accent2", "PROCESS-PATH": "bg-accent2", "IN-USER": "bg-accent2",
+  "PROCESS-NAME": "bg-accent2", "PROCESS-PATH": "bg-accent2", "IN-USER": "bg-accent2", "IN-NAME": "bg-accent2", "IN-PORT": "bg-accent2", "IN-TYPE": "bg-accent2",
   GEOIP: "bg-good", GEOSITE: "bg-good", "RULE-SET": "bg-good", "IP-CIDR": "bg-warn", "SRC-IP-CIDR": "bg-warn",
   AND: "bg-fg/60", OR: "bg-fg/60", NOT: "bg-fg/60", MATCH: "bg-fg/40",
 };
+
+// policyOf is where a rule sends traffic; a SUB-RULE hands it to a table.
+function policyOf(r: EffectiveRule, t: T): string {
+  if (r.type === "SUB-RULE" && r.sub) return t("sub2.enters", { name: r.sub });
+  const policy = r.display_policy || r.policy;
+  return policy === "DIRECT" ? t("apps.direct") : policy === "REJECT" ? t("sites.r.reject") : policy;
+}
 
 function SourceTag({ source, t }: { source?: RuleSource; t: T }) {
   if (!source || source === "manual" || source === "final") return null;
@@ -203,8 +212,8 @@ export default function Rules() {
     </PageHeader>
     <div className="shrink-0 px-10 pb-3"><RuleTest onResult={setHit} revision={`${data?.preview_base ?? data?.revision ?? ""}:${testVersion}`} numberOf={(ex) => entries.find((r) => ex.layer ? r.layer === ex.layer && r.line === ex.rule : !r.layer && r.index === ex.rule_index)?.ordinal} /></div>
     <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-10 pb-6">
-      <div className="mb-3 flex shrink-0 flex-wrap items-center gap-3"><label className="relative min-w-[180px] flex-1"><Search size={14} className="absolute left-3 top-3 text-muted" /><input className="field w-full pl-9" value={query} onChange={(e) => setQuery(e.target.value)} placeholder={t("ruleedit.search")} aria-label={t("ruleedit.search")} /></label>{raw.some((r) => r.removed_by) && <label className="flex items-center gap-2 text-[11px] text-muted"><input type="checkbox" checked={showRemoved} onChange={(e) => setShowRemoved(e.target.checked)} aria-label={t("ruleedit.showRemoved")} />{t("ruleedit.showRemoved")}</label>}</div>
-      {!data ? <PageLoad error={error} onRetry={reload} /> : <div className="card shrink-0 overflow-hidden">
+      <div className="mb-3 flex shrink-0 flex-wrap items-center gap-3"><label className="relative min-w-[180px] flex-1"><Search size={14} className="absolute left-3 top-3 text-muted" /><input className="field w-full pl-9" value={query} onChange={(e) => setQuery(e.target.value)} placeholder={t("ruleedit.search")} aria-label={t("ruleedit.search")} /></label>{raw.some((r) => r.removed_by) && <label className="flex items-center gap-2 text-[11px] text-muted"><Checkbox checked={showRemoved} onChange={(e) => setShowRemoved(e.target.checked)} aria-label={t("ruleedit.showRemoved")} />{t("ruleedit.showRemoved")}</label>}</div>
+      {!data ? <PageLoad shape="rows" error={error} onRetry={reload} /> : <div className="card shrink-0 overflow-hidden">
         <table className="w-full table-fixed text-[13px]" data-rules-table><colgroup><col className="w-[60px]" /><col className="w-[125px]" /><col /><col className="w-[100px] lg:w-[130px]" /><col className="w-[74px] lg:w-[130px]" /></colgroup>
           <thead><tr className="border-b border-line text-left"><th className="label px-3 py-2">#</th><th className="label px-2 py-2">{t("rules.type")}</th><th className="label px-2 py-2">{t("ruleedit.match")}</th><th className="label px-2 py-2">{t("ruleedit.outbound")}</th><th /></tr></thead>
           <tbody>{visible.length === 0 && <tr><td colSpan={5} className="px-4 py-10 text-center text-[12px] text-muted">{t("ruleedit.noRules")}</td></tr>}{visible.map((r, n) => {
@@ -219,8 +228,8 @@ export default function Rules() {
               onDoubleClick={editSource} className={`group border-b border-line/60 last:border-0 ${isHit(r) ? "bg-accent/10" : "hover:bg-fg/[0.025]"} ${over === r.index && drag !== undefined ? "shadow-[inset_0_2px_0_rgb(var(--accent))]" : ""}`}>
               <td className="px-3 py-1.5 font-mono text-[11px] text-muted"><span className="flex items-center gap-2">{own && !fixed ? <GripVertical size={12} className="cursor-grab text-muted/50" /> : r.layer ? <Layers size={12} /> : <span className="w-3" />}{r.ordinal || "—"}</span></td>
               <td className="px-2 py-1.5"><span className={`inline-flex items-center gap-1.5 rounded bg-fg/[0.04] px-1.5 py-0.5 font-mono text-[10.5px] ${r.removed_by ? "text-muted" : "text-fg/75"}`} title={r.type}><span className={`h-1.5 w-1.5 rounded-full ${typeTones[r.type] ?? "bg-accent"}`} />{r.type}</span></td>
-              <td className="px-2 py-1.5"><div className="flex min-w-0 items-center gap-2"><span className={`selectable min-w-0 truncate font-mono text-[12px] ${r.removed_by ? "text-muted line-through" : ""}`} title={r.error || r.line}>{r.type === "MATCH" ? t("rules.everythingElse") : r.value || r.line}</span>{r.no_resolve && <span className="shrink-0 text-[10px] text-muted" title={t("rules.noResolveHint")}>no-resolve</span>}{own && <SourceTag source={raw[r.index!]?.source} t={t} />}{r.layer && <button className="max-w-[40%] shrink-0 truncate text-[10px] text-accent2" title={r.layer} onClick={editSource}>{layerLabel}</button>}{r.removed_by && <button className="max-w-[50%] shrink-0 truncate text-[10px] text-accent2" onClick={() => setOverride(r.removed_by)}>{t("ovr.mark.removed", { name: r.removed_by })}</button>}</div>{r.error && <div className="mt-1 flex items-center gap-1 text-[11px] text-bad"><AlertCircle size={12} />{r.error}</div>}</td>
-              <td className="truncate px-2 py-1.5 text-[12px] font-medium" title={r.policy}>{(r.display_policy || r.policy) === "DIRECT" ? t("apps.direct") : (r.display_policy || r.policy) === "REJECT" ? t("sites.r.reject") : r.display_policy || r.policy}</td>
+              <td className="px-2 py-1.5"><div className="flex min-w-0 items-center gap-2"><span className={`selectable min-w-0 truncate font-mono text-[12px] ${r.removed_by ? "text-muted line-through" : ""}`} title={r.error || r.line}>{r.type === "MATCH" ? t("rules.everythingElse") : r.value || r.line}</span>{r.no_resolve && <span className="shrink-0 text-[10px] text-muted" title={t("rules.noResolveHint")}>no-resolve</span>}{own && <SourceTag source={raw[r.index!]?.source} t={t} />}<GoneBadge gone={r.gone ?? (own ? raw[r.index!]?.gone : undefined)} />{r.layer && <button className="max-w-[40%] shrink-0 truncate text-[10px] text-accent2" title={r.layer} onClick={editSource}>{layerLabel}</button>}{r.removed_by && <button className="max-w-[50%] shrink-0 truncate text-[10px] text-accent2" onClick={() => setOverride(r.removed_by)}>{t("ovr.mark.removed", { name: r.removed_by })}</button>}</div>{r.error && <div className="mt-1 flex items-center gap-1 text-[11px] text-bad"><AlertCircle size={12} />{r.error}</div>}</td>
+              <td className="truncate px-2 py-1.5 text-[12px] font-medium" title={r.type === "SUB-RULE" ? policyOf(r, t) : r.policy}>{policyOf(r, t)}</td>
               <td className="px-2 py-1.5 text-right"><button className="btn-icon" onClick={editSource} aria-label={own ? r.removed_by ? t("ruleedit.editInactive") : `${t("rules.editBtn")} ${r.ordinal}` : t("ruleedit.source")} data-override-edit={r.layer?.startsWith("override:") ? "" : undefined}><Pencil size={12} /></button>{own && !fixed && <><button className="btn-icon hidden lg:inline-flex" disabled={r.index! <= lo} onClick={() => move(r.index!, r.index! - 1)} aria-label={t("rules.up")}><ChevronUp size={12} /></button><button className="btn-icon hidden lg:inline-flex" disabled={r.index! >= hi} onClick={() => move(r.index!, r.index! + 1)} aria-label={t("rules.down")}><ChevronDown size={12} /></button><button className="btn-icon" onClick={() => setChange({ kind: "remove", index: r.index })} aria-label={`${t("rules.remove")} ${r.line}`}><Trash2 size={12} /></button></>}</td>
             </tr>;
           })}</tbody>

@@ -8,9 +8,10 @@ Temporary rules (`linker site route --domain chatgpt.com --via US --for 2h`, `ru
 
 ```yaml
 mode: rule                 # rule | global | direct
-global: Proxy              # policy for global mode (default: first group)
+global: Proxy              # policy for global mode (default: the group Overview picks a line in)
 listen: 127.0.0.1:7890     # local HTTP + SOCKS5 proxy
 allow_lan: false           # share the HTTP/SOCKS5 port with LAN clients; see docs/lan-devices.md
+lan_auth: {username: phone, password: "..."}   # optional: LAN clients give these; loopback needs none (docs/lan-devices.md)
 tun: false               # enhanced mode: a virtual network interface takes every app's traffic (needs the Linker Helper, see docs/enhanced-mode.md)
 # fake_ip: false         # enhanced mode answers DNS with fake IPs (on by default) so lines resolve names themselves
 browser_listen: 127.0.0.1:7891   # authenticated proxy for IN-USER rules
@@ -26,7 +27,9 @@ test_url: https://www.gstatic.com/generate_204
 
 dns:
   remote: [https://1.1.1.1/dns-query]   # used for proxied traffic, via the final policy
+  # remote_detour: direct               # ask dns.remote from this computer (default: proxy)
   direct: [system]                      # system | udp/tcp/tls/https/quic/h3 addresses
+  # proxy_server: [https://223.5.5.5/dns-query]  # lines' server names only; default: direct
   hosts:                                # fixed answers, see DNS below
     router.lan: 192.168.1.1
   policy:                               # per-domain DNS servers, see DNS below
@@ -85,28 +88,64 @@ Using internal IPv6 services with `ipv6_allow_ula`:
 - With Fake IP, a name with *only* an IPv6 address still gets a fake IPv4 answer for its A query, because the two queries are separate, and an app may prefer it; the connection then follows the rules by name, so an address rule alone does not match. Use a domain rule or `fake_ip_filter`.
 - When Linker looks a name up itself and it has both a public IPv4 address and a non-public IPv6 one, the IPv6 one is ignored and the name goes by the rules as without `ipv6_allow_ula`; otherwise a rule for the internal network would send the public address direct, past the proxy.
 
+### The rules a new profile starts with
+
+On its first start Linker writes a profile that sends private addresses and the sites of one country directly, and everything else through `Proxy`:
+
+| Region | Rules | Lists |
+|---|---|---|
+| China | `GEOSITE,cn,DIRECT`, `GEOIP,cn,DIRECT` | `geosite-cn`, `geoip-cn` |
+| Russia | `GEOSITE,category-ru,DIRECT`, `GEOIP,ru,DIRECT` | `geosite-category-ru` (with `.ru`, `.su`, `.рф`), `geoip-ru` |
+| Iran | `GEOSITE,category-ir,DIRECT`, `GEOIP,ir,DIRECT` | `geosite-category-ir` (with `.ir`), `geoip-ir` |
+
+The region is the country set on the device when it is one of these three. Otherwise the system's language decides: Russian means Russia, Persian means Iran, anything else China. Linker reads this on the device and asks no service:
+
+- macOS: Language & Region, `Region`.
+- Windows: Settings, `Country or region`.
+- Linux: the country in `LC_ALL`, `LC_MONETARY`, `LC_TIME` or `LANG`, in this order.
+- Android: the SIM's country, else the region set on the phone.
+- iPhone and iPad: Language & Region, `Region`.
+
+This happens only when there is no profile yet: an existing profile never changes. To switch later, send that country's sites direct and drop the other rules: `linker site route --category ru --via direct` and `linker site route --category cn --via off` (`ir` for Iran), or edit the rules on the Rules page.
+
 ## Node types
 
-Nodes come from share links (`node import`, `uri:` entries), base64 subscription lists, Clash / mihomo YAML (subscriptions and `profile import-clash`) or explicit fields in `proxies:`. Linker never logs node secrets, and the API masks them (passwords, UUIDs, private keys, pre-shared keys) unless asked.
+Nodes come from share links (`node import`, `uri:` entries), base64 subscription lists, Clash / mihomo YAML (subscriptions and `profile import-clash`), sing-box JSON (subscriptions and `node import`) or explicit fields in `proxies:`. A Clash configuration's `proxy-providers` with an http(s) URL become subscriptions on `profile import-clash`, so their lines stay up to date; file and inline providers are listed as not imported. A provider's `header` `User-Agent`, else the configuration's `global-ua`, becomes the subscription's `user_agent` (a subscription the profile already has with the same URL takes it when it has none); other request headers are listed as not imported. Linker never logs node secrets, and the API masks them (passwords, UUIDs, private keys, pre-shared keys) unless asked.
+
+A sing-box JSON config, as the official sing-box apps take as a subscription, or just a list of its outbounds, is read like the `singbox` export writes it (`linker node export --format singbox`; exporting and importing again gives the same lines): each proxy outbound and each `wireguard` endpoint becomes a line, and so does the older `wireguard` outbound. A `shadowsocks` outbound whose `detour` is a `shadowtls` one becomes a shadowsocks line with ShadowTLS. `direct`, `block`, `dns`, `selector` and `urltest` outbounds are left out without a word (Linker's own groups and rules apply, not the config's), as are its `inbounds`, `dns` and `route`. Anything else Linker cannot hold is listed as not imported, with the reason: other types (`tor`, other endpoints), the `quic` transport, SOCKS4, an outbound that dials through another proxy (`detour`; set a chain with `via` instead) and files named by path (`private_key_path`, `certificate_path`). Settings without a counterpart in a Linker line, such as `multiplex` and `domain_resolver`, are dropped.
 
 | Type | Share link | Clash `type` | Notes |
 |---|---|---|---|
 | `shadowsocks` | `ss://` (SIP002, legacy) | `ss` | all sing-box ciphers, including `2022-blake3-*` (multi-user keys `k1:k2`); plugins `obfs-local`, `v2ray-plugin`; ShadowTLS, see below |
-| `vless` | `vless://` | `vless` | `flow: xtls-rprx-vision`, REALITY, transports `ws` `grpc` `http` (h2) `httpupgrade`; `xhttp` is not supported by the core and is skipped |
-| `vmess` | `vmess://` (v2rayN JSON or URI) | `vmess` | `alter_id`, `global_padding`, `authenticated_length`, the same transports |
+| `vless` | `vless://` | `vless` | `flow: xtls-rprx-vision`, REALITY, transports `ws` `grpc` `http` (h2) `httpupgrade` `xhttp` (below) |
+| `vmess` | `vmess://` (v2rayN JSON or URI) | `vmess` | `alter_id`, `global_padding`, `authenticated_length`, the same transports; `security` (`scy`, Clash `cipher`) `auto` over TLS is sent as `aes-128-gcm`, as Clash and mihomo do (the core alone would use `zero`, which Xray-family servers refuse); the profile keeps `auto` |
 | `trojan` | `trojan://` | `trojan` | the same transports |
 | `hysteria2` | `hysteria2://`, `hy2://` | `hysteria2` | `obfs: salamander`, bandwidth, port hopping (below) |
 | `hysteria` | `hysteria://` | `hysteria` | Hysteria v1 over UDP (`faketcp` is not supported); `password` is the auth string, `obfs_password` the obfs key, `up_mbps`/`down_mbps` are required |
 | `tuic` | `tuic://` | `tuic` | TUIC v5 (`uuid` + `password`); `zero_rtt`, `heartbeat`; TUIC v4 (token) is not supported |
 | `anytls` | `anytls://` | `anytls` | idle-session settings |
-| `wireguard` | `wireguard://`, `wg://` (v2rayN) | `wireguard` | several peers, `reserved` (e.g. Cloudflare WARP); AmneziaWG is not supported |
+| `wireguard` | `wireguard://`, `wg://` (v2rayN) | `wireguard` | several peers, `reserved` (e.g. Cloudflare WARP); AmneziaWG 1.0, 2.0 and 3.x (`amnezia`, below; Clash `amnezia-wg-option`); a wg-quick or AmneziaWG `.conf` file too (below) |
 | `ssh` | `ssh://user:pass@host:port` | `ssh` | password or private key, `host_key` pinning |
 | `snell` | — | `snell` | versions 4, 5 and 6; v5 connects with the v4 protocol (v5 servers accept it); `obfs: http`/`tls` with `obfs_host` (v4/v5) |
 | `socks`, `http` | `socks5://`, `http(s)://` | `socks5`, `http` | |
 
 Naive (`naive+https://`) is reported as not supported yet: the core needs an extra native library for it.
 
-TLS options apply to every type that uses TLS:
+A WireGuard `.conf` file (as `wg-quick` and most WireGuard servers and apps write it: `[Interface]` with `PrivateKey`, `Address`, `MTU`, then each `[Peer]` with `PublicKey`, `PresharedKey`, `AllowedIPs`, `Endpoint`) can be pasted or chosen in the Add lines dialog, given to `node import`, or served by a subscription. It becomes one line named `WireGuard <endpoint>`; `DNS`, `ListenPort`, `PersistentKeepalive` and the `PreUp`/`PostUp` commands are wg-quick's own settings and are left out. An AmneziaWG `.conf` (the same, with `Jc`, `Jmin`, `Jmax`, `S1`-`S4`, `H1`-`H4`, `I1`-`I5` and 3.x's `HeaderProtectionKey`, `ContentPaddingAddition`, timers, `RandomTrailers`, `DisableCookies` in `[Interface]`) becomes a line named `AmneziaWG <endpoint>` with those settings. If they are all off (`Jc = 0`, `S* = 0`, `H1`-`H4` = 1-4), the file is plain WireGuard and imported as such. The Amnezia app writes such a file when you share a connection in the AmneziaWG format; its own `vpn://` keys are not read (their format is not documented).
+
+Lines Linker recognises but cannot connect with yet are skipped with a reason the apps show in their own language (the `code` of each skipped entry):
+
+- `xhttp`: VMess or Trojan over the XHTTP (`splithttp`) transport. Linker runs XHTTP for VLESS only (below). Builds without the `with_xhttp` tag also skip VLESS over XHTTP.
+- `tls`: a SOCKS5 line over TLS (Clash `tls: true`, or a `socks5://` link with `security=tls`), which the core can't connect with.
+- `amneziawg_15`: an AmneziaWG line or `.conf` that uses 1.5's `J1`-`J3` or `Itime`, which AmneziaWG 2.0 dropped (empty or 0 is fine).
+- `amnezia_key`: an Amnezia app key (`vpn://`); share the connection from the Amnezia app as an AmneziaWG `.conf` instead.
+- `amneziawg`, `amneziawg_conf`: AmneziaWG lines and files, from Linker versions before AmneziaWG support.
+
+A skipped share link is named by its name (`#name`), else as `vless line to host:port`, never by the link itself: the rest of a link is a password or a UUID.
+
+TLS options apply to VMess, VLESS, Trojan, Hysteria, Hysteria 2, TUIC, AnyTLS and HTTP lines. Other types leave them out with a warning: Shadowsocks, Snell and SSH have their own encryption (an imported `tls: true` on them is ignored, as mihomo does), and a SOCKS5 line with TLS refuses connections rather than sending its traffic in the clear.
+
+TLS options apply to these types:
 
 ```yaml
 tls:
@@ -115,11 +154,14 @@ tls:
   insecure: false
   alpn: [h2, http/1.1]
   fingerprint: chrome        # uTLS: chrome firefox edge safari 360 qq ios android random randomized
+  certificate_sha256: 3f9c...  # pins the server's certificate (64 hex digits, colons allowed)
   reality: {public_key: ..., short_id: ...}
   ech: {enabled: true, config: <base64 ECHConfigList>}   # no config: looked up in DNS
 ```
 
-An unknown fingerprint is replaced by `chrome`, with a warning. Share links carry ECH as `ech=<base64>` (or `ech=1` for a DNS lookup); Clash as `ech-opts: {enable, config}`.
+An unknown fingerprint is replaced by `chrome`, with a warning.
+
+`certificate_sha256` pins the server's certificate: the line accepts the certificate whose SHA-256 this is (`openssl x509 -noout -fingerprint -sha256`), whatever its issuer and names, and no other. This lets a server with its own certificate use a cover `sni` such as `addons.mozilla.org`. In a Clash file it is mihomo's `fingerprint` (the uTLS fingerprint there is `client-fingerprint`); Clash export writes it back. Share links carry it as `pcs` (Xray; a comma-separated list, of which the first SHA-256 is kept) or `pinSHA256` (Hysteria 2), and Linker writes them. For now only AnyTLS lines check the pin: a pinned line of another type checks the certificate as usual (against `sni`), with a warning. In enhanced mode on macOS and Linux it needs an updated Linker Helper; until then the line checks the certificate as usual. Share links carry ECH as `ech=<base64>` (or `ech=1` for a DNS lookup); Clash as `ech-opts: {enable, config}`.
 
 **Port hopping** (Hysteria 2 and v1): `ports` lists extra ports or ranges and `hop_interval` how often to switch. Links may write them in the host part (`hysteria2://auth@host:443,20000-30000/?...`) or as `mport=20000-30000`; Clash as `ports: "20000-30000"` and `hop-interval: 30`.
 
@@ -127,6 +169,38 @@ An unknown fingerprint is replaced by `chrome`, with a warning. Share links carr
 proxies:
   - {name: HY2, type: hysteria2, server: h.example.com, port: 443, password: "...", ports: ["20000-30000"], hop_interval: 30s}
 ```
+
+**XHTTP** (VLESS over Xray's `xhttp` transport, formerly `splithttp`; common with REALITY in Russia). sing-box has no XHTTP, so Linker runs these lines through Xray (xray-core, MPL-2.0, see [THIRD-PARTY-NOTICES.md](../THIRD-PARTY-NOTICES.md)) inside the same process: each such line hands its connections straight to its own small Xray instance, which reaches the server through the line's usual dialer (proxy chains, interface binding, DNS). Nothing listens on a port for this, so nothing is reachable from other devices. To the rest of Linker an XHTTP line is a line like any other: rules, groups (Automatic included), delay tests and per-line traffic work as usual.
+
+```yaml
+proxies:
+  - name: RU
+    type: vless
+    server: 1.2.3.4
+    port: 443
+    uuid: "..."
+    tls: {enabled: true, sni: www.example.com, fingerprint: chrome, reality: {public_key: ..., short_id: ...}}
+    transport:
+      type: xhttp
+      path: /xh
+      host: cdn.example.com          # optional
+      mode: auto                     # auto (default), packet-up, stream-up, stream-one
+      headers: {User-Agent: ...}     # optional
+      extra: {xPaddingBytes: "100-1000", xmux: {maxConcurrency: "16-32"}}   # optional, Xray's names
+```
+
+- Share links: `vless://uuid@host:port?type=xhttp&path=/xh&host=...&mode=packet-up&security=reality&pbk=...&sid=...&sni=...&fp=chrome&extra=<URL-encoded JSON>`. `type=splithttp` is read too. Headers in `extra` become `headers`.
+- Clash / mihomo: `network: xhttp` with `xhttp-opts: {path, host, mode, headers, no-grpc-header, x-padding-bytes, sc-max-each-post-bytes, reuse-settings: {max-concurrency, max-connections, c-max-reuse-times, h-max-request-times, h-max-reusable-secs}}`. A line with `download-settings` (downloads from another server) is not imported, with the reason.
+- `extra` keeps Xray's own setting names: `xPaddingBytes`, `xPaddingObfsMode`, `xPaddingKey`, `xPaddingHeader`, `xPaddingPlacement`, `xPaddingMethod`, `uplinkHTTPMethod`, `sessionPlacement`, `sessionKey`, `seqPlacement`, `seqKey`, `uplinkDataPlacement`, `uplinkDataKey`, `uplinkChunkSize`, `noGRPCHeader`, `noSSEHeader`, `scMaxEachPostBytes`, `scMinPostsIntervalMs`, `scMaxBufferedPosts`, `scStreamUpServerSecs` and `xmux` (`maxConcurrency`, `maxConnections`, `cMaxReuseTimes`, `hMaxRequestTimes`, `hMaxReusableSecs`, `hKeepAlivePeriod`). Others, such as `downloadSettings`, are left out with a warning; the profile keeps them.
+- XHTTP works with VLESS only. `flow: xtls-rprx-vision` does not work over XHTTP and is left out, with a warning. UDP goes to one destination per connection (XUDP over the line).
+- XHTTP lines export as share links and Clash (`node export`), not as sing-box JSON. Xray's mihomo-only names have no Clash form and are left out of a Clash export.
+- On iPhone and iPad the Packet Tunnel caps XHTTP's buffers to stay under its memory limit:
+  - packet-up posts are limited to 128 KB; a line's own `scMaxEachPostBytes` still takes precedence;
+  - each connection gets 64 KB inside Xray;
+  - HTTP/2 downloads get 256 KB per stream and 1 MB per HTTP/2 connection.
+
+  The defaults are 4 MiB per stream and 1 GiB per HTTP/2 connection. Fast downloads can go a little slower when the phone reads them slowly.
+- Builds without the `with_xhttp` tag skip XHTTP links and Clash proxies at import, with the code `xhttp`. XHTTP lines already in a profile are kept, but they refuse connections with a warning so the rest of the profile still works. An older Linker Helper in enhanced mode does the same.
 
 **ShadowTLS** (v2, v3) wraps a shadowsocks node; Linker adds a ShadowTLS outbound named `<node>/shadow-tls` that the node dials through. From Clash: `plugin: shadow-tls` with `plugin-opts: {host, password, version}`; from Shadowrocket links: the `shadow-tls=` parameter.
 
@@ -155,13 +229,44 @@ proxies:
         - {public_key: "...", reserved: [1, 2, 3]}
 ```
 
+On Android a WireGuard line without `reserved` runs on Linker's AmneziaWG endpoint with every AmneziaWG setting off, which is plain WireGuard on the wire. The core's own WireGuard reads and writes UDP in batches of 128 there and keeps about 16 MB of buffers per line, for every WireGuard line in the profile; the AmneziaWG endpoint sends one packet at a time and keeps about 1.5 MB. Lines with `reserved`, and every line on the desktop and iOS (where batches are already one packet of 1700 bytes), stay on the core's WireGuard.
+
+**AmneziaWG** is WireGuard with packets made to look like something else. A `wireguard` line becomes AmneziaWG with an `amnezia` block, whose settings must match the server's (they come from its `.conf`):
+
+```yaml
+  - name: AWG
+    type: wireguard
+    server: awg.example.com
+    port: 51820
+    wireguard:
+      private_key: "..."
+      local_address: [10.8.1.2/32]
+      peers:
+        - {public_key: "...", pre_shared_key: "..."}
+      amnezia:
+        jc: 4            # junk packets before each handshake, jmin-jmax bytes each
+        jmin: 40
+        jmax: 70
+        s1: 15           # padding of the handshake messages; s3, s4: AmneziaWG 2.0
+        s2: 68
+        h1: "1020-1040"  # message types: a number, or a range (2.0)
+        h2: "2020-2040"
+        h3: "3020-3040"
+        h4: "4020-4040"
+        i1: "<b 0xc2000000><r 16>"   # signature packets i1-i5
+```
+
+AmneziaWG 3.x adds `header_protection_key` (a secret, masked and exported as a placeholder like the private key; needs `s1`-`s4` of 12 or more), `content_padding_addition`, `rekey_after_time`, `rekey_timeout`, `reject_after_time`, `keepalive_timeout`, `max_handshake_attempts` (seconds or counts, a number or a range `a-b`), `random_trailers` and `disable_cookies`. 1.5's `j1`-`j3` and `itime` are not supported. Without an `amnezia` block, or with every setting off, the line is plain WireGuard. `reserved` bytes cannot be used with AmneziaWG: they are part of its message types.
+
+An AmneziaWG line runs on Linker's own network stack, as WireGuard does, on every platform. It exports as Clash `amnezia-wg-option` (1.0 to 2.0 settings; 3.x settings have no Clash form). It has no share link and no sing-box export, since the official sing-box has no AmneziaWG.
+
 ## Sharing and exporting nodes
 
 A node's share link (`linker node share --name <node>`, the share button on the Policies page, MCP `share_node`) is written the way the importer reads it, so importing the link gives the same node. Whole exports (`linker node export`, the Export button, MCP `export_nodes`) come as Clash YAML, sing-box outbounds (plus `endpoints` for WireGuard) or a base64 list of share links.
 
 - **Secrets** (passwords, UUIDs, private and pre-shared keys) are placeholders such as `YOUR_PASSWORD` unless asked for (`--secrets`; in the app, "Include secrets" and a second confirmation). The result keeps its shape and still imports, ready to fill in. Files written with secrets get mode 0600. QR codes appear only with secrets, since a link with placeholders cannot be used.
 - **Subscription nodes** are marked (a comment in Clash, a note in the app and the CLI): better to give the other person the subscription itself. Subscription URLs are never exported.
-- **What a format cannot hold** is reported: Snell has no share-link format (export it as Clash); Clash has no Trojan without TLS; a WireGuard link holds one peer; custom WebSocket headers, early data, VMess padding options, TUIC heartbeat and AnyTLS idle settings have no link form and are left out with a note.
+- **What a format cannot hold** is reported: Snell has no share-link format (export it as Clash); Clash has no Trojan without TLS; a WireGuard link holds one peer; AmneziaWG has no share link or sing-box form, and its 3.x settings have no Clash form; custom WebSocket headers, early data, VMess padding options, TUIC heartbeat and AnyTLS idle settings have no link form and are left out with a note.
 
 ## DNS
 
@@ -169,6 +274,23 @@ For lookups not already decided by hosts or a DNS policy, `dns.remote` is the
 usual final resolver (its queries travel through the final policy).
 `dns.direct` normally resolves names that go direct, and is the default for
 looking up proxy server addresses. Only the first server of each is used.
+
+`dns.remote_detour` says how `dns.remote` is reached: `proxy` (the default; the profile then leaves the key out) sends its queries through the final policy, like unmatched traffic; `direct` asks it from this computer, without a line, for a resolver you reach yourself: a local mosdns or AdGuard Home (`127.0.0.1:5335`), or a DoH server on your network. Which names it resolves does not change, only how its queries travel; with `direct` that resolver sees them from your own address. A remote resolver on this computer (`127.0.0.0/8`, `::1`, `localhost`) is always asked directly, whatever the setting: through a line it would be the line's server's own and could never answer. Settings → DNS (Reach remote DNS), `linker settings set --dns-remote-detour direct`, or `dns_remote_detour` in the settings API.
+
+```yaml
+dns:
+  remote: ["udp://127.0.0.1:5335"]   # mosdns on the router
+  remote_detour: direct
+```
+
+**Names on a VPN.** `dns.direct: [system]` (the default) answers direct names as the system does, for the hosts file and a VPN's own DNS:
+
+- In system-proxy mode the system resolves them, as for other apps: the hosts file and the per-domain DNS servers a VPN sets (on macOS, the resolvers `scutil --dns` lists) apply.
+- In enhanced mode and gateway mode the system's resolver is Linker itself, so Linker stands in for it: a name in the hosts file (`/etc/hosts`, on Windows `drivers\etc\hosts`) is answered from there; on macOS a name under a domain that has a resolver of its own (a VPN client adds one for its internal domains, or a file in `/etc/resolver/`) is asked from that resolver; every other name goes to the DNS server the network hands out (DHCP), with public servers behind it. A VPN's resolver that does not answer makes the lookup fail rather than ask the network's server, which cannot know the VPN's names. Windows' per-domain rules (NRPT) and systemd-resolved's per-link domains are not read: there, and for a VPN that replaces the system's DNS server instead of adding one for its domains, give the names a `dns.policy` entry with the VPN's DNS server (`{match: corp.example.com, server: 10.16.0.1}`; `scutil --dns` on macOS shows its address), or fixed answers in `dns.hosts`. This needs a Linker Helper that knows it (macOS; feature `system_dns`); with an older one the direct resolver is the network's DHCP server alone, as before, until the Helper is updated.
+
+Direct connections and these DNS servers follow the VPN's routes in every mode (see [network-audit.md](network-audit.md#direct-through-a-vpns-routes)). With Fake IP, apps still get fake addresses for these names; the real address is looked up as above when the connection goes direct.
+
+`dns.proxy_server` (optional, mihomo's `dns.proxy-server-nameserver`) resolves the lines' server names in place of `dns.direct`, for when the direct resolver answers them wrongly or not at all; nothing else uses it. It takes the same addresses as `dns.direct`. A line behind another line (`via`) is reached through that line, which resolves its name. In enhanced mode `system` is left to `dns.direct`, which already avoids asking the system resolver through the TUN interface.
 
 ### Hosts
 
@@ -199,11 +321,14 @@ dns:
     - {match: corp.example.com, server: 10.0.0.53}          # the domain and its subdomains
     - {match: "RULE-SET:corp", server: "tls://10.0.0.53"}   # a rule_sets entry
     - {match: "GEOSITE:cn", server: "https://223.5.5.5/dns-query"}
+    - {match: "WILDCARD:*.svc.example", server: 10.0.0.53}  # a.svc.example, not svc.example or a.b.svc.example
     - {match: home.arpa, server: direct}                    # the dns.direct resolver
     - {match: example.net, server: remote}                  # the dns.remote resolver
 ```
 
-`match` also accepts Clash's spellings (`+.example.com`, `geosite:cn`, `rule-set:corp`); they are stored in the form above. Set exactly one of `server` (a legacy DNS address or `direct` / `remote`) and `resolver` (a named resolver below). A legacy address in `server` is contacted directly, not through a line. `remote` reuses `dns.remote`, so it does not pin the outbound independently of the final policy.
+`match` also accepts Clash's spellings (`+.example.com`, `geosite:cn`, `rule-set:corp`); they are stored in the form above. A `WILDCARD:` pattern is mihomo's wildcard: each `*` is exactly one label. A pattern with `*` anywhere but at the very start (`www.*.example.com`) is stored as `WILDCARD:` by itself; a leading `*.example.com` written here keeps its older meaning, the domain and all its subdomains (write `WILDCARD:*.example.com` for one label). Set exactly one of `server` (a legacy DNS address or `direct` / `remote`) and `resolver` (a named resolver below). A legacy address in `server` is contacted directly, not through a line. `remote` reuses `dns.remote`, so it does not pin the outbound independently of the final policy.
+
+Clash `dns.nameserver-policy` is imported; which entries become named resolvers and which are skipped is described under [Settings kept on import](#settings-kept-on-import). Keys may list several matches separated by commas (`+.a.com,+.b.com`, `geosite:cn,private`, where a bare word takes the `geosite:` or `rule-set:` before it). mihomo's `*` keys keep their one-label meaning (`*.example.com` becomes `WILDCARD:*.example.com`). The import report lists what is skipped: `rule-set:` providers that were not imported, other key forms, and servers Linker cannot ask (`dhcp://`, `rcode://`).
 
 For a legacy address policy, a rule sending the name `DIRECT` also makes
 Linker use that policy to resolve the name before connecting. This lets an
@@ -341,6 +466,7 @@ Rules are checked top to bottom; the first match wins. Format: `TYPE,VALUE,POLIC
 | `DOMAIN-REGEX` | Go regular expression | |
 | `IP-CIDR` (`IP-CIDR6`) | prefix | resolves domains first unless `no-resolve` |
 | `SRC-IP-CIDR` | prefix | client address (LAN devices) |
+| `SRC-MAC` | six-byte unicast MAC | device identity from the passive neighbor table; unknown does not match |
 | `IP-ASN` | AS number, e.g. `13335` or `AS13335` | automatically downloads MetaCubeX ASN source rule sets; resolves domains unless `no-resolve`; see below |
 | `GEOIP` | country code, or `private` | uses SagerNet geoip rule sets (see below) |
 | `GEOSITE` | category, e.g. `cn`, `google` | uses SagerNet geosite rule sets (see below) |
@@ -354,6 +480,10 @@ Rules are checked top to bottom; the first match wins. Format: `TYPE,VALUE,POLIC
 | `NETWORK` | `tcp` or `udp` | |
 | `RULE-SET` | a `rule_sets` name | IP entries in a list match without resolving domains (Surge `no-resolve`) |
 | `IN-USER` | username on `browser_listen` | per-browser / per-profile routing: point a browser profile at `browser_listen` with that username and password |
+| `IN-NAME` | a listener's name | connections that came in on that [listener](#listeners-and-sub-rules) |
+| `IN-PORT` | `7900` or `7900-7910` | connections that came in on a local port in the range: a listener's, `listen`, `socks_listen`, `http_listen` or `browser_listen` |
+| `IN-TYPE` | `mixed`, `socks`, `http` or `tun` | connections that came in on that kind of local port (`tun`: enhanced mode) |
+| `SUB-RULE` | `(CONDITION),TABLE` | when the condition matches, the rules of [sub-rule table](#listeners-and-sub-rules) TABLE decide; when none of them matches, the next rule does |
 | `AND`, `OR`, `NOT` | conditions in parentheses | see below |
 | `MATCH` | — | final rule |
 
@@ -365,11 +495,11 @@ Combine rules with `AND`, `OR` and `NOT`, as in Surge and Clash. Each condition 
 - NOT,((OR,((GEOSITE,cn),(GEOIP,cn)))),Proxy                   # everything not Chinese
 ```
 
-An `IP-CIDR` or `GEOIP` condition resolves the domain first unless it has `no-resolve`, as on its own. `linker route explain` evaluates combined rules too; a `GEOSITE` or `RULE-SET` condition it cannot check offline makes the rule uncertain only when it could change the result.
+An `IP-CIDR` or `GEOIP` condition resolves the domain first unless it has `no-resolve`, as on its own. `linker route explain` evaluates combined rules too. It checks `GEOSITE`, `GEOIP` and `RULE-SET` conditions against Linker's downloaded copies of the sets; one it cannot check offline (no copy yet, or entries such as ports, processes or logical rules) makes the rule uncertain only when it could change the result.
 
 Policies are a group name, a node name, `DIRECT` or `REJECT`.
 
-`GEOIP` and `GEOSITE` use [SagerNet's geoip](https://github.com/SagerNet/sing-geoip) and [geosite](https://github.com/SagerNet/sing-geosite) rule sets (`geoip-cn`, `geosite-google`). Linker keeps copies of the ones the rules use under `rulesets/`, updates them every 72 hours, and the core loads those copies, reloading a file in place when it changes: an update cuts no connection. Until Linker has a copy in use (the first time a rule needs one), the core downloads the set itself; a new copy is used from the next reload, or at once with `linker ruleset update --name geoip-cn`, which then reloads the core one time. A failed update keeps the copy from before. `linker ruleset list` shows every downloaded rule set (rule lists, IP-ASN data and geo data) with its source, last update, size and last error; `linker ruleset update [--name …] [--dry-run]` updates them now. The `__linker_geo_` name prefix is reserved for these copies.
+`GEOIP` and `GEOSITE` use [SagerNet's geoip](https://github.com/SagerNet/sing-geoip) and [geosite](https://github.com/SagerNet/sing-geosite) rule sets (`geoip-cn`, `geosite-google`). Linker keeps copies of the ones the rules use under `rulesets/`, updates them every 72 hours, and the core loads those copies, reloading a file in place when it changes: an update cuts no connection. In enhanced mode on macOS and Linux the core runs in the Linker Helper with [private copies](enhanced-mode.md) of the files, so a rule list whose contents changed reloads the core, which ends open connections (an update that changes nothing does not); changed geo data is used from the next reload, or at once with `linker ruleset update --name geoip-cn`. The core never downloads them itself, so a first start does not wait on the network (or hang where GitHub is blocked): until Linker has a copy, the set is an empty stand-in and rules that use it match nothing. Linker fetches it right after the start, directly and then through its own proxy once a line works, tries again every minute while it fails, and reloads the core once when the first copy arrives. `linker status` and the Rules page say what is still missing, and why. A geo set in a new format is used from the next reload, or at once with `linker ruleset update --name geoip-cn`. A failed update keeps the copy from before. `linker ruleset list` shows every downloaded rule set (rule lists, IP-ASN data and geo data) with its source, last update, size and last error; `linker ruleset update [--name …] [--dry-run]` updates them now. The `__linker_geo_` name prefix is reserved for these copies.
 
 `IP-ASN` uses [MetaCubeX ASN source rule sets](https://github.com/MetaCubeX/meta-rules-dat/tree/sing/asn), which contain IPv4/IPv6 prefixes. The normal rule-list downloader keeps a local copy under `rulesets/`, refreshes it daily and preserves the last good copy if a download fails. Run `linker rulelist update` to fetch immediately. No separate `rule_sets` entry is needed. The `__linker_ip_asn_` name prefix is reserved for these generated subscriptions. Without a first copy, compilation warns and skips the entire containing rule (including AND/OR/NOT), so the core can start and missing data inside NOT cannot become a catch-all. Offline `route explain` reads the same local data; without it the rule is uncertain. `no-resolve` behaves like `IP-CIDR`.
 
@@ -402,20 +532,172 @@ Profile rules removed by overrides are shown struck through by default; they can
 
 Profile, backup and export formats do not change. Existing app/site rules, App selector groups and their order remain intact during import and restore; there is no automatic sorting migration or new rule tier.
 
-Device rules (an exact-host `SRC-IP-CIDR`, set on the Devices page) always come first: other rules are added, moved and edited below them, by the app, the CLI and the API alike. The final `MATCH` rule stays last; only its policy changes.
+Device rules (`SRC-MAC` or an exact-host `SRC-IP-CIDR`, set on the Devices page) always come first: other rules are added, moved and edited below them, by the app, the CLI and the API alike. The final `MATCH` rule stays last; only its policy changes.
 
 From the CLI: `linker rule preview --kind add --rule "DOMAIN-SUFFIX,example.org,Proxy"`, then `linker rule apply --preview-id <id>` is the reviewable edit flow. Legacy `rule add` is kept: omitted position means before `MATCH`, an explicit `--position 0` still means the first allowed position after device rules, and an existing identical condition is replaced in place. `rule move` is the explicit reorder operation. `linker rule types` (types, policies, rule sets), `linker rule check --rule ...` (validate without saving), `linker rule set --index N --rule ...` (edit in place), `linker rule add`, `rule move`, `rule remove`.
 
-Clash `load-balance` groups import as `load-balance` with their strategy (Clash's default, `consistent-hashing`, when none is set; `sticky-sessions` becomes `consistent-hashing` with a warning). A proxy's `dialer-proxy` imports into `via`.
+### When a line is gone
+
+Providers drop and rename lines. When a subscription update (or a refresh, or a start) leaves a rule naming a line that no subscription has any more, Linker does not refuse the profile:
+
+- The rule stays in the profile as written, and uses the line again by itself once it is back.
+- Meanwhile its traffic goes to the main group (usually `Proxy`). When the main group has no line left (only `DIRECT`, or nothing), the traffic is rejected. It is never sent out directly because a line disappeared.
+- It is shown: the update result, `linker status`, `linker profile check` and the core's start name the rule and the missing line, and the Rules and Devices pages mark the entry "Line gone, using Proxy". `linker route explain` says so in its note.
+
+The other places that name a line behave the same way:
+
+- The `global` policy and a listener's `policy` also use the main group, or `REJECT`.
+- A rule in a `sub_rules` table also uses the main group, or `REJECT`.
+- A group leaves the member out; a group left with no member rejects (it does not fall back to `DIRECT`).
+- A node whose `via` hop is gone does not connect until the hop is back: without it, the node would see this computer's own address.
+- A [named resolver](#named-resolvers-with-an-outbound) whose `via` line is gone fails closed: its DNS queries fail, with a warning naming the resolver and the line, until the line is back or you choose another `via`. They never move to the main group, `dns.remote` or `dns.direct`.
+- A rule that names the built-in tailnet (`TAILNET`, or the policy name you gave it) is not a gone line: it is rejected while the tailnet is off, never sent to the main group.
+- A network policy's `select` pick is skipped: the group keeps its own choice.
+- Temporary rules and modules that name a gone line are left out, as before, so their traffic follows your rules.
+
+Writing still catches typos. A rule added or edited, a group, an override or a whole profile (`linker profile set`) that brings in a name that does not exist is refused as before. `profile set` and `profile check --file` accept a reference to a gone line only where the saved profile already has that same reference, so a profile fetched and put back unchanged still saves.
+
+Clash `load-balance` groups import as `load-balance` with their strategy (Clash's default, `consistent-hashing`, when none is set; `sticky-sessions` becomes `consistent-hashing` with a warning). A proxy's `dialer-proxy` imports into `via`. A `relay` group (the connection goes through its proxies in order, the first one first) imports as a chain: `relay [A, B, C]` becomes `via` C → B and B → A, and the group a `select` group of C alone, so rules naming it still work. C then connects this way wherever it is used, which the import notes. A relay that cannot be a chain imports as a `select` group of its members, with a warning saying why: a member that is a group, `DIRECT` or `REJECT`, a proxy-provider (`use`), fewer than two proxies, a proxy listed twice, or a member that already connects through something (its `dialer-proxy`, or another relay).
 
 Clash names are accepted when importing (`REJECT-DROP`, `REJECT-TINYGIF` become `REJECT`). Unsupported Clash rule types such as `SCRIPT` are reported and dropped; `IP-ASN`, source ports, supported protocols and logical conditions are retained. `USER-AGENT` is reported with an explanation and alternatives. HTTP `rule-providers` are imported as `format: list` rule sets (`mrs` ones are reported and dropped).
 
+## Listeners and sub-rules
+
+On a computer, Linker greets the core on `listen` every 30 seconds, as a SOCKS client would. A core can keep running yet stop taking connections, for example when it runs out of file descriptors or a listener hangs. If the core does not answer within 5 seconds three times in a row, Linker restarts it on the same profile, which ends open connections. It does this at most three times an hour. The event log (`linker event list`) records each restart, and records when Linker stops restarting. The phone apps have no proxy port, and their system restarts a VPN that stops.
+
+A listener is an extra local proxy port with routing of its own, next to `listen`. Its connections
+use a sub-rule table (`rules`), go to one policy (`policy`), or, with neither, follow the main rules:
+
+```yaml
+listeners:
+  - {name: work, type: mixed, listen: 127.0.0.1:7920, rules: work}        # the work table first
+  - {name: game, type: socks, listen: 0.0.0.0:7921, policy: Auto,          # everything via Auto
+     users: [{username: me, password: secret}]}
+  - {name: plain, type: http, listen: 127.0.0.1:7922}                      # the main rules
+  - {name: downloads, type: mixed, listen: 127.0.0.1:7923, limit: {down: 20, up: 5}}  # at most 20/5 Mbit/s
+sub_rules:
+  work:
+    - DOMAIN-SUFFIX,corp.example.com,DIRECT
+    - SUB-RULE,(NETWORK,udp),work-udp
+    - GEOIP,cn,DIRECT
+    # no MATCH: whatever this table does not match falls back to the main rules
+  work-udp:
+    - DST-PORT,443,REJECT
+    - MATCH,DIRECT
+rules:
+  - SUB-RULE,(DOMAIN-SUFFIX,example.io),work   # main-port traffic to example.io uses the work table
+  - IN-NAME,plain,Proxy
+  - MATCH,Proxy
+```
+
+- `name`: letters, digits, `-` or `_`, unique. `IN-NAME` rules use it; the core knows the port as
+  `listener:<name>`.
+- `type`: `mixed` (HTTP and SOCKS5 on one port), `socks` or `http`.
+- `listen`: `address:port`, used as written. `127.0.0.1` keeps the port to this computer; `0.0.0.0`
+  (or `::`) opens it to other devices: `allow_lan` does not apply to listeners. A listener open to
+  other devices without `users` is allowed, with a warning (the build's, `linker listener add`'s and
+  the app's): anyone who can reach the port can use your lines. Its port cannot be one of `listen`,
+  `socks_listen`, `http_listen`, `browser_listen`, the router mode's DNS
+  port, or another listener's.
+- `users`: usernames and passwords the port asks for. Passwords are secrets: the API, `linker
+  listener list` and `linker profile get` show `***` unless asked for secrets, and a profile saved
+  with `***` keeps the saved password.
+- `rules` or `policy`, not both. `rules` names a table of `sub_rules`; `policy` a node, group,
+  `DIRECT` or `REJECT`.
+- `limit`: a speed cap in Mbit/s, `down` toward the port's clients and `up` from them, each
+  optional (0.1 to 100000; left out or 0: no cap that way). See [Speed limits](#speed-limits).
+
+### Speed limits
+
+A listener's `limit` caps all of its connections together, TCP and UDP, not each connection: with
+`limit: {down: 20}`, ten downloads through the port share 20 Mbit/s, and a download through another
+port or the main port is not slowed by them. So with one line, a downloader on its own port leaves
+room for everything else.
+
+What it is not:
+
+- A cap, not priorities: bandwidth a capped port leaves unused is not lent to it, and an uncapped
+  port gets no guaranteed share.
+- Only listeners: the main port (`listen`, `socks_listen`, `http_listen`) and traffic taken by
+  enhanced mode are never capped.
+- Measured at this computer, before the line: a line's own overhead (encryption, framing) is not
+  counted, so the line carries slightly more than the cap.
+- Smooth on average, over about a tenth of a second: a short burst can pass ahead of the cap. UDP
+  waits at most 200 ms for its turn; packets beyond that are dropped rather than delayed further,
+  so games and calls on a capped port see loss instead of a growing delay.
+- Capped connections take a plain copy path (connections of ports without a cap keep the fast
+  kernel paths); a capped port is capped anyway.
+
+Changing a cap applies to the port's open connections at once, without cutting them. Adding a cap
+to a port that had none applies to its new connections; open ones keep going uncapped until they
+end. In enhanced mode, where the Linker Helper runs the core, a change of caps restarts the core
+when the configuration uses local rule files (the Helper copies them afresh on every start), which
+cuts open connections as any other change does.
+
+A Linker Helper older than this feature cannot apply caps: Linker then starts without them and
+warns ("speed limit not applied: the Linker Helper is older than this Linker") until the Helper is
+updated (Update now on Overview, or `linker helper update`).
+
+`linker listener add --name downloads --listen 127.0.0.1:7923 --limit-down 20 --limit-up 5` sets a
+cap (Mbit/s; `0` for no cap that way); without `--limit-down` and `--limit-up` the saved cap stays.
+
+`sub_rules` are named rule tables in the syntax of `rules`: any rule type, `RULE-SET`, `AND`/`OR`/`NOT`,
+and `SUB-RULE` into another table (no loops, at most 8 tables deep). `MATCH` may only be last. A
+table without `MATCH` **falls back to the main rules**: for a listener, its connections that no rule
+of the table matches go through the main rules from the top; for `SUB-RULE`, to the main rule after
+the `SUB-RULE`. Table names cannot be a node's or a group's.
+
+Order: the listeners' own routing comes first, ahead of every rule, temporary rules and modules
+included (those only change the main rules, so a dedicated port is not changed by them). Listeners
+apply in rule mode only: in global and direct mode every connection follows the mode, as in Clash
+Meta. On phones (iOS, Android) listeners are not opened, with a warning; `IN-NAME` and `IN-PORT`
+never match there.
+
+`linker route explain --host H --listener work` (or `--in-port 7920`) says which table and rule
+decided (`sub_rule`, `sub_index`), or that the table matched nothing and the request **fell back to
+the main rules** (`fell_back`, and a `note` saying so). Without `--listener` or `--in-port`, explain
+assumes the main port. The Requests page names a sub-rule table's rules as `sub_rules:<table>`.
+
+`linker listener list`, `linker listener add --name work --listen 127.0.0.1:7920 --rules work
+--dry-run` (replaces a listener with the same name), `linker listener remove --name work` (refused
+while `IN-NAME` rules name it); MCP `list_listeners`, `set_listener`, `remove_listener`. Edit
+`sub_rules` with `linker subrule list`, `linker subrule set --name work --rule ... --rule MATCH,Proxy
+--dry-run` (or `--file`, one rule per line) and `linker subrule remove --name work` (refused while a
+listener or a `SUB-RULE` uses it); MCP `list_sub_rules`, `set_sub_rules`, `remove_sub_rules`. In the
+app: Settings › Advanced › Listeners, and the sub-rule tables on the Rules page.
+
+Clash Meta (mihomo) `listeners` of type `mixed`, `socks` and `http` import with their port, `listen`
+(default `0.0.0.0`, as in Clash Meta), `users`, `rule` (a sub-rule) and `proxy`; `sub-rules` import
+as `sub_rules`. Other listener types (`tun`, `redir`, `tproxy`, `tunnel`, `shadowsocks`, `vmess`,
+`tuic`, ...) and listeners on Linker's own ports are dropped and listed in the result's `dropped`;
+enhanced mode takes the place of `tun`, `redir` and `tproxy`. A whole-config import keeps this
+computer's listeners unless asked for the config's (see [Settings kept on import](#settings-kept-on-import)).
+
 ## Groups
 
+The main group is the first `select` group that is not an app's own (`App: …`): Overview picks a line in it, and global mode uses it when the profile sets no `global` (with no such group, the first group, then the first line, then `DIRECT`). Up to v0.7.9, global mode used the first group even when that was an automatic one listed before the main group.
+
+Groups can be edited one at a time without touching the YAML: in the app, **New group** on the
+Policy groups page and the **Edit** and **Delete** buttons on each group your profile defines (name,
+type, members picked from your lines, groups and subscriptions, a name filter for subscriptions, and
+the test URL and interval for automatic groups); from the CLI, `linker group set`, `linker group
+rename --name Old --to New` and `linker group remove`. Renaming a group carries everything that names
+it along: other groups, rules, listeners, chains, network policies, overrides and its saved choice.
+A group still used by rules, other groups, chains, the global policy, network policies or overrides
+is not deleted: Linker names what uses it, so you can change those first. Groups that overrides add and per-app
+groups are not editable there.
+
+The first `select` group (per-app groups aside) is the main group: the Overview and Lines pages and the menu
+choose a line in it. Give it an automatic type in the app or with `linker group set` and Linker keeps it a
+`select` group, adds an automatic group of that type with its lines (without DIRECT, which often wins a
+speed test and would send everything out directly) and chooses that. A profile without a `select` group has
+no lines to choose on the Lines page; **Show my lines** there, or `linker group add-auto`, turns the
+automatic group that `MATCH` goes to into such a main group.
+
 - `select`: you or an agent pick the member (`linker group select`); the choice survives reloads and restarts.
-- `url-test`: picks the fastest member automatically (`interval`, `tolerance` in ms, `url`).
+- `url-test`: picks the fastest member automatically (`interval`, `tolerance` in ms, `url`). It keeps its member unless another is more than `tolerance` faster (50 ms when not set), at its own checks and after a speed test you run.
 - `fallback`: uses the first member, in order, that works. A member is down when its health check fails (every `interval`, default 3m, against `url` or `test_url`, each check limited to `timeout` milliseconds, default 5000) or after 3 connections through it fail in a row; traffic then moves to the next member at once, and back to an earlier one as soon as its check passes again. Open connections stay where they are. When every member is down, the group keeps trying the one that went down first rather than refusing traffic. Checks pause while the group is unused (30 minutes, or the interval if longer) and run again on the next connection. The Line groups tab of the Lines page marks a group that is not on its first member ("On backup") and says why; `linker event list` records each switch. Clash and Surge `fallback` groups import as this type, with their `timeout` (Surge's in seconds). It is a Linker extension to sing-box (`linker-fallback`): with an older Linker Helper it runs as `url-test` until the Helper is updated.
-- `smart`: uses the member that has worked best lately, per destination (see **Auto** below). Every real connection through the group counts (did it open, how long it took), and so does a health check of every member (every `interval`, default 3m, against `url` or `test_url`, each limited to `timeout` milliseconds, default 5000). The last 50 results per member are kept, in memory; a result counts half as much after 10 minutes. A member's success rate is S = (weighted successes + 1) / (weighted results + 1), its latency L the weighted average time of its successes, and its score 100 × S² × 500 / (500 + L), from 0 to 100: reliability counts more than speed. The group moves at once when its member is down (3 connections in a row failed, or its latest check failed); otherwise it moves only to a member scoring at least 15% and 5 points more, and not within 5 minutes of its last move, so two similar members do not take turns. When every member is down it stays where it is. Open connections stay where they are. `linker group list`, `GET /v1/groups` and the Line groups tab of the Lines page show each member's score and the latest switch with its reason. For each member they show why it is down first; otherwise its success rate as it is (the share of recent results that worked, not the smoothed S) and the average time of the results that worked. With too few recent results (less than about 3) they say "just started" instead of a percentage, and a member that nothing has got through lately has no average time; `linker event list` records each switch (`group.failover` when the member was down, else `group.smart`). Clash (mihomo's Smart variant) and Surge `smart` groups import as this type with their `url`, `interval` and `timeout`; their other options (`policy-priority`, `uselightgbm` and the like) are reported and left out. It is a Linker extension to sing-box (`linker-smart`): with an older Linker Helper it runs as `url-test` until the Helper is updated.
+- `smart`: uses the member that has worked best lately, per destination (see **Auto** below). Every real connection through the group counts (did it open, how long it took), and so does a health check of every member (every `interval`, default 3m, against `url` or `test_url`, each limited to `timeout` milliseconds, default 5000). The last 50 results per member are kept, in memory; a result counts half as much after 10 minutes. A member's success rate is S = (weighted successes + 1) / (weighted results + 1), its latency L the weighted average time of its successes, and its score 100 × S² × 500 / (500 + L), from 0 to 100: reliability counts more than speed. The group moves at once when its member is down (3 connections in a row failed, or its latest check failed); otherwise it moves only to a member scoring at least 15% and 5 points more, and not within 5 minutes of its last move, so two similar members do not take turns. A speed test you run (the Lines page, the phone apps, `linker test`, `POST /v1/test`) counts as a health check of each member it measured, and when it measured the group's member and at least one other, the group moves to the fastest of them right away, whatever the 5 minutes and the 15%: what the results show fastest is what the group uses (a tie keeps the member). The switch reads "B was fastest in a speed test (B 80 ms, A 300 ms)". Its own checks and real connections go on as before, so it may move again later. When every member is down it stays where it is. Open connections stay where they are. `linker group list`, `GET /v1/groups` and the Line groups tab of the Lines page show each member's score and the latest switch with its reason. For each member they show why it is down first; otherwise its success rate as it is (the share of recent results that worked, not the smoothed S) and the average time of the results that worked. With too few recent results (less than about 3) they say "just started" instead of a percentage, and a member that nothing has got through lately has no average time; `linker event list` records each switch (`group.failover` when the member was down, else `group.smart`). Clash (mihomo's Smart variant) and Surge `smart` groups import as this type with their `url`, `interval` and `timeout`; their other options (`policy-priority`, `uselightgbm` and the like) are reported and left out. It is a Linker extension to sing-box (`linker-smart`): with an older Linker Helper it runs as `url-test` until the Helper is updated.
 - `load-balance`: spreads connections over the members that pass their latency test (all of them until the first test, or when none passes). `strategy: round-robin` (the default) sends each new connection to the next member; `strategy: consistent-hashing` keeps each site on one member, by registrable domain (`www.example.co.uk` and `api.example.co.uk` share one) or IP, and moves a site only when its member goes down. `url` and `interval` tune the test as for `url-test`. Existing connections stay on their member.
 
 ```yaml
@@ -476,7 +758,7 @@ overrides:
       delete:  ["GEOSITE,category-ads-all,REJECT"]
 ```
 
-- **Nodes**: in scope are the subscription's nodes after its `filter`, `exclude`, `rename` and `flag` (with `scope: all`, every subscription's and your own). `remove`, then `patch`, then `add`. A patch may set only non-secret tuning fields: `tls.sni`, `tls.insecure`, `tls.alpn`, `tls.fingerprint`, `transport.host`, `transport.path`, `transport.headers`, `up_mbps`, `down_mbps`, `ports`, `hop_interval` (Hysteria), `congestion`, `udp_relay_mode`, `zero_rtt`, `heartbeat` (TUIC) and AnyTLS's idle-session settings; a field a node's protocol does not use is skipped for that node. Passwords, keys, the server and the protocol cannot be changed. `tls.insecure: true` turns off certificate checks and is always reported. So is a patch `via` on a SOCKS node, or an HTTP node without TLS, that has a username or password (`override.via_plaintext`): its credentials then go through that node unencrypted. Added nodes never take a subscription node's name: when a subscription starts shipping a node by that name, the added one is left out with a warning, and the profile keeps working. Those added for a subscription count as its lines (groups that `use` it, `lines_from`). Patches never see the nodes an override adds; chain those with the override's own `nodes.via` (added node name → node or group).
+- **Nodes**: in scope are the subscription's nodes after its `filter`, `exclude`, `rename` and `flag` (with `scope: all`, every subscription's and your own). `remove`, then `patch`, then `add`. A patch may set only non-secret tuning fields: `tls.sni`, `tls.insecure`, `tls.alpn`, `tls.fingerprint`, `transport.host`, `transport.path`, `transport.headers`, `security` (VMess: `auto`, `aes-128-gcm`, `chacha20-poly1305`, `aes-128-cfb`, `none` or `zero`), `up_mbps`, `down_mbps`, `ports`, `hop_interval` (Hysteria), `congestion`, `udp_relay_mode`, `zero_rtt`, `heartbeat` (TUIC) and AnyTLS's idle-session settings; a field a node's protocol does not use is skipped for that node. Passwords, keys, the server and the protocol cannot be changed. `tls.insecure: true` turns off certificate checks and is always reported. So is a patch `via` on a SOCKS node, or an HTTP node without TLS, that has a username or password (`override.via_plaintext`): its credentials then go through that node unencrypted. Added nodes never take a subscription node's name: when a subscription starts shipping a node by that name, the added one is left out with a warning, and the profile keeps working. Those added for a subscription count as its lines (groups that `use` it, `lines_from`). Patches never see the nodes an override adds; chain those with the override's own `nodes.via` (added node name → node or group).
 - **Groups**: `delete`, then `members`, then `prepend` (before your groups) and `append` (after them). Overrides cannot take over the main group (the first `select` group): a prepended group may not be a `select` group, and the main group cannot be deleted (or so replaced); its members can be changed. An added group may not reuse a name.
 - **Rules**: `prepend` goes after device, temporary and module rules and before your own; `delete` removes your rules (whole lines, compared after normalising case and spaces); `append` goes before the final `MATCH`, which overrides cannot change.
 - In order: the first override in the list applies first. An override for a subscription that does not exist waits until it does. Operations that match nothing are kept (a later update or import may bring what they name) and reported. `linker profile check` lists these warnings, and `linker route explain` reports a rule an override added as layer `override:<name>`.
@@ -497,7 +779,7 @@ Profiles from now on keep top-level keys a Linker version does not know, so an o
 `linker override import-cvr --file Rules.yaml --dry-run` (MCP `import_cvr_override`, API `POST /v1/overrides/import-cvr`) turns one Clash Verge Rev override file into one override, named after the file (cut to 64 bytes) unless `--name` is given; an override with that name is replaced in place:
 
 - **Sequence files** (`prepend`, `append`, `delete`) for rules, proxies or proxy groups; `--kind rules|proxies|groups` when the file alone does not tell (a file that only deletes names). Rules are parsed as Linker rules (Clash syntax); `MATCH`, unsupported rules and rules naming a policy or rule list this profile does not have are skipped. Proxies go through the Clash proxy importer and join the main group, as CVR adds them to the first `select` group; `dialer-proxy` becomes a chain (`nodes.via`); one naming `DIRECT`, `REJECT` or something this profile does not have is dropped and reported. A proxy or group with the name of one the profile already has is skipped (an earlier import of the same file does not count). A deleted proxy becomes `nodes.remove` of exactly that name. Groups keep their Clash type; a prepended `select` group is added after your groups instead, so the main group stays, and the main group is never deleted. `skip-cert-verify` becomes `tls.insecure` and is shown as a security change.
-- **Merge files**: the older `prepend-rules`, `append-rules`, `prepend-proxies`, `append-proxies`, `prepend-proxy-groups` and `append-proxy-groups` keys, as above, and the `rule-providers` the added rules use (added as rule lists). Everything else is skipped with the reason: `dns`, `hosts`, ports, `mode`, `tun` and the like are this computer's settings, and whole `rules`, `proxies` or `proxy-groups` lists make a full configuration (use `linker profile import-clash`).
+- **Merge files**: the older `prepend-rules`, `append-rules`, `prepend-proxies`, `append-proxies`, `prepend-proxy-groups` and `append-proxy-groups` keys, as above, and the `rule-providers` the added rules use (added as rule lists). `global-ua` becomes the User-Agent of the subscriptions in the override's scope that have none of their own (the preview names them; it stays on the subscriptions if the override is removed). Everything else is skipped with the reason: `dns`, `hosts`, ports, `mode`, `tun` and the like are this computer's settings, and whole `rules`, `proxies` or `proxy-groups` lists make a full configuration (use `linker profile import-clash`).
 - **Scripts** are not imported: Linker does not run scripts.
 
 The preview lists the diff, the rule lists it adds and every skipped part with the reason; it never shows passwords. Files are at most 1 MB.
@@ -516,11 +798,27 @@ The value must be a node or group, not `DIRECT` or `REJECT` (remove the entry to
 
 `use` pulls in every node of the listed subscriptions; `filter` keeps only names matching a regular expression.
 
-A subscription's `filter` and `exclude` match the provider's names; then `rename` and `flag` give the names Linker uses everywhere (groups, rules, the app). The flag is the country the node was measured to exit in (`linker node locate`), else guessed from its name. `linker sub preview` (or the Subscriptions page) shows the result before you save; `linker sub set` saves it and moves references to renamed nodes (group members, rule policies, chains in `via` on either side, nicknames, network policies, the lines you picked) to the new names. An edit that drops a node a rule still names is refused, with the reason.
+A subscription's `filter` and `exclude` match the provider's names; then `rename` and `flag` give the names Linker uses everywhere (groups, rules, the app). The flag is the country the node was measured to exit in (`linker node locate`), else guessed from its name. `linker sub preview` (or the Subscriptions page) shows the result before you save; `linker sub set` saves it and moves references to renamed nodes (group members, rule policies, chains in `via` on either side, nicknames, network policies, the lines you picked) to the new names. An edit that drops a node a rule still names is refused, with the reason. `linker sub set NAME --new-name NEW` (or the Name field in the edit dialog) renames the subscription itself: the groups that `use` it, the lines setting and overrides scoped to it follow in the same change, and `--dry-run` lists them first.
+
+Linker downloads subscriptions with the User-Agent `Linker/<version> clash.meta`, which asks providers for Clash YAML (it carries the most detail). Some providers answer only some clients: give such a subscription its own with `user_agent` (a provider that serves sing-box JSON to the `sing-box` User-Agent can be read that way too) (`linker sub add --user-agent`, `linker sub set --name airport --user-agent "clash-verge/v2.0.0"`, or the User-Agent field of the Add dialog, under More options, which opens by itself when an address answers with no subscription, and of the edit dialog; empty goes back to Linker's). It is sent on every download of that subscription: adding, updates, and checking a backup before restoring it. One line, at most 256 bytes.
+
+Linker downloads a subscription directly first. When that fails and Linker is on, it asks again through the current line (the main group's choice, the one global mode uses), whatever the rules say: a provider whose address your network blocks is still reached, even when a rule (`MATCH,DIRECT`, a `GEOIP` or domain rule) would send it out directly. The retry goes through a port of its own on this computer (`127.0.0.1`, a port Linker picks when it starts, with a password only Linker knows), so the proxy port and your apps keep the rules. With no line chosen (Overview on DIRECT) it goes through the proxy port and the rules, as before. Phones have no retry.
+
+A subscription can instead update through this computer's system proxy, for a provider only another program's proxy reaches (a company proxy, or another proxy app you keep running): `update_via: system_proxy` (`linker sub add --update-via system-proxy`, `linker sub set --name airport --update-via system-proxy`, or Update via in the Add dialog's More options and the edit dialog; `automatic` goes back). Linker reads the system proxy at each update: on macOS the network settings' HTTPS, HTTP and SOCKS proxies, on Windows the Internet Options (WinINet) proxy, on Linux GNOME's or KDE's. An `https://` subscription uses the HTTPS proxy, else the SOCKS one; an `http://` one the HTTP proxy, else SOCKS. It then goes only through that proxy, with no direct attempt and no retry through Linker; a failure says it was through the system proxy. When the system proxy is Linker itself (any of its ports on this computer), none is set, it is only an automatic configuration (PAC) file, or it cannot be read, the subscription updates automatically instead, the event log says why, and `linker sub list` and the edit dialog show it.
+
+Some panels (v2board, xboard and the like) pick the answer by client and send others a web page or a JSON notice. When a subscription without a User-Agent of its own answers Linker's with something that is not a subscription, Linker asks again as other clients do, in this order: `clash-verge/v2.0.0`, `mihomo/1.19`, `ClashMetaForAndroid/2.11`, `v2rayN/7.0`. The first that gets a subscription is kept as that subscription's `user_agent`, so its updates ask the same way, and the event log says which one it was. HTTP and network errors are not retried with another User-Agent. When none gets a subscription, the error says what came back (an HTML page, JSON, nothing, or another content type, with the HTTP status) and never any of its content.
+
+```yaml
+subscriptions:
+  - name: airport
+    url: https://example.com/sub?token=...
+    user_agent: clash-verge/v2.0.0
+    update_via: system_proxy   # optional; empty: automatically
+```
 
 When the provider sends a `subscription-userinfo` header, Linker shows the plan's data used and left and its expiry, and notes in the event log when it is about to expire, has expired, or has used 90% or all of its data. A failed update keeps the cached nodes; automatic retries back off from 5 minutes, doubling, up to the interval. Subscription URLs carry the provider's token: Linker keeps them out of errors, logs and the app, and the API masks them unless asked (`?secrets=true`). A subscription node whose name collides with another node is renamed `<subscription>/<name>`.
 
-`include_all: true` adds every node, from the profile and all subscriptions, so the group keeps up with subscription updates. `country: US` adds every node whose traffic exits in that country, as Linker measures it through the node (`linker node locate`), whatever the node is called; with no such node the group rejects traffic rather than sending it out directly. The Apps page and `linker app route` create these groups for you:
+`include_all: true` adds every node, from the profile and all subscriptions, so the group keeps up with subscription updates. `country: US` adds every node whose traffic exits in that country, as Linker measures it through the node (`linker node locate`), whatever the node is called; with no such node the group rejects traffic rather than sending it out directly. `linker app route` creates these groups for you:
 
 **Auto.** The groups Linker makes for "auto" and for a country (`Auto`, `Auto US`) are `smart` groups over those nodes, so an app or site set to auto stays fast without anyone choosing a line:
 
@@ -545,7 +843,7 @@ groups:
   - {name: Auto, type: smart, include_all: true}          # the best node for each site
   - {name: Auto US, type: smart, country: US}             # the same, among nodes that exit in the US
   - {name: Fastest, type: select, pick: speed, proxies: [HK 01, JP 01, US 01]}
-  - name: "App: ChatGPT"                                   # made by the Apps page
+  - name: "App: ChatGPT"                                   # made by linker app route
     type: select
     include_all: true
     proxies: [DIRECT, Proxy, Auto, Auto US]
@@ -772,12 +1070,32 @@ android:
 
 `apps` are package names (`adb shell pm list packages`, or the app's Play Store address `?id=`). An app outside the VPN never reaches Linker, so no rule, mode or line applies to it: it uses the phone's network directly. To send an app through a particular line instead, keep it in the VPN and add a `PROCESS-NAME` rule with its package name. `include` needs at least one app. Apps that are not installed are skipped. Linker itself always stays in its VPN, which it needs to work.
 
+In the app, Settings → Per-app VPN → Choose apps lists the apps with a launcher icon. Turn on **Show system apps** to list every installed app too, such as Google Play services, the download manager and carrier services; they are marked *System* and come after the others, and the search covers them. Apps already on the list always show, checked. The APKs on GitHub can see every installed app (`QUERY_ALL_PACKAGES`). A Google Play build, when there is one, cannot: Play restricts that permission, so there the picker offers only the apps with a launcher icon. You can still name any package in the profile.
+
+## Windows: block apps when Linker is off
+
+Apps listed here get no network unless Linker carries their traffic, also before Linker starts and after it quits or crashes (loopback and the local network stay open). See [app-block.md](app-block.md).
+
+```yaml
+app_block:
+  - name: Discord
+    path: C:\Users\me\AppData\Local\Discord\app-1.0.9\Discord.exe
+```
+
+`path` is the executable that was marked; the block covers its install folder (for a version folder such as `app-1.0.9`, the folder above it). Each `name` and `path` appears once. The list alone changes nothing on the computer: `linker app block` or `linker appblock sync` sets Windows' filters to match it, with administrator rights. In Direct mode Linker refuses these apps' connections except to the local network. Other systems keep the list and ignore it.
+
 ## LAN devices
 
 The Devices page shares the existing `listen` port with `allow_lan`, and writes
-ordinary exact-host `SRC-IP-CIDR` rules at the top of the list, before existing
+ordinary `SRC-MAC` rules when identity is known, otherwise exact-host
+`SRC-IP-CIDR` rules, at the top of the list, before existing
 site, app, category and subnet rules. Devices use the proxy port; nothing is captured transparently (for that, run Linker on the router: see below). See [LAN proxy devices](lan-devices.md)
 for device setup, QR details and retained traffic semantics.
+
+Saved labels live in `device_names`, keyed by `mac:<canonical MAC>` or
+`ip:<normalized address>` when unknown. Whole-configuration imports preserve
+this computer's labels. Names do not affect routing or restart the core.
+Existing IP rules are converted only by an explicit device binding.
 
 ## Router mode (gateway)
 
@@ -881,7 +1199,7 @@ and [external policy syntax](https://manual.nssurge.com/policy-groups/policy-inc
 Importing a whole Clash or Surge configuration (including migration) replaces the
 routing configuration only: nodes, groups, rules, rule sets and chains. Settings
 that belong to this computer are kept: mode, the global policy, listen and
-browser listen addresses, LAN access, enhanced mode (`tun`, `fake_ip`,
+browser listen addresses, listeners, LAN access, enhanced mode (`tun`, `fake_ip`,
 `tun_preserve_tailscale`), `test_url`, DNS (remote, direct, hosts, named
 servers and policies),
 nicknames, network policies, the sources in use (`lines_from`, `lines_off`) and the Android per-app VPN (`android`). Subscriptions are kept too, and so are [overrides](#overrides): they are applied to the imported routing, and the preview lists each with what of it no longer matches (a rule it deletes that the configuration does not have, say). An override that no longer fits at all (a rule naming a group the configuration does not have, a group name it now uses) does not stop the import: it is switched off (`enabled: false`, its operations kept) and the preview says why; fix it and switch it on again.
@@ -899,6 +1217,8 @@ the `override` field of the API, or the checkbox in the app. Keys that can be ta
 | `dns.direct` | | `dns-server` |
 | `dns.hosts` | `hosts` | `[Host]` addresses and aliases |
 | `dns.policy` | `dns.nameserver-policy` | `[Host]` `server:` entries |
+| `dns.proxy_server` | `dns.proxy-server-nameserver` | |
+| `listeners` | `listeners` | |
 
 Taking `dns.policy` also takes the imported named servers it uses. If the
 existing DNS configuration is kept, imports that would break a resolver's
@@ -909,10 +1229,19 @@ simple `#<known outbound>` or `#DIRECT` can become a named resolver.
 without an explicit outbound, and multi-server entries with egress
 directives are reported and skipped, not imported with the outbound
 stripped. Legacy direct-only lists still take the first server, with a
-warning. Unsupported global DNS settings such as `proxy-server-nameserver`
-are reported separately.
+warning.
 
-For `dns.hosts` and `dns.policy` the result shows entry counts. Listen
+For `dns.hosts` and `dns.policy` the result shows entry counts, for `listeners`
+their names and addresses; URLs are shown without user info or query.
+
+Listeners are this computer's: the imported `sub_rules` come with the routing, the
+listeners stay. So that they keep working, the import adjusts and says so in the
+setting's `notes`: a sub-rule table a kept listener uses that the configuration
+lacks is kept from this computer (with the tables it enters); a listener whose
+policy was a node or group the configuration does not have uses the main rules;
+`IN-NAME` rules for listeners that are not kept are dropped. Taking the
+configuration's listeners (`--override listeners`) leaves out those on this
+computer's own ports. Listen
 addresses and LAN access are never taken from
 another configuration: its ports are rarely right for this computer.
 

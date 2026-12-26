@@ -66,7 +66,22 @@ class LinkerVpnService : VpnService() {
             // The app reloads a running VPN; a background start finds it
             // already running (Always-on turned on, or after the boot
             // receiver) and leaves its connections alone.
-            if (!background) tunnel?.reload()
+            if (!background) {
+                try {
+                    tunnel?.reload()
+                } catch (e: Exception) {
+                    // A new config that does not start must not crash the
+                    // service, which would take the VPN down with it.
+                    // Never log the config: it holds node secrets.
+                    Log.e(TAG, "reload: ${e.message}")
+                    if (tunnel?.running() != true) {
+                        // Nothing runs, not even the config before: with
+                        // the VPN up, apps would have no internet at all.
+                        stop(forget = false, warnLockdown = true)
+                        return
+                    }
+                }
+            }
             saveSystemState()
             return
         }

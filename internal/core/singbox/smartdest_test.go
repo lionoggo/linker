@@ -326,11 +326,31 @@ func TestSmartRaceAndMove(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	g.mu.Lock()
-	d := g.dests.peek("far.example")
-	ha, hb := d.hist[0], d.hist[1]
-	g.mu.Unlock()
-	if ha == nil || ha.failures != 0 || len(ha.results) != 4 || hb == nil || len(hb.results) != 4 {
+	// Each result is recorded by the goroutine that dialed, which can run
+	// after the connection closed: wait for all eight, reading under g.mu.
+	type hist struct{ results, failures int }
+	read := func() (a, b *hist) {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		d := g.dests.peek("far.example")
+		if h := d.hist[0]; h != nil {
+			a = &hist{len(h.results), h.failures}
+		}
+		if h := d.hist[1]; h != nil {
+			b = &hist{len(h.results), h.failures}
+		}
+		return a, b
+	}
+	deadline = time.Now().Add(3 * time.Second)
+	ha, hb := read()
+	for ha == nil || hb == nil || ha.results < 4 || hb.results < 4 {
+		if time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+		ha, hb = read()
+	}
+	if ha == nil || ha.failures != 0 || ha.results != 4 || hb == nil || hb.results != 4 {
 		t.Fatalf("results: A %+v, B %+v", ha, hb)
 	}
 	// Within the cooldown the destination stays on A (racing covers it).

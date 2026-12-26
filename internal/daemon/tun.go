@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/chenhg5/linker/internal/api"
+	"github.com/chenhg5/linker/internal/elevation"
 )
 
 // SetTUN turns enhanced mode on or off. Turning it on installs the Linker
@@ -25,13 +26,13 @@ func (s *Service) SetTUN(req api.TUNRequest) (api.Change, error) {
 		s.mu.Unlock()
 		switch state {
 		case "":
-			return api.Change{}, errorf(api.CodeUnsupported, "use the desktop app on macOS", "enhanced mode is not available in this build")
+			return api.Change{}, errorf(api.CodeUnsupported, "use the desktop app", "enhanced mode is not available in this build")
 		case "missing", "outdated":
 			if err := s.InstallHelper(); err != nil {
 				return api.Change{}, err
 			}
 		case "ready":
-			// A working Helper from another release: turning enhanced mode
+			// A working Helper of another revision: turning enhanced mode
 			// on (nothing runs in it yet) is the moment to update it. A
 			// failed update keeps the working Helper.
 			if update && turningOn && s.installHelper != nil {
@@ -41,6 +42,8 @@ func (s *Service) SetTUN(req api.TUNRequest) (api.Change, error) {
 			}
 		}
 	}
+	s.proxyMu.Lock() // a profile that does not build may stop the proxy too
+	defer s.proxyMu.Unlock()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	prev := s.prof
@@ -78,6 +81,7 @@ func (s *Service) SetTUN(req api.TUNRequest) (api.Change, error) {
 			s.lastErr = err.Error()
 		} else {
 			s.st.HelperCore, s.st.Running = false, false
+			s.coreDownLocked()
 			s.runNamedDNS, s.runULA, s.dnsReloadSuspended = false, false, false
 			s.runDNSRevision = ""
 			s.runDNSGeneration++
@@ -135,24 +139,82 @@ func (s *Service) InstallHelper() error {
 			hint = fmt.Sprintf("run `%s` in a terminal and keep it running, then try again", s.helperSetup.Command)
 		case s.helperSetup.Command != "":
 			hint = fmt.Sprintf("run `%s` in a terminal, then try again", s.helperSetup.Command)
+		case elevation.Supported():
+			hint = "start Linker as administrator (the desktop app can restart itself for this), then turn on enhanced mode"
 		}
-		return errorf(api.CodeUnsupported, hint, "the Linker Helper is not running, and this Linker cannot install it itself")
+		msg := "the Linker Helper is not running, and this Linker cannot install it itself"
+		if elevation.Supported() {
+			msg = "enhanced mode needs administrator rights, and this Linker is not elevated"
+		}
+		return errorf(api.CodeUnsupported, hint, "%s", msg)
 	}
+	// Replacing the Helper stops a core running in the old one: note
+	// whether Linker was connected (or meant to be), to connect again in
+	// the new Helper.
+	s.mu.Lock()
+	wasRunning := s.core.Running() || s.st.Running
+	s.mu.Unlock()
 	if err := s.installHelper(); err != nil {
+		switch {
+		case errors.Is(err, elevation.ErrApprovalNeeded):
+			return reason(errorf(api.CodeUnavailable, "allow the Linker Helper in System Settings › General › Login Items & Extensions (now open), then turn enhanced mode on again", "the Linker Helper waits for your approval in System Settings"), api.ReasonHelperApproval)
+		case errors.Is(err, elevation.ErrRestarting):
+			// The app launched an elevated copy and is quitting; the new one
+			// turns enhanced mode on after it starts.
+			return reason(errorf(api.CodeUnavailable, "Linker is restarting with administrator rights", "restarting with administrator rights"), api.ReasonAdminRestarting)
+		case errors.Is(err, elevation.ErrCancelled):
+			return reason(errorf(api.CodeUnavailable, "enhanced mode needs administrator rights; nothing changed", "administrator rights were not granted"), api.ReasonAdminCancelled)
+		}
 		return errorf(api.CodeUnavailable, "try again; your system asks for the administrator password", "%v", err)
 	}
 	deadline := time.Now().Add(15 * time.Second)
 	for time.Now().Before(deadline) {
 		s.mu.Lock()
-		state := s.helperState()
+		state, update := s.helperStatus()
 		s.mu.Unlock()
-		if state == "ready" {
+		if state == "ready" && !update {
 			s.event("start", "Linker Helper installed and answering")
-			return nil
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			return s.reconnectAfterHelperLocked(wasRunning)
 		}
 		time.Sleep(300 * time.Millisecond)
 	}
 	return actFirst(errorf(api.CodeUnavailable, "check `linker helper status`; reinstalling may help", "the Linker Helper was installed but does not answer"))
+}
+
+// reconnectAfterHelperLocked starts the core again once a new Linker
+// Helper answers: the old Helper's core stopped with it (wasRunning: Linker
+// was connected, or meant to be, before), and a core still running in
+// enhanced mode was built for the old Helper. Not connected before: it
+// stays so. Callers hold s.mu.
+func (s *Service) reconnectAfterHelperLocked(wasRunning bool) error {
+	running := s.core.Running()
+	if !(wasRunning && !running) && !(s.prof.TUN && running) {
+		return nil
+	}
+	if err := s.reloadLocked("Linker Helper updated", running); err != nil {
+		s.eventCode("start", sum(api.EvHelperReconnect, "the Linker Helper was updated, but Linker could not connect again (%v)", "error", err))
+		return errorf(api.CodeUnavailable, "press Connect on the Home page, or turn enhanced mode off and on again; `linker event list` says more", "the Linker Helper was updated, but Linker could not connect again: %v", err)
+	}
+	if !running {
+		s.st.Running = true
+		s.saveState()
+	}
+	s.event("start", "Linker Helper updated; connected again")
+	return nil
+}
+
+// OpenHelperApproval opens System Settings where the Linker Helper bundled
+// in the app is allowed (macOS 13+; POST /v1/helper/approve).
+func (s *Service) OpenHelperApproval() error {
+	if s.helperApprove == nil {
+		return errorf(api.CodeUnsupported, "on macOS 13 or later, use the Linker app", "approving the Linker Helper is for the macOS app")
+	}
+	if err := s.helperApprove(); err != nil {
+		return errorf(api.CodeUnsupported, "", "%v", err)
+	}
+	return nil
 }
 
 // dnsPortBusy: enhanced mode failed because its DNS listener's port 53 is

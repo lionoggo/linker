@@ -22,6 +22,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/chenhg5/linker/internal/api"
+	"github.com/chenhg5/linker/internal/assistant"
 	"github.com/chenhg5/linker/internal/backup"
 	"github.com/chenhg5/linker/internal/client"
 	"github.com/chenhg5/linker/internal/core"
@@ -33,7 +34,9 @@ import (
 	"github.com/chenhg5/linker/internal/mcp"
 	"github.com/chenhg5/linker/internal/netinfo"
 	"github.com/chenhg5/linker/internal/profile"
+	"github.com/chenhg5/linker/internal/region"
 	"github.com/chenhg5/linker/internal/route"
+	"github.com/chenhg5/linker/internal/sitecheck"
 	"github.com/chenhg5/linker/internal/skill"
 	"github.com/chenhg5/linker/internal/version"
 	"gopkg.in/yaml.v3"
@@ -43,14 +46,11 @@ import (
 // this package does not depend on a specific core.
 var NewCore func() core.Core
 
-// DaemonCore wraps the in-process core so enhanced mode can move it into
-// the Linker Helper with label (where the helper is supported).
+// DaemonCore wraps the in-process core so enhanced mode can move it to the
+// privileged core: the Linker Helper's socket on macOS/Linux, or a second
+// in-process core when this Windows process is elevated (UAC).
 func DaemonCore(local core.Core, label string) core.Core {
-	var r dual.Remote
-	if sock := helper.PathsFor(label).Socket; sock != "" {
-		r = remote.Dial(sock)
-	}
-	return dual.New(local, r)
+	return dual.New(local, platformRemote(local, label))
 }
 
 // sudoUID is the user who ran sudo, else the current user.
@@ -224,6 +224,16 @@ func humanOverrideChange(w io.Writer, v any) {
 	}
 }
 
+// updatesOff says why the daemon neither looks for Linker releases nor
+// installs them: this build never does (version.NoSelfUpdate), and packaged
+// says a package manager updates it instead.
+func updatesOff(packaged bool) string {
+	if packaged {
+		return "this Linker is updated by its package manager"
+	}
+	return version.NoSelfUpdate
+}
+
 func humanChange(w io.Writer, v any) {
 	var ch api.Change
 	b, _ := json.Marshal(v)
@@ -248,6 +258,15 @@ func humanChange(w io.Writer, v any) {
 		fmt.Fprintf(w, "  … %d more\n", ch.ChangesMore)
 	}
 	for _, wn := range ch.Warnings {
+		if ch.SystemProxyReason != "" && strings.HasPrefix(wn, "system proxy: ") {
+			// A change that did the rest (the core started) but not the
+			// system proxy, for a known reason: say which, and what to do.
+			fmt.Fprintf(w, "warning: %s [%s]\n", wn, ch.SystemProxyReason)
+			if tip := api.SystemProxySuggestions[ch.SystemProxyReason]; tip != "" {
+				fmt.Fprintln(w, "  suggestion:", tip)
+			}
+			continue
+		}
 		fmt.Fprintln(w, "warning:", wn)
 	}
 }
@@ -260,22 +279,28 @@ func init() {
 			Noun: "daemon", Verb: "run", Local: true,
 			Summary: "run linkerd in the foreground: owns the profile, drives the core, serves the local API",
 			Flags: []FlagSpec{
-				{Name: "addr", Kind: KindString, Default: defaultAPIAddr(), Usage: "API listen address (loopback)"},
+				{Name: "addr", Kind: KindString, Default: defaultAPIAddr(), Usage: "API listen address (loopback); if another program holds the default one, a free port is used (daemon.json records it)"},
 				{Name: "helper-label", Kind: KindString, Default: defaultHelperLabel(), Usage: "the Linker Helper to use for enhanced mode"},
-				{Name: "no-updates", Kind: KindBool, Usage: "never look for Linker releases (a package manager updates this Linker, as on OpenWrt)"},
-				{Name: "web-addr", Kind: KindString, Usage: "also serve the web UI here for browsers on the LAN, behind `linker web password`: address:port, or interface:port for that interface's address (a router: br-lan:9099)"},
+				{Name: "no-updates", Kind: KindBool, Usage: "say that a package manager updates this Linker, as on OpenWrt (this build never looks for Linker releases by itself)"},
+				{Name: "web-addr", Kind: KindString, Usage: "also serve the web UI here for browsers on the LAN, behind `linker web password`: address:port, or interface:port for each of that interface's addresses, followed as they change (a router: br-lan:9099)"},
 				{Name: "server", Kind: KindBool, Usage: "runs as a server's service without a desktop (set by `linker server install`): the web UI hides the system proxy, launch at login and the menu bar"},
 			},
 			Run: func(ctx context.Context, e *Env) (any, error) {
+				// One Linker per home (internal/instance): when one runs,
+				// hand over to it instead of failing on its ports.
+				lock, held, err := claimDaemon(ctx, e.Home)
+				if err != nil {
+					return nil, err
+				}
+				if held != nil {
+					return held, nil
+				}
+				defer lock.Release()
 				if NewCore == nil {
 					return nil, &api.Error{Code: api.CodeUnsupported, Message: "this build has no proxy core"}
 				}
-				noUpdates := ""
-				if e.Bool("no-updates") {
-					noUpdates = "this Linker is updated by its package manager"
-				}
 				s, err := daemon.New(daemon.Config{Home: e.Home, Core: DaemonCore(NewCore(), e.Str("helper-label")),
-					HelperSetup: helperSetup(e.Str("helper-label")), InstallHelper: helperInstaller(e.Str("helper-label")), NoUpdates: noUpdates, Server: e.Bool("server")})
+					HelperSetup: helperSetup(e.Str("helper-label")), InstallHelper: helperInstaller(e.Str("helper-label")), NoUpdates: updatesOff(e.Bool("no-updates")), Server: e.Bool("server"), Region: region.System})
 				if err != nil {
 					return nil, err
 				}
@@ -284,7 +309,9 @@ func init() {
 				if err := daemon.KeepCrashOutput(e.Home); err != nil {
 					log.Printf("linkerd: crash log: %v", err)
 				}
-				return nil, daemon.Run(ctx, s, daemon.RunOptions{Addr: e.Str("addr"), WebAddr: e.Str("web-addr")})
+				// The default address moves to a free port when another program
+				// holds it; one given with --addr is used as given.
+				return nil, daemon.Run(ctx, s, daemon.RunOptions{Addr: e.Str("addr"), WebAddr: e.Str("web-addr"), FallbackPort: e.Str("addr") == defaultAPIAddr()})
 			},
 		},
 		{
@@ -296,10 +323,14 @@ func init() {
 				{Name: "socket", Kind: KindString, Usage: "override the socket path"},
 				{Name: "dir", Kind: KindString, Usage: "override the helper's folder"},
 				{Name: "owner-home", Kind: KindString, Usage: "override the owner's home folder (config files must be inside it)"},
+				{Name: "managed", Kind: KindBool, Usage: "macOS: run as the Helper the app registered with SMAppService (from the app bundle): it finds its owner itself, replaces a Helper installed the old way, and can be restarted by its owner"},
 			},
 			Run: func(ctx context.Context, e *Env) (any, error) {
 				if NewCore == nil {
 					return nil, &api.Error{Code: api.CodeUnsupported, Message: "this build has no proxy core"}
+				}
+				if e.Bool("managed") {
+					return nil, runManagedHelper(ctx, e.Str("label"))
 				}
 				uid := e.Int("owner-uid")
 				if uid < 0 {
@@ -347,6 +378,28 @@ func init() {
 			},
 		},
 		{
+			Noun: "helper", Verb: "set-owner", Local: true,
+			Summary: "macOS, the Helper registered by the app: make another user its owner (the only user it serves; needs sudo); it restarts",
+			Flags: []FlagSpec{
+				{Name: "label", Kind: KindString, Default: defaultHelperLabel(), Usage: "service label"},
+				{Name: "uid", Kind: KindInt, Default: "-1", Usage: "the new owner's user id (default: the user who ran sudo)"},
+			},
+			Example: "sudo linker helper set-owner",
+			Run: func(ctx context.Context, e *Env) (any, error) {
+				uid := e.Int("uid")
+				if uid < 0 {
+					uid = sudoUID()
+				}
+				if uid <= 0 {
+					return nil, &api.Error{Code: api.CodeBadRequest, Message: "the owner must be a user, not root", Suggestion: "pass --uid, or run it with sudo from that user's account"}
+				}
+				if err := helper.SetOwner(e.Str("label"), uid); err != nil {
+					return nil, &api.Error{Code: api.CodeUnavailable, Message: err.Error(), Suggestion: "run it with sudo"}
+				}
+				return map[string]any{"label": e.Str("label"), "owner_uid": uid}, nil
+			},
+		},
+		{
 			Noun: "helper", Verb: "uninstall", Local: true,
 			Summary: "remove the Linker Helper service (needs sudo); enhanced mode stops working until it is installed again",
 			Flags:   []FlagSpec{{Name: "label", Kind: KindString, Default: defaultHelperLabel(), Usage: "service label"}},
@@ -388,6 +441,32 @@ func init() {
 			},
 		},
 		{
+			Noun: "helper", Verb: "log", Local: true,
+			Summary: "the end of the Linker Helper's crash.log (64 KB at most) and the last 200 lines of its helper.log; both are root's on the disk, and the Helper hands them to its owner without sudo",
+			Flags:   []FlagSpec{{Name: "label", Kind: KindString, Default: defaultHelperLabel(), Usage: "service label"}},
+			Example: "linker helper log",
+			Run: func(ctx context.Context, e *Env) (any, error) {
+				return helperLog(ctx, e.Str("label"))
+			},
+			Human: humanHelperLog,
+		},
+		{
+			Noun: "helper", Verb: "approve",
+			Summary: "macOS 13+: open System Settings › General › Login Items & Extensions in the Linker app, where the Linker Helper bundled in the app is allowed (once); for when `linker status` says it waits for approval",
+			Run: func(ctx context.Context, e *Env) (any, error) {
+				return do[api.Status](ctx, e, http.MethodPost, "/v1/helper/approve", nil)
+			},
+			Human: humanStatus,
+		},
+		{
+			Noun: "helper", Verb: "update",
+			Summary: "have the Linker app install or update the Linker Helper (the system asks for the administrator password), then start the core in it again when enhanced mode is on; for when `linker status` says the helper is outdated",
+			Run: func(ctx context.Context, e *Env) (any, error) {
+				return do[api.Status](ctx, e, http.MethodPost, "/v1/helper/install", nil)
+			},
+			Human: humanStatus,
+		},
+		{
 			Noun: "skill", Verb: "install", Local: true, DryRun: true,
 			Summary: "install the Linker skill for Claude Code and Codex (~/.claude/skills, ~/.codex/skills)",
 			Flags:   []FlagSpec{{Name: "agent", Kind: KindStrings, Usage: "claude, codex or all (default: all agents found on this computer)", Enum: []string{"claude", "codex", "all"}}},
@@ -414,7 +493,28 @@ func init() {
 		{
 			Noun: "mcp", Local: true,
 			Summary: "serve Linker to MCP clients over stdio (claude mcp add linker -- linker mcp)",
+			Flags: []FlagSpec{
+				{Name: "propose", Kind: KindBool, Usage: "for Linker's own chat (the AI assistant handing a chat to Claude Code): changes become proposals the person applies in Linker, secrets are never shown"},
+				{Name: "conversation", Kind: KindString, Usage: "with --propose: the assistant conversation the tools work in"},
+			},
 			Run: func(ctx context.Context, e *Env) (any, error) {
+				if e.Bool("propose") {
+					conv := e.Str("conversation")
+					if conv == "" {
+						return nil, &api.Error{Code: api.CodeBadRequest, Message: "--propose needs --conversation", Suggestion: "Linker starts this itself for the AI assistant"}
+					}
+					run := func(ctx context.Context, name string, args map[string]any) (string, bool, error) {
+						c, err := client.New(e.Home)
+						if err != nil {
+							return "", false, err
+						}
+						b, _ := json.Marshal(args)
+						var out api.AssistantToolResult
+						err = c.Do(ctx, http.MethodPost, "/v1/assistant/conversations/"+url.PathEscape(conv)+"/tool", api.AssistantTool{Name: name, Args: b}, &out)
+						return out.Content, out.IsError, err
+					}
+					return nil, mcp.ServeTools(ctx, e.Stdin, e.Stdout, assistant.ProposeInstructions, assistant.ToolDefs(), run)
+				}
 				// The daemon may start after the client: connect per call.
 				call := func(ctx context.Context, method, path string, in, out any) error {
 					c, err := client.New(e.Home)
@@ -471,6 +571,15 @@ func init() {
 			Flags:   []FlagSpec{{Name: "clear", Kind: KindBool, Usage: "remove the password: nobody can sign in"}},
 			Example: "linker web password",
 			Run:     webPassword, Human: humanWebPassword,
+		},
+		{
+			Noun: "web", Verb: "login-link", DryRun: true,
+			Summary: "make a one-time sign-in link for the LAN web UI (daemon run --web-addr): opened within 60 s, it signs a browser in without the web password, once",
+			Example: "linker web login-link",
+			Run: func(ctx context.Context, e *Env) (any, error) {
+				return do[api.WebLoginLink](ctx, e, http.MethodPost, "/v1/web/login-link", api.WebLoginLinkRequest{DryRun: dry(e)})
+			},
+			Human: humanWebLoginLink,
 		},
 		{
 			Noun: "server", Verb: "install", Local: true, DryRun: true,
@@ -657,7 +766,7 @@ func init() {
 		},
 		{
 			Noun: "node", Verb: "import", DryRun: true,
-			Summary: "add nodes from share links (vless/vmess/ss/trojan/hy2/tuic), base64 lists or Clash YAML",
+			Summary: "add nodes from share links (vless/vmess/ss/trojan/hy2/tuic), base64 lists, Clash YAML or sing-box JSON",
 			Flags: []FlagSpec{
 				{Name: "text", Kind: KindString, Usage: "links or YAML inline"},
 				{Name: "file", Kind: KindString, Usage: "file to read, - for stdin"},
@@ -678,6 +787,44 @@ func init() {
 				}
 				for _, s := range r.Skipped {
 					fmt.Fprintf(w, "skipped %s: %s\n", s.Item, s.Reason)
+				}
+			},
+		},
+		{
+			Noun: "node", Verb: "duplicates", Summary: "list the profile's lines that a subscription also serves (every field but the name the same)",
+			Example: "linker node duplicates",
+			Run: func(ctx context.Context, e *Env) (any, error) {
+				return do[api.DuplicateLines](ctx, e, http.MethodGet, "/v1/nodes/duplicates", nil)
+			},
+			Human: func(w io.Writer, v any) {
+				l := v.(api.DuplicateLines).Lines
+				if len(l) == 0 {
+					fmt.Fprintln(w, "no profile line is the same as a subscription's line")
+					return
+				}
+				for _, d := range l {
+					fmt.Fprintf(w, "%-32s same as %s in subscription %s\n", d.Name, d.Twin, d.Subscription)
+				}
+				fmt.Fprintln(w, "linker node dedupe removes these copies; what uses them then uses the subscription's line")
+			},
+		},
+		{
+			Noun: "node", Verb: "dedupe", DryRun: true,
+			Summary: "remove profile lines a subscription also serves; groups, rules, nicknames, chains and selections then name the subscription's line (a recovery point is saved first)",
+			Flags:   []FlagSpec{{Name: "name", Kind: KindStrings, Usage: "only these profile lines (default: every one `node duplicates` lists)"}},
+			Example: "linker node dedupe --dry-run",
+			Run: func(ctx context.Context, e *Env) (any, error) {
+				return do[api.DuplicateRemoved](ctx, e, http.MethodPost, "/v1/nodes/duplicates/remove", api.DuplicateRemove{Names: e.Strs("name"), DryRun: dry(e)})
+			},
+			Human: func(w io.Writer, v any) {
+				r := v.(api.DuplicateRemoved)
+				humanChange(w, r.Change)
+				for _, d := range r.Lines {
+					fmt.Fprintf(w, "%s -> %s (subscription %s)", d.Name, d.Twin, d.Subscription)
+					if len(d.Refs) > 0 {
+						fmt.Fprintf(w, ": %s", strings.Join(d.Refs, ", "))
+					}
+					fmt.Fprintln(w)
 				}
 			},
 		},
@@ -738,8 +885,8 @@ func init() {
 			Flags: []FlagSpec{
 				{Name: "listen", Kind: KindString, Usage: "local HTTP+SOCKS proxy, e.g. 127.0.0.1:7890"},
 				{Name: "browser-listen", Kind: KindString, Usage: "the browser extension's local address, e.g. 127.0.0.1:7891 (empty: none)"},
-				{Name: "socks-listen", Kind: KindString, Usage: "an extra SOCKS5-only port, e.g. 127.0.0.1:7892 ('' turns it off; open to the LAN with --allow-lan, without a password)"},
-				{Name: "http-listen", Kind: KindString, Usage: "an extra HTTP-only port, e.g. 127.0.0.1:7893 ('' turns it off; open to the LAN with --allow-lan, without a password)"},
+				{Name: "socks-listen", Kind: KindString, Usage: "an extra SOCKS5-only port, e.g. 127.0.0.1:7892 ('' turns it off; open to the LAN with --allow-lan, with --lan-user's password if set)"},
+				{Name: "http-listen", Kind: KindString, Usage: "an extra HTTP-only port, e.g. 127.0.0.1:7893 ('' turns it off; open to the LAN with --allow-lan, with --lan-user's password if set)"},
 				{Name: "ipv6", Kind: KindOnOff, Usage: "IPv6 (off: names resolve to IPv4 only and connections to public IPv6 are refused, never sent around the proxy; desktop only)"},
 				{Name: "ipv6-allow-ula", Kind: KindOnOff, Usage: "with IPv6 off, let non-public IPv6 (ULA fc00::/7) resolve and follow the rules while public IPv6 stays filtered in DNS and refused (desktop only)"},
 				{Name: "tun-stack", Kind: KindString, Usage: "enhanced mode's network stack", Enum: []string{"system", "gvisor", "mixed"}},
@@ -748,8 +895,13 @@ func init() {
 				{Name: "tun-strict-route", Kind: KindOnOff, Usage: "enhanced mode keeps traffic from going around the interface (off only to debug: DNS may leak)"},
 				{Name: "quick-links-trusted", Kind: KindStrings, Usage: "the kinds of linker:// link that still run without asking: a subset of the trusted ones, or none (trust itself is given in the app, when a link asks)", Enum: []string{"mode", "select", "route", "none"}},
 				{Name: "allow-lan", Kind: KindOnOff, Usage: "let other devices use the proxy"},
+				{Name: "lan-user", Kind: KindString, Usage: "the username other devices give on the proxy ports (with --lan-password; this computer gives none)"},
+				{Name: "lan-password", Kind: KindString, Usage: "- reads the LAN password from stdin's first line (not the password itself: ps and shell history would keep it)"},
+				{Name: "lan-password-file", Kind: KindString, Usage: "read the LAN password from this file's first line"},
+				{Name: "clear-lan-password", Kind: KindBool, Usage: "ask other devices for no password again"},
 				{Name: "test-url", Kind: KindString, Usage: "latency test URL"},
 				{Name: "dns-remote", Kind: KindStrings, Usage: "resolver for proxied traffic (repeatable)"},
+				{Name: "dns-remote-detour", Kind: KindString, Usage: "how the remote resolver is reached: proxy (the default: through the policy unmatched traffic takes) or direct (from this computer, e.g. a local mosdns or a DoH server you reach yourself); one on 127.0.0.1 or ::1 is always asked directly", Enum: []string{"proxy", "direct"}},
 				{Name: "dns-direct", Kind: KindStrings, Usage: "resolver for direct traffic (repeatable; system = OS resolver)"},
 				{Name: "tailscale-bypass", Kind: KindOnOff, Usage: "opt-in tailnet/process bypass in enhanced mode"},
 				{Name: "log-level", Kind: KindString, Usage: "the least important log lines kept (trace, debug, info, warn, error); takes effect at once, connections stay up", Enum: []string{"trace", "debug", "info", "warn", "error"}},
@@ -757,18 +909,42 @@ func init() {
 				{Name: "menu-bar-speed", Kind: KindOnOff, Usage: "speed next to the menu-bar icon (only when the Linker app runs)"},
 				{Name: "launch-silently", Kind: KindOnOff, Usage: "opened at login, start in the tray (menu bar) without the window (only when the Linker app runs)"},
 				{Name: "lightweight-window", Kind: KindOnOff, Usage: "closing the window frees it, leaving the tray and the core; opening it builds it again (only when the Linker app runs)"},
+				{Name: "hide-dock-icon", Kind: KindOnOff, Usage: "macOS: closing the window also hides the Dock icon, leaving the menu bar icon; showing the window brings it back (only when the Linker app runs)"},
+				{Name: "update-reminders", Kind: KindOnOff, Usage: "look for new Linker releases by itself and say when one is out (on by default); off, `linker update check --force` and the app's Check button still look"},
 				{Name: "android-per-app", Kind: KindString, Usage: "Linker for Android: off, include (only --android-app apps use the VPN) or exclude (they go around it)", Enum: []string{"off", "include", "exclude"}},
 				{Name: "android-app", Kind: KindStrings, Usage: "an Android package for the per-app VPN (repeatable; replaces the list)"},
 				{Name: "accent", Kind: KindString, Usage: "the accent colour of the app and the LAN web UI on this computer (default mist)", Enum: api.Accents},
 				{Name: "home-layout", Kind: KindString, Usage: `the Overview page's cards, in order, as JSON: {"cards":[{"id":"connection","size":"full"},...]} (size third, twoThirds or full; replaces the layout)`},
 				{Name: "home-layout-reset", Kind: KindBool, Usage: "back to the default Overview page"},
 			},
-			Example:  "linker settings set --listen 127.0.0.1:7899",
-			Examples: []string{"linker settings set --socks-listen 127.0.0.1:7892 --dry-run", "linker settings set --http-listen ''"},
+			Example: "linker settings set --listen 127.0.0.1:7899",
+			Examples: []string{"linker settings set --socks-listen 127.0.0.1:7892 --dry-run", "linker settings set --http-listen ''",
+				"echo \"$LAN_PASSWORD\" | linker settings set --allow-lan --lan-user phone --lan-password -", "linker settings set --clear-lan-password"},
 			Run: func(ctx context.Context, e *Env) (any, error) {
 				// PATCH: only what is given changes, even if something else
 				// changes the settings at the same time.
 				req := api.SettingsPatch{DryRun: dry(e)}
+				stdinUsed := false
+				pw, err := secretInput(e, "lan-password", &stdinUsed)
+				if err != nil {
+					return nil, err
+				}
+				switch {
+				case e.Bool("clear-lan-password"):
+					if e.Has("lan-user") || pw != nil {
+						return nil, &api.Error{Code: api.CodeBadRequest, Message: "--clear-lan-password goes without --lan-user and --lan-password"}
+					}
+					none := ""
+					req.LANUser = &none
+				case e.Has("lan-user"):
+					v := e.Str("lan-user")
+					if strings.TrimSpace(v) == "" {
+						return nil, &api.Error{Code: api.CodeBadRequest, Message: "--lan-user is empty", Suggestion: "use --clear-lan-password to ask for no password"}
+					}
+					req.LANUser, req.LANPassword = &v, pw
+				case pw != nil:
+					req.LANPassword = pw
+				}
 				if e.Has("listen") {
 					v := e.Str("listen")
 					req.Listen = &v
@@ -837,6 +1013,10 @@ func init() {
 				if v := e.Strs("dns-remote"); len(v) > 0 {
 					req.DNSRemote = &v
 				}
+				if e.Has("dns-remote-detour") {
+					v := e.Str("dns-remote-detour")
+					req.DNSRemoteDetour = &v
+				}
 				if v := e.Strs("dns-direct"); len(v) > 0 {
 					req.DNSDirect = &v
 				}
@@ -858,7 +1038,7 @@ func init() {
 					}
 					req.Android = &a
 				}
-				for flag, dst := range map[string]**bool{"launch-at-login": &req.LaunchAtLogin, "tailscale-bypass": &req.TUNPreserveTailscale, "allow-lan": &req.AllowLAN, "ipv6": &req.IPv6, "ipv6-allow-ula": &req.IPv6AllowULA, "tun-strict-route": &req.TUNStrictRoute, "menu-bar-speed": &req.MenuBarSpeed, "launch-silently": &req.LaunchSilently, "lightweight-window": &req.LightweightWindow} {
+				for flag, dst := range map[string]**bool{"launch-at-login": &req.LaunchAtLogin, "tailscale-bypass": &req.TUNPreserveTailscale, "allow-lan": &req.AllowLAN, "ipv6": &req.IPv6, "ipv6-allow-ula": &req.IPv6AllowULA, "tun-strict-route": &req.TUNStrictRoute, "menu-bar-speed": &req.MenuBarSpeed, "launch-silently": &req.LaunchSilently, "lightweight-window": &req.LightweightWindow, "hide-dock-icon": &req.HideDockIcon, "update-reminders": &req.UpdateReminders} {
 					if v := e.Str(flag); v != "" {
 						b := v == "true"
 						if !b && v != "false" {
@@ -906,8 +1086,9 @@ func init() {
 			Summary: "save a report for support: version, system, settings and profile summary (names and counts), recent logs, events and errors; secrets are left out",
 			Flags: []FlagSpec{
 				{Name: "output", Kind: KindString, Usage: "file to write: .zip (diagnostics.json and logs.txt) or .json, mode 0600 (Windows: the folder's permissions); an existing file is replaced; - prints the JSON (default: linker-diagnostics-<time>.zip here)"},
+				{Name: "profile", Kind: KindInt, Usage: "also record where Linker spends its time for this many seconds (1 to 60), and where its memory goes, for high CPU or memory use or a hang: adds goroutines.txt, cpu.pprof and heap.pprof (code locations only) to the .zip"},
 			},
-			Examples: []string{"linker diag export", "linker diag export --output report.json", "linker diag export --output -"},
+			Examples: []string{"linker diag export", "linker diag export --output report.json", "linker diag export --output -", "linker diag export --profile 15"},
 			Run:      exportDiagnostics,
 			Human:    humanDiag,
 		},
@@ -1209,7 +1390,7 @@ func init() {
 			},
 		},
 		{
-			Noun: "site", Verb: "check", Summary: "can Google, YouTube, ChatGPT, GitHub, Netflix, Baidu be opened through Linker right now",
+			Noun: "site", Verb: "check", Summary: "can Google, YouTube, ChatGPT, GitHub, Netflix and a local site (Baidu, Yandex or Digikala, by your rules) be opened through Linker right now",
 			Run: func(ctx context.Context, e *Env) (any, error) {
 				return do[[]api.SiteResult](ctx, e, http.MethodPost, "/v1/check", api.CheckRequest{})
 			},
@@ -1348,15 +1529,15 @@ func init() {
 			Human: humanUnlockUpdate,
 		},
 		{
-			Noun: "app", Verb: "list", Summary: "apps that used the network recently, the route they took, and any per-app rule",
+			Noun: "app", Verb: "list", Summary: "apps that used the network recently, the route they took, and any per-app rule; magpie, when Magpie runs here, has a free address for a port of its own (listener add --name magpie --listen <free_listen> --policy <group or line>)",
 			Run: get[api.AppList]("/v1/apps"),
 		},
 		{
 			Noun: "app", Verb: "route", DryRun: true,
-			Summary: "choose how one app's traffic goes: follow (the current line and rules), auto (fastest node), a country code (fastest node exiting there), node:<name> (that node), proxy or direct",
+			Summary: "choose how one app's traffic goes: follow (the current line and rules), auto (fastest node), a country code (fastest node exiting there), node:<name> (that node), group:<name> (one of your policy groups), proxy or direct",
 			Flags: []FlagSpec{
 				{Name: "name", Kind: KindString, Required: true, Usage: "app name as `linker app list` shows it"},
-				{Name: "via", Kind: KindString, Required: true, Usage: "follow, auto, proxy, direct, a country code such as US, or one node: node:<name>"},
+				{Name: "via", Kind: KindString, Required: true, Usage: "follow, auto, proxy, direct, a country code such as US, one node: node:<name>, or a policy group: group:<name> (route_groups in `linker status`)"},
 				{Name: "for", Kind: KindString, Usage: "temporary: for how long (30m, 2h, 1d); undone by itself, without changing your rules"},
 				{Name: "until", Kind: KindString, Usage: "temporary: until this time (RFC 3339, e.g. 2026-12-01T23:59:00+08:00)"},
 			},
@@ -1366,6 +1547,73 @@ func init() {
 					Temporary: api.Temporary{For: e.Str("for"), Until: e.Str("until")}})
 			},
 			Human: humanChange,
+		},
+		{
+			Noun: "app", Verb: "block", DryRun: true,
+			Summary: "block an app when Linker is off: it gets no network unless Linker carries its traffic, also before Linker starts and after it quits or crashes (loopback and the local network stay open; Windows; asks for administrator rights unless Linker runs elevated)",
+			Flags: []FlagSpec{
+				{Name: "name", Kind: KindString, Required: true, Usage: "app name as `linker app list` shows it"},
+				{Name: "path", Kind: KindString, Usage: "the app's executable, when Linker has not seen it yet"},
+			},
+			Example: "linker app block --name Discord",
+			Run: func(ctx context.Context, e *Env) (any, error) {
+				return do[api.AppBlockChange](ctx, e, http.MethodPost, "/v1/appblock", api.AppBlockRequest{Name: e.Str("name"), Path: e.Str("path"), DryRun: dry(e)})
+			},
+			Human: humanAppBlock,
+		},
+		{
+			Noun: "app", Verb: "unblock", DryRun: true,
+			Summary: "stop blocking an app when Linker is off",
+			Flags:   []FlagSpec{{Name: "name", Kind: KindString, Required: true, Usage: "app name as `linker appblock status` lists it"}},
+			Example: "linker app unblock --name Discord",
+			Run: func(ctx context.Context, e *Env) (any, error) {
+				return do[api.AppBlockChange](ctx, e, http.MethodPost, "/v1/appblock", api.AppBlockRequest{Name: e.Str("name"), Off: true, DryRun: dry(e)})
+			},
+			Human: humanAppBlock,
+		},
+		{
+			Noun: "appblock", Verb: "status", Summary: "apps blocked when Linker is off: the folders and programs each block covers, whether the filters match them, and whether enhanced mode lets the apps through Linker now",
+			Run: get[api.AppBlockStatus]("/v1/appblock"),
+			Human: func(w io.Writer, v any) {
+				st := v.(api.AppBlockStatus)
+				if !st.Supported {
+					fmt.Fprintln(w, "Blocking apps when Linker is off is not available on this system yet.")
+					return
+				}
+				for _, a := range st.Apps {
+					fmt.Fprintf(w, "%-24s %3d programs  %s\n", a.Name, a.Programs, a.Folder)
+					if a.Problem != "" {
+						fmt.Fprintf(w, "  %s\n", a.Problem)
+					}
+				}
+				switch {
+				case len(st.Stale) > 0:
+					fmt.Fprintf(w, "Updated since the filters were set: %s. Run `linker appblock sync`.\n", strings.Join(st.Stale, ", "))
+				case st.Leftover > 0:
+					fmt.Fprintf(w, "%d programs are blocked that no listed app asks for. Run `linker appblock clear`.\n", st.Leftover)
+				case len(st.Apps) == 0:
+					fmt.Fprintln(w, "No app is blocked when Linker is off.")
+				}
+				if st.TUNPermit {
+					fmt.Fprintln(w, "Enhanced mode lets them through Linker now.")
+				}
+			},
+		},
+		{
+			Noun: "appblock", Verb: "sync", DryRun: true,
+			Summary: "set the filters again from the blocked apps' folders as they are now (after an update added programs); asks for administrator rights unless Linker runs elevated",
+			Run: func(ctx context.Context, e *Env) (any, error) {
+				return do[api.AppBlockChange](ctx, e, http.MethodPost, "/v1/appblock/sync", api.AppBlockSync{DryRun: dry(e)})
+			},
+			Human: humanAppBlock,
+		},
+		{
+			Noun: "appblock", Verb: "clear", DryRun: true,
+			Summary: "stop blocking every app when Linker is off and remove Linker's filters, also ones left from an older profile",
+			Run: func(ctx context.Context, e *Env) (any, error) {
+				return do[api.AppBlockChange](ctx, e, http.MethodPost, "/v1/appblock/clear", api.AppBlockSync{DryRun: dry(e)})
+			},
+			Human: humanAppBlock,
 		},
 		{
 			Noun: "traffic", Verb: "show", Summary: "current upload/download speed, totals and open connections",
@@ -1456,16 +1704,20 @@ func init() {
 				{Name: "host", Kind: KindString, Usage: "only hosts containing this"},
 				{Name: "via", Kind: KindString, Usage: "direct, proxy or reject", Enum: []string{"direct", "proxy", "reject"}},
 				{Name: "state", Kind: KindString, Usage: "active, closed or failed", Enum: []string{"active", "closed", "failed"}},
-				{Name: "q", Kind: KindString, Usage: "search host, app, rule and route"},
+				{Name: "q", Kind: KindString, Usage: "search host, address, app, rule and route: every word must match, -word must not, \"a phrase\" is one word"},
+				{Name: "collapse", Kind: KindBool, Usage: "fold repeats next to each other (same target, app, line and outcome) into one row with a count"},
 				{Name: "limit", Kind: KindInt, Default: "50", Usage: "at most this many (up to 1000)"},
 			},
-			Example: "linker request list --app Chrome --via proxy",
+			Example: "linker request list --q 'github -chrome' --collapse",
 			Run: func(ctx context.Context, e *Env) (any, error) {
 				q := url.Values{}
 				for _, k := range []string{"app", "host", "via", "state", "q"} {
 					if v := e.Str(k); v != "" {
 						q.Set(k, v)
 					}
+				}
+				if e.Bool("collapse") {
+					q.Set("collapse", "true")
 				}
 				q.Set("limit", strconv.Itoa(e.Int("limit")))
 				return do[api.RequestList](ctx, e, http.MethodGet, "/v1/requests?"+q.Encode(), nil)
@@ -1479,7 +1731,11 @@ func init() {
 					} else if r.Active {
 						state = "open"
 					}
-					fmt.Fprintf(w, "%s %s %-32s %-16s %-28s ↑%-8s ↓%s\n", r.Start.Local().Format("15:04:05"), state, r.Host, r.App, strings.Join(r.Chain, " → "), bytes(r.Upload), bytes(r.Download))
+					host := r.Host
+					if r.Count > 1 {
+						host = fmt.Sprintf("%s ×%d", host, r.Count)
+					}
+					fmt.Fprintf(w, "%s %s %-32s %-16s %-28s ↑%-8s ↓%s\n", r.Start.Local().Format("15:04:05"), state, host, r.App, strings.Join(r.Chain, " → "), bytes(r.Upload), bytes(r.Download))
 					if r.Error != "" {
 						fmt.Fprintf(w, "         %s\n", r.Error)
 					}
@@ -1490,17 +1746,64 @@ func init() {
 			},
 		},
 		{
-			Noun: "device", Verb: "list", Summary: "LAN proxy clients, recent requests and traffic retained for 90 days",
-			Run: get[api.DeviceList]("/v1/devices"),
+			Noun: "request", Verb: "apps", Summary: "requests summed by app: open connections, live upload and download speed, and the bytes of the kept history; fastest first",
+			Aliases: []string{"req apps"},
+			Flags: []FlagSpec{
+				{Name: "sort", Kind: KindString, Default: "speed", Usage: "speed (live, fastest first) or total (most bytes first)", Enum: []string{"speed", "total"}},
+				{Name: "app", Kind: KindString, Usage: "only this app (name or path, substring)"},
+				{Name: "host", Kind: KindString, Usage: "only hosts containing this"},
+				{Name: "via", Kind: KindString, Usage: "direct, proxy or reject", Enum: []string{"direct", "proxy", "reject"}},
+				{Name: "state", Kind: KindString, Usage: "active, closed or failed", Enum: []string{"active", "closed", "failed"}},
+				{Name: "q", Kind: KindString, Usage: "search, as request list --q"},
+			},
+			Example: "linker request apps --sort total",
+			Run: func(ctx context.Context, e *Env) (any, error) {
+				q := url.Values{}
+				for _, k := range []string{"sort", "app", "host", "via", "state", "q"} {
+					if v := e.Str(k); v != "" {
+						q.Set(k, v)
+					}
+				}
+				return do[api.RequestAppList](ctx, e, http.MethodGet, "/v1/requests/apps?"+q.Encode(), nil)
+			},
 			Human: func(w io.Writer, v any) {
-				for _, d := range v.(api.DeviceList).Devices {
-					fmt.Fprintf(w, "%-39s %-20s %-7s %d open  ↑%-9s ↓%-9s %s\n", d.IP, d.Name, d.Source, d.Active, bytes(d.Up), bytes(d.Down), d.Route)
+				l := v.(api.RequestAppList)
+				fmt.Fprintf(w, "%-28s %5s %10s %10s %9s %9s\n", "APP", "OPEN", "↑ NOW", "↓ NOW", "↑ TOTAL", "↓ TOTAL")
+				for _, a := range l.Apps {
+					name := a.App
+					if name == "" {
+						name = a.Process
+					}
+					if name == "" {
+						name = "(unknown)"
+					}
+					fmt.Fprintf(w, "%-28s %5d %10s %10s %9s %9s\n", name, a.Active, bytes(a.UpBps)+"/s", bytes(a.DownBps)+"/s", bytes(a.Upload), bytes(a.Download))
 				}
 			},
 		},
 		{
-			Noun: "device", Verb: "setup", Summary: "LAN interface addresses and shared HTTP/SOCKS5 proxy port",
-			Run: get[api.LAN]("/v1/lan"),
+			Noun: "device", Verb: "list", Summary: "LAN proxy clients and tailnet peers, recent requests and traffic retained for 90 days",
+			Run: get[api.DeviceList]("/v1/devices"),
+			Human: func(w io.Writer, v any) {
+				for _, d := range v.(api.DeviceList).Devices {
+					target := d.IP
+					if d.MAC != "" {
+						target = d.MAC
+					}
+					fmt.Fprintf(w, "%-39s %-20s %-7s %d open  ↑%-9s ↓%-9s %s\n", target, d.Name, d.Source, d.Active, bytes(d.Up), bytes(d.Down), d.Route)
+				}
+			},
+		},
+		{
+			Noun: "device", Verb: "setup", Summary: "LAN interface addresses, the shared HTTP/SOCKS5 proxy port and the username and password devices give (the password with --secrets)",
+			Flags: []FlagSpec{{Name: "secrets", Kind: KindBool, Usage: "show the LAN password instead of ***"}},
+			Run: func(ctx context.Context, e *Env) (any, error) {
+				path := "/v1/lan"
+				if e.Bool("secrets") {
+					path += "?secrets=true"
+				}
+				return get[api.LAN](path)(ctx, e)
+			},
 			Human: func(w io.Writer, v any) {
 				l := v.(api.LAN)
 				fmt.Fprintf(w, "allow_lan=%t running=%t listen=%s\n", l.AllowLAN, l.Running, l.Listen)
@@ -1508,15 +1811,114 @@ func init() {
 					for _, a := range l.Addresses {
 						fmt.Fprintf(w, "%s  %s\n", net.JoinHostPort(a.IP, strconv.Itoa(l.Port)), a.Interface)
 					}
+					if a := l.Auth; a != nil {
+						pw := a.Password
+						if !a.PasswordSet {
+							pw = "(missing: devices cannot connect until it is set; linker settings set --lan-password -)"
+						}
+						fmt.Fprintf(w, "username=%s password=%s\n", a.Username, pw)
+					}
 				}
 			},
 		},
 		{
-			Noun: "device", Verb: "route", Summary: "put an exact SRC-IP-CIDR rule first, overriding existing site and app rules", DryRun: true,
-			Flags:   []FlagSpec{{Name: "ip", Kind: KindString, Required: true, Usage: "device IPv4 or IPv6 address"}, {Name: "via", Kind: KindString, Required: true, Usage: "follow, proxy, auto, direct, reject, country code or node:<name>"}},
+			Noun: "device", Verb: "route", Summary: "route a device by known MAC, or its IP when identity is unknown", DryRun: true,
+			Flags:   []FlagSpec{{Name: "ip", Kind: KindString, Usage: "device IPv4 or IPv6 address"}, {Name: "mac", Kind: KindString, Usage: "device MAC (also works when offline)"}, {Name: "bind", Kind: KindBool, Usage: "explicitly convert this exact IP rule to the current MAC (requires --ip)"}, {Name: "via", Kind: KindString, Required: true, Usage: "follow, proxy, auto, direct, reject, country code, node:<name> or group:<name>"}},
 			Example: "linker device route --ip 192.168.1.50 --via direct --dry-run",
 			Run: func(ctx context.Context, e *Env) (any, error) {
-				return do[api.Change](ctx, e, http.MethodPost, "/v1/devices/route", api.DeviceRoute{IP: e.Str("ip"), Via: e.Str("via"), DryRun: dry(e)})
+				return do[api.Change](ctx, e, http.MethodPost, "/v1/devices/route", api.DeviceRoute{IP: e.Str("ip"), MAC: e.Str("mac"), Bind: e.Bool("bind"), Via: e.Str("via"), DryRun: dry(e)})
+			},
+			Human: humanChange,
+		},
+		{
+			Noun: "device", Verb: "name", Summary: "name a device; follows its known MAC without restarting the core", DryRun: true,
+			Flags:   []FlagSpec{{Name: "ip", Kind: KindString, Usage: "device address"}, {Name: "mac", Kind: KindString, Usage: "device MAC"}, {Name: "name", Kind: KindString, Usage: "display name; empty clears"}},
+			Example: "linker device name --mac 02:00:00:00:00:01 --name TV --dry-run",
+			Run: func(ctx context.Context, e *Env) (any, error) {
+				if !e.Has("name") {
+					return nil, &api.Error{Code: api.CodeBadRequest, Message: "--name is required; pass an empty string to clear"}
+				}
+				return do[api.Change](ctx, e, http.MethodPost, "/v1/devices/name", api.DeviceName{IP: e.Str("ip"), MAC: e.Str("mac"), Name: e.Str("name"), DryRun: dry(e)})
+			}, Human: humanChange,
+		},
+		{
+			Noun: "device", Verb: "gateway status", Summary: "gateway mode on this computer: whether LAN devices that use it as their gateway and DNS go through Linker, and which address they set",
+			Run: get[api.LAN]("/v1/lan"),
+			Human: func(w io.Writer, v any) {
+				g := v.(api.LAN).DesktopGateway
+				if g == nil {
+					fmt.Fprintln(w, "gateway mode is not available here")
+					return
+				}
+				state := "off"
+				switch {
+				case g.Active:
+					state = "on"
+				case g.Enabled:
+					state = "on, not active: " + g.Reason
+					if g.Detail != "" {
+						state += " (" + g.Detail + ")"
+					}
+				}
+				fmt.Fprintf(w, "gateway mode: %s\n", state)
+				for _, hold := range []struct {
+					name string
+					p    *api.GatewayPowerHold
+				}{{"idle sleep", g.KeepAwake}, {"closed-lid sleep", g.KeepLidAwake}} {
+					name, p := hold.name, hold.p
+					if p != nil {
+						fmt.Fprintf(w, "  %s: enabled=%t held=%t reason=%s %s\n", name, p.Enabled, p.Held, p.Reason, p.Detail)
+					}
+				}
+
+				for _, a := range g.Addresses {
+					fmt.Fprintf(w, "  devices: gateway and DNS %s, subnet mask %s (%s)\n", a.IP, a.Netmask, g.Interface)
+				}
+				if g.DNSError != "" {
+					fmt.Fprintf(w, "  DNS on port 53 is not served (%s); devices' DNS still works through this computer\n", g.DNSError)
+				}
+				if g.Enabled {
+					fmt.Fprintln(w, "  any device on this network that uses this computer as its gateway goes through Linker, without a password: only on a network you trust")
+				}
+			},
+		},
+		{
+			Noun: "device", Verb: "gateway power", DryRun: true,
+			Summary: "keep this computer awake only while its gateway is active; closed-lid control is a separate macOS setting (heat and battery warning)",
+			Flags: []FlagSpec{
+				{Name: "keep-awake", Kind: KindString, Enum: []string{"true", "false"}, Usage: "hold idle sleep while the gateway works"},
+				{Name: "keep-lid-awake", Kind: KindString, Enum: []string{"true", "false"}, Usage: "macOS only: system-wide closed-lid sleep override; increases heat and battery use; never put a running Mac in a bag"},
+			},
+			Example: "linker device gateway power --keep-awake true --dry-run",
+			Run: func(ctx context.Context, e *Env) (any, error) {
+				q := api.GatewayPowerSet{DryRun: dry(e)}
+				if e.Has("keep-awake") {
+					v := e.Str("keep-awake") == "true"
+					q.KeepAwake = &v
+				}
+				if e.Has("keep-lid-awake") {
+					v := e.Str("keep-lid-awake") == "true"
+					q.KeepLidAwake = &v
+				}
+				return do[api.Change](ctx, e, http.MethodPost, "/v1/lan/gateway/power", q)
+			},
+			Human: humanChange,
+		},
+
+		{
+			Noun: "device", Verb: "gateway on", DryRun: true,
+			Summary: "gateway mode: LAN devices (phones, TVs, consoles) that set this computer as their gateway and DNS go through Linker, all their TCP and UDP; needs enhanced mode; any device on the network can use it, so only on a network you trust",
+			Example: "linker device gateway on --dry-run",
+			Run: func(ctx context.Context, e *Env) (any, error) {
+				return do[api.Change](ctx, e, http.MethodPost, "/v1/lan/gateway", api.DesktopGatewaySet{Enabled: true, DryRun: dry(e)})
+			},
+			Human: humanChange,
+		},
+		{
+			Noun: "device", Verb: "gateway off", DryRun: true,
+			Summary: "turn gateway mode off: IP forwarding and the LAN DNS go back as they were",
+			Run: func(ctx context.Context, e *Env) (any, error) {
+				return do[api.Change](ctx, e, http.MethodPost, "/v1/lan/gateway", api.DesktopGatewaySet{Enabled: false, DryRun: dry(e)})
 			},
 			Human: humanChange,
 		},
@@ -1956,7 +2358,7 @@ func init() {
 		},
 		{
 			Noun: "group", Verb: "set", DryRun: true,
-			Summary: "add a policy group or replace the one with this name: select, url-test (fastest), fallback, load-balance or smart (best recent results); saves a recovery point first",
+			Summary: "add a policy group or replace the one with this name: select, url-test (fastest), fallback, load-balance or smart (best recent results); the main group (the one the Lines page chooses in) made automatic stays a select group, on an automatic group added inside it; saves a recovery point first",
 			Flags: []FlagSpec{
 				{Name: "name", Kind: KindString, Required: true, Usage: "group name"},
 				{Name: "type", Kind: KindString, Required: true, Usage: "select, url-test, fallback, load-balance or smart", Enum: []string{"select", "url-test", "fallback", "load-balance", "smart"}},
@@ -1987,6 +2389,33 @@ func init() {
 			Human: humanChange,
 		},
 		{
+			Noun: "group", Verb: "config", Summary: "the policy groups as the profile defines them (members, subscriptions, filter, test settings), and the subscriptions a group can use",
+			Run: get[api.GroupConfigList]("/v1/groups/config"), Human: humanGroupConfig,
+		},
+		{
+			Noun: "group", Verb: "rename", DryRun: true,
+			Summary: "rename a policy group; other groups, rules, listeners, chains, the global policy, network policies and its saved choice follow (--dry-run lists them); saves a recovery point first",
+			Flags: []FlagSpec{
+				{Name: "name", Kind: KindString, Required: true, Usage: "the group's current name"},
+				{Name: "to", Kind: KindString, Required: true, Usage: "its new name"},
+			},
+			Example: "linker group rename --name Proxy --to Main",
+			Run: func(ctx context.Context, e *Env) (any, error) {
+				var cfg api.GroupConfigList
+				if err := call(ctx, e, http.MethodGet, "/v1/groups/config", nil, &cfg); err != nil {
+					return nil, err
+				}
+				i := slices.IndexFunc(cfg.Groups, func(g profile.Group) bool { return g.Name == e.Str("name") })
+				if i < 0 {
+					return nil, &api.Error{Code: api.CodeNotFound, Message: fmt.Sprintf("no group %q in the profile", e.Str("name")), Suggestion: "`linker group config` lists the profile's groups"}
+				}
+				g := cfg.Groups[i]
+				g.Name = e.Str("to")
+				return do[api.Change](ctx, e, http.MethodPost, "/v1/groups/set", api.GroupSet{Group: g, OldName: e.Str("name"), DryRun: dry(e)})
+			},
+			Human: humanChange,
+		},
+		{
 			Noun: "group", Verb: "probe", DryRun: true,
 			Summary: "for one site, time a TLS handshake through every member of a smart (Auto) group, next to the member Auto uses for it now and why; records nothing",
 			Flags: []FlagSpec{
@@ -2001,11 +2430,113 @@ func init() {
 			Human: humanGroupProbe,
 		},
 		{
+			Noun: "group", Verb: "add-auto", DryRun: true,
+			Summary: "add an automatic group (url-test: the fastest line) to the main group, made of its lines (subscription lines added later join it), as its first member without choosing it; refused when it has one already or fewer than 2 lines; a profile whose main group was itself made automatic gets it back as a select group, on the automatic group",
+			Flags:   []FlagSpec{{Name: "name", Kind: KindString, Usage: "the group's name (default Auto; a taken name gets a number)"}},
+			Example: "linker group add-auto",
+			Run: func(ctx context.Context, e *Env) (any, error) {
+				return do[api.Change](ctx, e, http.MethodPost, "/v1/groups/add-auto", api.GroupAddAuto{Name: e.Str("name"), DryRun: dry(e)})
+			},
+			Human: humanChange,
+		},
+		{
 			Noun: "group", Verb: "remove", DryRun: true,
 			Summary: "remove a policy group; refused, listing them, while other groups, chains, rules or network policies still use it",
 			Flags:   []FlagSpec{{Name: "name", Kind: KindString, Required: true, Usage: "group name"}},
 			Run: func(ctx context.Context, e *Env) (any, error) {
 				return do[api.Change](ctx, e, http.MethodPost, "/v1/groups/remove", api.GroupRemove{Name: e.Str("name"), DryRun: dry(e)})
+			},
+			Human: humanChange,
+		},
+		{
+			Noun: "listener", Verb: "list", Summary: "list listeners (extra local proxy ports with their own rules or policy); passwords hidden",
+			Flags: []FlagSpec{{Name: "secrets", Kind: KindBool, Usage: "include the users' passwords"}},
+			Run: func(ctx context.Context, e *Env) (any, error) {
+				path := "/v1/listeners"
+				if e.Bool("secrets") {
+					path += "?secrets=true"
+				}
+				return do[api.ListenerList](ctx, e, http.MethodGet, path, nil)
+			},
+			Human: humanListeners,
+		},
+		{
+			Noun: "listener", Verb: "add", DryRun: true,
+			Summary: "add a listener, or replace the one with this name: a local port (mixed, socks or http) whose connections use a sub-rule table (--rules), one policy (--policy) or, with neither, the main rules; saves a recovery point first",
+			Flags: []FlagSpec{
+				{Name: "name", Kind: KindString, Required: true, Usage: "listener name (letters, digits, - or _); IN-NAME rules use it"},
+				{Name: "type", Kind: KindString, Default: "mixed", Usage: "mixed (HTTP and SOCKS5), socks or http", Enum: profile.ListenerTypes},
+				{Name: "listen", Kind: KindString, Required: true, Usage: "address:port; 127.0.0.1:7920 for this computer, 0.0.0.0:7920 to let other devices use it"},
+				{Name: "rules", Kind: KindString, Usage: "a sub-rule table (sub_rules in the profile); without a MATCH it falls back to the main rules"},
+				{Name: "policy", Kind: KindString, Usage: "send every connection to this node, group, DIRECT or REJECT"},
+				{Name: "user", Kind: KindString, Usage: "ask for this username (with --password)"},
+				{Name: "password", Kind: KindString, Usage: "the user's password"},
+				{Name: "limit-down", Kind: KindString, Usage: "cap downloads through this port at this many Mbit/s, shared by all its connections (TCP and UDP); 0: no cap. Given alone, uploads have no cap; with neither --limit-down nor --limit-up the saved limit stays"},
+				{Name: "limit-up", Kind: KindString, Usage: "cap uploads through this port at this many Mbit/s, as --limit-down (0: no cap)"},
+			},
+			Example:  "linker listener add --name work --listen 127.0.0.1:7920 --rules work",
+			Examples: []string{"linker listener add --name game --type socks --listen 0.0.0.0:7921 --policy Auto --user me --password secret --dry-run", "linker listener add --name downloads --listen 127.0.0.1:7922 --limit-down 20 --limit-up 5"},
+			Run: func(ctx context.Context, e *Env) (any, error) {
+				l := profile.Listener{Name: e.Str("name"), Type: e.Str("type"), Listen: e.Str("listen"), Rules: e.Str("rules"), Policy: e.Str("policy")}
+				if e.Has("limit-down") || e.Has("limit-up") {
+					lim, err := listenerLimit(e)
+					if err != nil {
+						return nil, err
+					}
+					l.Limit = lim
+				}
+				if u, pw := e.Str("user"), e.Str("password"); u != "" || pw != "" {
+					if u == "" || pw == "" {
+						return nil, &api.Error{Code: api.CodeBadRequest, Message: "pass both --user and --password"}
+					}
+					l.Users = []profile.ListenerUser{{Username: u, Password: pw}}
+				}
+				return do[api.Change](ctx, e, http.MethodPost, "/v1/listeners/set", api.ListenerSet{Listener: l, DryRun: dry(e)})
+			},
+			Human: humanChange,
+		},
+		{
+			Noun: "listener", Verb: "remove", DryRun: true,
+			Summary: "remove a listener; refused, listing them, while IN-NAME rules still name it",
+			Flags:   []FlagSpec{{Name: "name", Kind: KindString, Required: true, Usage: "listener name"}},
+			Run: func(ctx context.Context, e *Env) (any, error) {
+				return do[api.Change](ctx, e, http.MethodPost, "/v1/listeners/remove", api.ListenerRemove{Name: e.Str("name"), DryRun: dry(e)})
+			},
+			Human: humanChange,
+		},
+		{
+			Noun: "subrule", Verb: "list", Summary: "list sub-rule tables (named rule tables that listeners and SUB-RULE rules use) with their rules and users",
+			Run: get[[]api.SubRuleTable]("/v1/sub-rules"), Human: humanSubRules,
+		},
+		{
+			Noun: "subrule", Verb: "set", DryRun: true,
+			Summary: "add a sub-rule table or replace its rules (in the syntax of rules; without a final MATCH, what it does not match falls back to the main rules); saves a recovery point first",
+			Flags: []FlagSpec{
+				{Name: "name", Kind: KindString, Required: true, Usage: "table name (letters, digits, - or _)"},
+				{Name: "rule", Kind: KindStrings, Usage: "a rule line, in order (repeatable)"},
+				{Name: "file", Kind: KindString, Usage: "rule lines, one per line (- for stdin); instead of --rule"},
+			},
+			Example:  "linker subrule set --name work --rule DOMAIN-SUFFIX,corp.example.com,DIRECT --rule MATCH,Proxy --dry-run",
+			Examples: []string{"linker subrule set --name work --file work-rules.txt"},
+			Run: func(ctx context.Context, e *Env) (any, error) {
+				rules := e.Strs("rule")
+				if e.Str("file") != "" {
+					text, err := readInput(e, "file", "")
+					if err != nil {
+						return nil, err
+					}
+					rules = append(rules, strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")...)
+				}
+				return do[api.Change](ctx, e, http.MethodPost, "/v1/sub-rules/set", api.SubRuleSet{Name: e.Str("name"), Rules: rules, DryRun: dry(e)})
+			},
+			Human: humanChange,
+		},
+		{
+			Noun: "subrule", Verb: "remove", DryRun: true,
+			Summary: "remove a sub-rule table; refused, listing them, while listeners or SUB-RULE rules still use it",
+			Flags:   []FlagSpec{{Name: "name", Kind: KindString, Required: true, Usage: "table name"}},
+			Run: func(ctx context.Context, e *Env) (any, error) {
+				return do[api.Change](ctx, e, http.MethodPost, "/v1/sub-rules/remove", api.SubRuleRemove{Name: e.Str("name"), DryRun: dry(e)})
 			},
 			Human: humanChange,
 		},
@@ -2140,6 +2671,9 @@ func init() {
 				for _, rs := range r.RuleSets {
 					fmt.Fprintf(w, "  + rule list %s\n", rs.Name)
 				}
+				if len(r.UserAgentSet) > 0 {
+					fmt.Fprintf(w, "  User-Agent of %s: from global-ua\n", strings.Join(r.UserAgentSet, ", "))
+				}
 				for _, sk := range r.Skipped {
 					fmt.Fprintf(w, "  skipped %s: %s\n", sk.Item, sk.Reason)
 				}
@@ -2179,6 +2713,12 @@ func init() {
 					} else {
 						line += " · every " + strings.TrimSuffix(strings.TrimSuffix(s.Interval, "0s"), "0m")
 					}
+					if s.UpdateVia == profile.UpdateViaSystemProxy {
+						line += " · through the system proxy"
+						if why := updateViaNotes[s.UpdateViaNote]; why != "" {
+							line += " (last time automatically: " + why + ")"
+						}
+					}
 					if s.LastError != "" {
 						line += fmt.Sprintf(" · failing (%d in a row): %s", s.Failures, s.LastError)
 					}
@@ -2188,9 +2728,12 @@ func init() {
 		},
 		{
 			Noun: "sub", Verb: "set", DryRun: true, Aliases: []string{"subscription set"},
-			Summary: "change a subscription: update interval, filter/exclude regexes, renames and flags; nodes renamed keep their place in groups, rules and selections",
-			Flags:   subEditFlags(),
-			Example: `linker sub set --name airport --exclude "剩余|到期" --rename "^【.*?】=>" --flag`,
+			Summary: "change a subscription: its name, update interval, filter/exclude regexes, renames, flags, User-Agent and how it updates; nodes renamed keep their place in groups, rules and selections, and a new name is followed by the groups, the current subscription and the overrides that use it",
+			Flags: append(subEditFlags(),
+				FlagSpec{Name: "new-name", Kind: KindString, Usage: "rename the subscription; groups, the current subscription and overrides that use it follow (--dry-run lists them)"},
+				FlagSpec{Name: "user-agent", Kind: KindString, Usage: `User-Agent sent when downloading it, for providers that answer only some clients ("" for Linker's own)`},
+				FlagSpec{Name: "update-via", Kind: KindString, Usage: updateViaUsage}),
+			Example: `linker sub set --name airport --exclude "剩余|到期" --rename "^【.*?】=>" --flag; linker sub set --name airport --user-agent "clash-verge/v2.0.0"; linker sub set --name airport --update-via system-proxy`,
 			Run: func(ctx context.Context, e *Env) (any, error) {
 				req, err := subEdit(e)
 				if err != nil {
@@ -2240,11 +2783,13 @@ func init() {
 			Aliases: []string{"subscription add"},
 			Flags: []FlagSpec{
 				{Name: "name", Kind: KindString, Required: true, Usage: "subscription name"},
-				{Name: "url", Kind: KindString, Usage: "subscription URL (base64 links or Clash YAML); - reads it from stdin; required unless --url-file"},
+				{Name: "url", Kind: KindString, Usage: "subscription URL (base64 links, Clash YAML or sing-box JSON); - reads it from stdin; required unless --url-file"},
 				urlFlags[0],
 				{Name: "filter", Kind: KindString, Usage: "keep nodes whose name matches this regex"},
 				{Name: "interval", Kind: KindString, Usage: "auto-update interval, e.g. 12h (default: the provider's suggestion, else 24h; 0 for manual)"},
 				{Name: "group", Kind: KindString, Usage: "add its nodes to this group (created as select)"},
+				{Name: "user-agent", Kind: KindString, Usage: "User-Agent sent when downloading it, for providers that answer only some clients (default: Linker's own, which asks for Clash YAML)"},
+				{Name: "update-via", Kind: KindString, Usage: updateViaUsage},
 				{Name: "no-update", Kind: KindBool, Usage: "do not fetch now"},
 			},
 			Example: `printf '%s\n' "$SUB_URL" | linker sub add --name airport --url - --group Proxy`,
@@ -2254,7 +2799,7 @@ func init() {
 					return nil, err
 				}
 				req := api.SubscriptionAdd{
-					Subscription: profile.Subscription{Name: e.Str("name"), URL: u, Filter: e.Str("filter"), Interval: e.Str("interval")},
+					Subscription: profile.Subscription{Name: e.Str("name"), URL: u, Filter: e.Str("filter"), Interval: e.Str("interval"), UserAgent: e.Str("user-agent"), UpdateVia: e.Str("update-via")},
 					Group:        e.Str("group"), Update: !e.Bool("no-update"), DryRun: dry(e),
 				}
 				return do[api.Change](ctx, e, http.MethodPost, "/v1/subscriptions/add", req)
@@ -2267,6 +2812,7 @@ func init() {
 			Run: func(ctx context.Context, e *Env) (any, error) {
 				return do[[]api.SubscriptionUpdateResult](ctx, e, http.MethodPost, "/v1/subscriptions/update", api.NamesRequest{Names: e.Strs("name")})
 			},
+			Human: humanSubUpdate,
 		},
 		{
 			Noun: "sub", Verb: "use", DryRun: true, Aliases: []string{"subscription use"},
@@ -2323,7 +2869,14 @@ func init() {
 				case u.Disabled != "":
 					fmt.Fprintf(w, "Linker %s does not update itself: %s\n", u.Current, u.Disabled)
 				case u.Error != "":
-					fmt.Fprintf(w, "could not check: %s\n", u.Error)
+					message := "Update check failed"
+					switch u.ErrorKind {
+					case "rate_limited":
+						message = "GitHub rate limit; try later"
+					case "unreachable":
+						message = "Can't reach GitHub"
+					}
+					fmt.Fprintf(w, "%s: %s\n", message, u.Error)
 				case u.Downloading && u.Progress != nil && u.Progress.Total > 0:
 					fmt.Fprintf(w, "downloading Linker %s: %d%%\n", u.Latest, u.Progress.Done*100/u.Progress.Total)
 				case u.Downloading:
@@ -2338,6 +2891,26 @@ func init() {
 				default:
 					fmt.Fprintf(w, "Linker %s is up to date (latest %s)\n", u.Current, u.Latest)
 				}
+			},
+		},
+		{
+			Noun: "update", Verb: "dismiss", DryRun: true,
+			Summary: "stop reminding of a release (the app's new-version card); a later release reminds again",
+			Flags:   []FlagSpec{{Name: "version", Kind: KindString, Usage: "the release, e.g. v0.4.0 (default: the latest); \"\" stops none"}},
+			Example: "linker update dismiss --version v0.4.0",
+			Run: func(ctx context.Context, e *Env) (any, error) {
+				v := e.Str("version")
+				if !e.Has("version") {
+					var u api.UpdateInfo
+					if err := call(ctx, e, http.MethodGet, "/v1/update", nil, &u); err != nil {
+						return nil, err
+					}
+					if u.Latest == "" {
+						return nil, &api.Error{Code: api.CodeBadRequest, Message: "no release known yet", Suggestion: "run linker update check --force, or pass --version"}
+					}
+					v = u.Latest
+				}
+				return do[api.UpdateInfo](ctx, e, http.MethodPost, "/v1/update/dismiss", api.UpdateDismiss{Version: v, DryRun: dry(e)})
 			},
 		},
 		{
@@ -2423,7 +2996,7 @@ func init() {
 				{Name: "exact", Kind: KindBool, Usage: "with --domain: only this exact name, not subdomains"},
 				{Name: "list", Kind: KindString, Usage: "a rule list name from `linker site list`"},
 				{Name: "final", Kind: KindBool, Usage: "everything no other rule matches"},
-				{Name: "via", Kind: KindString, Required: true, Usage: "proxy (the current line), auto, a country code such as US, node:<name>, direct, reject, or off (remove the rule)"},
+				{Name: "via", Kind: KindString, Required: true, Usage: "proxy (the current line), auto, a country code such as US, node:<name>, group:<name>, direct, reject, or off (remove the rule)"},
 				{Name: "for", Kind: KindString, Usage: "temporary: for how long (30m, 2h, 1d); undone by itself, without changing your rules"},
 				{Name: "until", Kind: KindString, Usage: "temporary: until this time (RFC 3339, e.g. 2026-12-01T23:59:00+08:00)"},
 			},
@@ -2442,7 +3015,7 @@ func init() {
 				{Name: "url", Kind: KindString, Usage: "the list's address; - reads it from stdin; required unless --url-file"},
 				urlFlags[0],
 				{Name: "name", Kind: KindString, Usage: "default: taken from the address"},
-				{Name: "via", Kind: KindString, Default: "proxy", Usage: "where matches go: proxy, auto, a country code, node:<name>, direct or reject"},
+				{Name: "via", Kind: KindString, Default: "proxy", Usage: "where matches go: proxy, auto, a country code, node:<name>, group:<name>, direct or reject"},
 				{Name: "interval", Kind: KindString, Usage: "how often to update, e.g. 12h (default 24h)"},
 			},
 			Example: "linker rulelist add --url https://example.com/OpenAI.list --via US",
@@ -2599,15 +3172,34 @@ func init() {
 			Human: humanChange,
 		},
 		{
+			Noun: "route", Verb: "check", Summary: "visit common sites through Linker as it runs now and show, per site, latency, the rule the core matched and the line it left through (only this computer's path through the proxy port)",
+			Flags: []FlagSpec{
+				{Name: "site", Kind: KindStrings, Usage: "site id (" + strings.Join(sitecheck.IDs(), ", ") + "); default: the global and AI sites, and those of the countries your rules send directly (China when none is)"},
+				{Name: "last", Kind: KindBool, Usage: "show the last result instead of checking again"},
+			},
+			Example: "linker route check --site google --site chatgpt",
+			Run: func(ctx context.Context, e *Env) (any, error) {
+				if e.Bool("last") {
+					return do[api.RouteCheck](ctx, e, http.MethodGet, "/v1/route/check", nil)
+				}
+				return do[api.RouteCheck](ctx, e, http.MethodPost, "/v1/route/check", api.RouteCheckRequest{Sites: e.Strs("site")})
+			},
+			Human: humanRouteCheck,
+		},
+		{
 			Noun: "route", Verb: "explain", Summary: "show which rule, group and node a request would use, and why",
 			Flags: []FlagSpec{
 				{Name: "host", Kind: KindString, Required: true, Usage: "domain or IP"},
 				{Name: "port", Kind: KindInt, Usage: "destination port"},
 				{Name: "src-port", Kind: KindInt, Usage: "client source port"},
+				{Name: "src-ip", Kind: KindString, Usage: "hypothetical client IP"},
+				{Name: "src-mac", Kind: KindString, Usage: "hypothetical client MAC; unknown MAC rules do not match"},
 				{Name: "protocol", Kind: KindString, Usage: "sniffed HTTP, HTTPS (TLS) or QUIC"},
 				{Name: "network", Kind: KindString, Usage: "tcp or udp", Enum: []string{"tcp", "udp"}},
 				{Name: "process", Kind: KindString, Usage: "process name or path"},
 				{Name: "user", Kind: KindString, Usage: "browser-profile proxy username"},
+				{Name: "listener", Kind: KindString, Usage: "the listener the request comes in on (default: the main port)"},
+				{Name: "in-port", Kind: KindInt, Usage: "the local port the request comes in on (a listener's or Linker's own)"},
 				{Name: "ip", Kind: KindStrings, Usage: "resolved IP of host (instead of --resolve)"},
 				{Name: "resolve", Kind: KindBool, Usage: "resolve host for IP rules (use the running DNS policy when named resolvers are configured)"},
 				{Name: "verbose", Kind: KindBool, Usage: "show every rule checked"},
@@ -2616,7 +3208,8 @@ func init() {
 			Run: func(ctx context.Context, e *Env) (any, error) {
 				req := api.ExplainRequest{
 					Request: route.Request{Host: e.Str("host"), Port: e.Int("port"), Network: e.Str("network"),
-						Process: e.Str("process"), User: e.Str("user"), IPs: e.Strs("ip"), SrcPort: e.Int("src-port"), Protocol: e.Str("protocol")},
+						Process: e.Str("process"), User: e.Str("user"), IPs: e.Strs("ip"), SrcPort: e.Int("src-port"), Protocol: e.Str("protocol"),
+						Listener: e.Str("listener"), InPort: e.Int("in-port"), SrcIP: e.Str("src-ip"), SrcMAC: e.Str("src-mac")},
 					Resolve: e.Bool("resolve"), Verbose: e.Bool("verbose"),
 				}
 				return do[route.Explanation](ctx, e, http.MethodPost, "/v1/route/explain", req)
@@ -2630,7 +3223,7 @@ func init() {
 				if err := call(ctx, e, http.MethodGet, "/v1/settings", nil, &cur); err != nil {
 					return nil, err
 				}
-				return dnsView{Direct: cur.DNSDirect, Remote: cur.DNSRemote, Hosts: cur.DNSHosts, Servers: cur.DNSServers, Policy: cur.DNSPolicy}, nil
+				return dnsView{Direct: cur.DNSDirect, Remote: cur.DNSRemote, RemoteDetour: cur.DNSRemoteDetour, Hosts: cur.DNSHosts, Servers: cur.DNSServers, Policy: cur.DNSPolicy}, nil
 			},
 			Human: humanDNS,
 		},
@@ -2697,10 +3290,10 @@ func init() {
 			Human: humanChange,
 		},
 		{
-			Noun: "dns", Verb: "policy-add", Summary: "send queries for a domain suffix, RULE-SET:<name> or GEOSITE:<category> to a DNS server", DryRun: true,
+			Noun: "dns", Verb: "policy-add", Summary: "send queries for a domain suffix, a wildcard, RULE-SET:<name> or GEOSITE:<category> to a DNS server", DryRun: true,
 			Flags: []FlagSpec{
-				{Name: "match", Kind: KindString, Required: true, Usage: "corp.example.com, RULE-SET:<name> or GEOSITE:<category>"},
-				{Name: "server", Kind: KindString, Usage: "address, system, direct or remote (instead of --resolver)"},
+				{Name: "match", Kind: KindString, Required: true, Usage: "corp.example.com, a wildcard (www.*.corp.example.com: each * is one label), RULE-SET:<name> or GEOSITE:<category>"},
+				{Name: "server", Kind: KindString, Usage: "10.0.0.53, tls://1.1.1.1, https://.../dns-query, system, direct or remote (instead of --resolver)"},
 				{Name: "resolver", Kind: KindString, Usage: "named DNS resolver (instead of --server)"},
 			},
 			Example: "linker dns policy-add --match corp.example.com --server 10.0.0.53",
@@ -2754,11 +3347,19 @@ func init() {
 		},
 		{
 			Noun: "profile", Verb: "backup", Summary: "export a configuration file (0600), without credentials or URLs unless explicitly included", DryRun: true,
-			Flags: []FlagSpec{{Name: "file", Kind: KindString, Usage: "new export path (default: timestamped filename); never stdout"}, {Name: "include-secrets", Kind: KindBool, Usage: "include credentials and URLs in an unencrypted sensitive file"}, {Name: "backup", Kind: KindString, Usage: "export a stored recovery point instead of current config"}},
-			Run:   exportProfileBackup,
+			Flags: []FlagSpec{
+				{Name: "file", Kind: KindString, Usage: "new export path (default: timestamped filename); never stdout"},
+				{Name: "include-secrets", Kind: KindBool, Usage: "include credentials and URLs (a sensitive file: encrypt it with a passphrase)"},
+				{Name: "backup", Kind: KindString, Usage: "export a stored recovery point instead of current config"},
+				{Name: "passphrase", Kind: KindString, Usage: "- reads a passphrase from stdin (at least 8 characters) and encrypts the file with it (.linker-backup.enc)"},
+				{Name: "passphrase-file", Kind: KindString, Usage: "read the encryption passphrase from this file's first line"},
+				{Name: "saved-passphrase", Kind: KindBool, Usage: "encrypt with the saved backup passphrase (linker webdav set --passphrase-file)"},
+			},
+			Example: "linker profile backup --include-secrets --passphrase-file ~/.linker-pass",
+			Run:     exportProfileBackup,
 			Human: func(w io.Writer, v any) {
 				r := v.(map[string]any)
-				fmt.Fprintf(w, "backup file: %s (includes_secrets=%v, dry_run=%v)\n", r["file"], r["includes_secrets"], r["dry_run"])
+				fmt.Fprintf(w, "backup file: %s (includes_secrets=%v, encrypted=%v, dry_run=%v)\n", r["file"], r["includes_secrets"], r["encrypted"], r["dry_run"])
 				if warn, ok := r["warning"]; ok {
 					fmt.Fprintln(w, warn)
 				}
@@ -2783,8 +3384,11 @@ func init() {
 		},
 		{
 			Noun: "profile", Verb: "restore", Summary: "preview a file or recovery point; apply only a previously reviewed preview", DryRun: true,
-			Flags: []FlagSpec{{Name: "file", Kind: KindString, Usage: "backup file to preview"}, {Name: "backup", Kind: KindString, Usage: "local recovery-point ID to preview"}, {Name: "apply", Kind: KindBool, Usage: "apply the reviewed preview, saving a full recovery point first"}, {Name: "preview", Kind: KindString, Usage: "preview ID from the first restore call; expires after ten minutes"}, {Name: "expect-revision", Kind: KindString, Usage: "with --backup: refuse unless the profile is still at this revision (undoing one change without undoing later ones)"}, {Name: "expect-base", Kind: KindString, Usage: "also require unchanged group choices and modules (undo_base from rule apply)"}},
-			Run:   restoreProfileBackup, Human: humanRestoreBackup,
+			Flags: []FlagSpec{{Name: "file", Kind: KindString, Usage: "backup file to preview"}, {Name: "backup", Kind: KindString, Usage: "local recovery-point ID to preview"}, {Name: "apply", Kind: KindBool, Usage: "apply the reviewed preview, saving a full recovery point first"}, {Name: "preview", Kind: KindString, Usage: "preview ID from the first restore call; expires after ten minutes"}, {Name: "expect-revision", Kind: KindString, Usage: "with --backup: refuse unless the profile is still at this revision (undoing one change without undoing later ones)"},
+				{Name: "expect-base", Kind: KindString, Usage: "also require unchanged group choices and modules (undo_base from rule apply)"},
+				{Name: "passphrase", Kind: KindString, Usage: "with --file: - reads the passphrase of an encrypted backup from stdin (default: the saved one)"},
+				{Name: "passphrase-file", Kind: KindString, Usage: "with --file: read the passphrase from this file's first line"}},
+			Run: restoreProfileBackup, Human: humanRestoreBackup,
 		},
 		{
 			Noun: "profile", Verb: "get", Aliases: []string{"profile show"}, Summary: "print the profile YAML and its revision (secrets hidden unless --secrets)",
@@ -2811,7 +3415,7 @@ func init() {
 		},
 		{
 			Noun: "profile", Verb: "migrate", Summary: "import a detected configuration ID, saving a recovery point first", DryRun: true,
-			Flags: []FlagSpec{{Name: "from", Kind: KindString, Required: true, Usage: "configuration ID from profile detect; paths are not accepted"}, {Name: "preview", Kind: KindString, Usage: "optional preview ID from an earlier dry run; verifies the source has not changed"}, {Name: "override", Kind: KindStrings, Usage: "take this setting from the config instead of keeping this computer's: mode, test_url, dns.direct, dns.hosts, dns.policy or fake_ip_filter (repeatable or comma-separated; listed in the result's settings)", Enum: profile.LocalKeys}},
+			Flags: []FlagSpec{{Name: "from", Kind: KindString, Required: true, Usage: "configuration ID from profile detect; paths are not accepted"}, {Name: "preview", Kind: KindString, Usage: "optional preview ID from an earlier dry run; verifies the source has not changed"}, {Name: "override", Kind: KindStrings, Usage: "take this setting from the config instead of keeping this computer's: mode, test_url, dns.direct, dns.hosts, dns.policy, dns.proxy_server, fake_ip_filter or listeners (repeatable or comma-separated; listed in the result's settings)", Enum: profile.LocalKeys}},
 			Run:   migrateProfile, Human: humanMigratedProfile,
 		},
 		{
@@ -2853,7 +3457,7 @@ func init() {
 		{
 			Noun: "profile", Verb: "import-surge", DryRun: true,
 			Summary: "replace proxies, groups and rules with a converted Surge config; this computer's settings (mode, test URL, DNS, listen, ...) are kept unless --override names them",
-			Flags:   []FlagSpec{{Name: "file", Kind: KindString, Required: true, Usage: "Surge .conf, - for stdin"}, {Name: "override", Kind: KindStrings, Usage: "take this setting from the config instead of keeping this computer's: mode, test_url, dns.direct, dns.hosts, dns.policy or fake_ip_filter (repeatable or comma-separated; listed in the result's settings)", Enum: profile.LocalKeys}},
+			Flags:   []FlagSpec{{Name: "file", Kind: KindString, Required: true, Usage: "Surge .conf, - for stdin"}, {Name: "override", Kind: KindStrings, Usage: "take this setting from the config instead of keeping this computer's: mode, test_url, dns.direct, dns.hosts, dns.policy, dns.proxy_server, fake_ip_filter or listeners (repeatable or comma-separated; listed in the result's settings)", Enum: profile.LocalKeys}},
 			Run: func(ctx context.Context, e *Env) (any, error) {
 				text, err := readInput(e, "file", "")
 				if err != nil {
@@ -2874,7 +3478,7 @@ func init() {
 		{
 			Noun: "profile", Verb: "import-clash", DryRun: true,
 			Summary: "replace proxies, groups and rules with a converted Clash/mihomo config; this computer's settings (mode, test URL, DNS, listen, ...) are kept unless --override names them",
-			Flags:   []FlagSpec{{Name: "file", Kind: KindString, Required: true, Usage: "Clash YAML, - for stdin"}, {Name: "override", Kind: KindStrings, Usage: "take this setting from the config instead of keeping this computer's: mode, test_url, dns.direct, dns.hosts, dns.policy or fake_ip_filter (repeatable or comma-separated; listed in the result's settings)", Enum: profile.LocalKeys}},
+			Flags:   []FlagSpec{{Name: "file", Kind: KindString, Required: true, Usage: "Clash YAML, - for stdin"}, {Name: "override", Kind: KindStrings, Usage: "take this setting from the config instead of keeping this computer's: mode, test_url, dns.direct, dns.hosts, dns.policy, dns.proxy_server, fake_ip_filter or listeners (repeatable or comma-separated; listed in the result's settings)", Enum: profile.LocalKeys}},
 			Run: func(ctx context.Context, e *Env) (any, error) {
 				text, err := readInput(e, "file", "")
 				if err != nil {
@@ -2918,6 +3522,7 @@ func init() {
 		},
 	}
 	commands = append(commands, webdavCommands()...)
+	commands = append(commands, assistantCommands()...)
 	addIfExists()
 	addExamples()
 }
@@ -3092,6 +3697,12 @@ func humanStatus(w io.Writer, v any) {
 		}
 		fmt.Fprintf(w, "system proxy %s\n", sp)
 	}
+	if d := s.DirectDNS; d != nil && d.Failing {
+		fmt.Fprintf(w, "note: the network's DNS server is not answering (since %s); direct lookups use %s instead. Check the router, or set one: linker settings set --dns-direct %s\n", d.Since.Local().Format("15:04"), strings.Join(d.Fallbacks, " and "), d.Fallbacks[0])
+	}
+	if s.Capture == api.CaptureNone && s.SystemProxy != nil {
+		fmt.Fprintf(w, "note: neither the system proxy nor enhanced mode sends traffic to Linker; only apps set to use %s go through it (linker sysproxy enable, or linker tun on)\n", s.Listen)
+	}
 	for _, g := range s.Groups {
 		now := g.Selected
 		if g.Now != "" && g.Now != g.Selected {
@@ -3099,8 +3710,91 @@ func humanStatus(w io.Writer, v any) {
 		}
 		fmt.Fprintf(w, "  %-16s %-9s %s\n", g.Name, g.Type, now)
 	}
+	if s.HelperStale {
+		fmt.Fprintln(w, "helper: outdated: the core runs in a Linker Helper whose code differs from this Linker's, so this version's changes to it are not active; update it with `linker helper update` (the system asks for the administrator password; Linker connects again by itself)")
+	}
+	if rd := s.RuleData; rd != nil && len(rd.Pending) > 0 {
+		names := strings.Join(rd.Pending, ", ")
+		switch {
+		case rd.Downloading:
+			fmt.Fprintf(w, "rule data: downloading %s (rules that use it match nothing until it arrives)\n", names)
+		case rd.Error != "":
+			fmt.Fprintf(w, "rule data: %s not downloaded yet: %s (retried every minute, directly then through Linker; `linker ruleset update` tries now)\n", names, rd.Error)
+		default:
+			fmt.Fprintf(w, "rule data: waiting to download %s\n", names)
+		}
+	}
+	for _, wn := range s.Warnings {
+		fmt.Fprintln(w, "warning:", wn)
+	}
 	if s.LastError != "" {
 		fmt.Fprintln(w, "last error:", s.LastError)
+	}
+}
+
+// routeHints say a route check's hints in words.
+var routeHints = map[string]string{
+	"china_via_line":  "a site in China goes through a line although your rules send mainland sites directly (an earlier rule catches it)",
+	"russia_via_line": "a Russian site goes through a line although your rules send Russian sites directly (an earlier rule catches it)",
+	"iran_via_line":   "an Iranian site goes through a line although your rules send Iranian sites directly (an earlier rule catches it)",
+	"blocked_direct":  "goes directly and could not be reached: it may be blocked here; route it through a line",
+	"differs":         "the real rule or line differs from what `linker route explain` predicts (an app rule, a temporary rule or a module)",
+}
+
+// humanRouteCheck prints one line per site, and its hint below it.
+func humanRouteCheck(w io.Writer, v any) {
+	rc := v.(api.RouteCheck)
+	if len(rc.Results) == 0 {
+		fmt.Fprintln(w, "no check yet: run `linker route check`")
+		return
+	}
+	for _, r := range rc.Results {
+		route, rule := strings.Join(r.Chain, " → "), r.Rule
+		switch {
+		case route == "" && r.Predicted != "":
+			// The core tracked no connection (a REJECT rule): the rules'
+			// prediction.
+			route, rule = r.Predicted+" (predicted)", r.PredictedRule
+			if r.PredictedUnsure {
+				route = r.Predicted + " (predicted, not certain)"
+			}
+		case route == "":
+			route = "?"
+		}
+		if rule == "" {
+			rule = "mode " + rc.Mode
+		}
+		if r.Reached {
+			fmt.Fprintf(w, "✓ %-9s %5d ms  HTTP %d  %s  (%s)\n", r.Name, r.LatencyMS, r.Status, route, rule)
+		} else {
+			why := r.Fail
+			if r.FailText != "" {
+				why = r.FailText
+			}
+			fmt.Fprintf(w, "✗ %-9s %s  %s  (%s)\n", r.Name, why, route, rule)
+		}
+		if h := routeHints[r.Hint]; h != "" {
+			if r.Hint == "differs" {
+				h += ": explain says " + r.Predicted
+			}
+			fmt.Fprintln(w, "  hint:", h)
+		}
+	}
+	fmt.Fprintln(w, "This is this computer's own path through Linker's proxy port; other devices and per-app rules may differ.")
+}
+
+// humanSubUpdate prints each subscription's update, and the places that
+// named a line it dropped.
+func humanSubUpdate(w io.Writer, v any) {
+	for _, r := range v.([]api.SubscriptionUpdateResult) {
+		if r.Error != "" {
+			fmt.Fprintf(w, "%s: failed: %s (still using its cached lines)\n", r.Name, r.Error)
+		} else {
+			fmt.Fprintf(w, "%s: %d lines\n", r.Name, r.Nodes)
+		}
+		for _, wn := range r.Warnings {
+			fmt.Fprintln(w, "  warning:", wn)
+		}
 	}
 }
 
@@ -3139,6 +3833,43 @@ func nodeSource(v string) string {
 		return v
 	default:
 		return "subscription:" + v
+	}
+}
+
+// humanGroupConfig prints each group as the profile defines it: type,
+// members and where they come from, and its test settings.
+func humanGroupConfig(w io.Writer, v any) {
+	cfg := v.(api.GroupConfigList)
+	for _, g := range cfg.Groups {
+		fmt.Fprintf(w, "%s (%s)\n", g.Name, g.Type)
+		if len(g.Proxies) > 0 {
+			fmt.Fprintf(w, "    members: %s\n", strings.Join(g.Proxies, ", "))
+		}
+		if len(g.Use) > 0 {
+			line := "    subscriptions: " + strings.Join(g.Use, ", ")
+			if g.Filter != "" {
+				line += " (filter " + g.Filter + ")"
+			}
+			fmt.Fprintln(w, line)
+		}
+		if g.IncludeAll {
+			fmt.Fprintln(w, "    every line")
+		}
+		if g.Country != "" {
+			fmt.Fprintf(w, "    lines that exit in %s\n", g.Country)
+		}
+		var test []string
+		for _, kv := range [][2]string{{"strategy", g.Strategy}, {"url", g.URL}, {"interval", g.Interval}} {
+			if kv[1] != "" {
+				test = append(test, kv[0]+" "+kv[1])
+			}
+		}
+		if len(test) > 0 {
+			fmt.Fprintf(w, "    %s\n", strings.Join(test, " · "))
+		}
+	}
+	if len(cfg.Groups) == 0 {
+		fmt.Fprintln(w, "no policy groups in the profile")
 	}
 }
 
@@ -3247,6 +3978,10 @@ func humanRules(w io.Writer, v any) {
 		switch {
 		case r.Error != "":
 			fmt.Fprintf(w, "%3d  %s  (error: %s)\n", i, r.Line, r.Error)
+		case r.Gone != nil && r.Source == api.RuleSourceDevice:
+			fmt.Fprintf(w, "%3d  %s  (device; line %s is gone, using %s)\n", i, r.Line, r.Gone.Line, r.Gone.Using)
+		case r.Gone != nil:
+			fmt.Fprintf(w, "%3d  %s  (line %s is gone, using %s)\n", i, r.Line, r.Gone.Line, r.Gone.Using)
 		case r.Source == api.RuleSourceDevice:
 			fmt.Fprintf(w, "%3d  %s  (device)\n", i, r.Line)
 		default:
@@ -3297,17 +4032,23 @@ func writeFileMode(path string, data []byte, mode os.FileMode) error {
 
 // dnsView is `dns show`.
 type dnsView struct {
-	Direct  []string                     `json:"direct"`
-	Remote  []string                     `json:"remote"`
-	Hosts   map[string]profile.HostValue `json:"hosts"`
-	Servers []profile.DNSServer          `json:"servers,omitempty"`
-	Policy  []profile.DNSPolicy          `json:"policy"`
+	Direct []string `json:"direct"`
+	Remote []string `json:"remote"`
+	// RemoteDetour: proxy or direct (an older daemon: empty, proxy).
+	RemoteDetour string                       `json:"remote_detour,omitempty"`
+	Hosts        map[string]profile.HostValue `json:"hosts"`
+	Servers      []profile.DNSServer          `json:"servers,omitempty"`
+	Policy       []profile.DNSPolicy          `json:"policy"`
 }
 
 func humanDNS(w io.Writer, v any) {
 	d := v.(dnsView)
 	fmt.Fprintf(w, "direct  %s\n", strings.Join(d.Direct, " "))
-	fmt.Fprintf(w, "remote  %s\n", strings.Join(d.Remote, " "))
+	remote := strings.Join(d.Remote, " ")
+	if d.RemoteDetour == "direct" && remote != "" {
+		remote += "  (direct, not through the proxy)"
+	}
+	fmt.Fprintf(w, "remote  %s\n", remote)
 	names := make([]string, 0, len(d.Hosts))
 	for n := range d.Hosts {
 		names = append(names, n)
@@ -3408,10 +4149,20 @@ func humanDNSQuery(w io.Writer, v any) {
 
 func humanExplain(w io.Writer, v any) {
 	ex := v.(route.Explanation)
+	if ex.Listener != "" {
+		fmt.Fprintf(w, "in     listener %s\n", ex.Listener)
+	}
 	if ex.Rule != "" {
-		fmt.Fprintf(w, "rule   %s\n", ex.Rule)
+		if ex.SubRule != "" {
+			fmt.Fprintf(w, "rule   %s (sub-rule table %s)\n", ex.Rule, ex.SubRule)
+		} else {
+			fmt.Fprintf(w, "rule   %s\n", ex.Rule)
+		}
 	} else {
 		fmt.Fprintf(w, "mode   %s\n", ex.Mode)
+	}
+	if ex.Note != "" {
+		fmt.Fprintf(w, "note   %s\n", ex.Note)
 	}
 	fmt.Fprintf(w, "route  %s\n", strings.Join(ex.Chain, " → "))
 	if len(ex.Via) > 0 {
@@ -3421,7 +4172,70 @@ func humanExplain(w io.Writer, v any) {
 		fmt.Fprintf(w, "note   rule %d %q not evaluated: %s\n", u.Index, u.Rule, u.Note)
 	}
 	for _, s := range ex.Steps {
-		fmt.Fprintf(w, "  %3d %-9s %s\n", s.Index, s.Result, s.Rule)
+		rule := s.Rule
+		if s.Table != "" {
+			rule = s.Table + ": " + rule
+		}
+		if s.Note != "" {
+			rule += "  (" + s.Note + ")"
+		}
+		fmt.Fprintf(w, "  %3d %-9s %s\n", s.Index, s.Result, rule)
+	}
+}
+
+func humanSubRules(w io.Writer, v any) {
+	ts := v.([]api.SubRuleTable)
+	if len(ts) == 0 {
+		fmt.Fprintln(w, "no sub-rule tables")
+	}
+	for _, t := range ts {
+		used := []string{}
+		for _, l := range t.Listeners {
+			used = append(used, "listener "+l)
+		}
+		if t.SubRules > 0 {
+			used = append(used, fmt.Sprintf("%d SUB-RULE rule(s)", t.SubRules))
+		}
+		if len(used) == 0 {
+			used = append(used, "unused")
+		}
+		fmt.Fprintf(w, "%s (%s)\n", t.Name, strings.Join(used, ", "))
+		for i, r := range t.Rules {
+			fmt.Fprintf(w, "  %3d %s\n", i, r)
+		}
+		if n := len(t.Rules); n == 0 || !strings.HasPrefix(strings.ToUpper(t.Rules[n-1]), "MATCH,") {
+			fmt.Fprintln(w, "      (no MATCH: falls back to the main rules)")
+		}
+	}
+}
+
+func humanListeners(w io.Writer, v any) {
+	l := v.(api.ListenerList)
+	if len(l.Listeners) == 0 {
+		fmt.Fprintln(w, "no listeners")
+	}
+	for _, x := range l.Listeners {
+		route := "main rules"
+		switch {
+		case x.Rules != "":
+			route = "sub-rules " + x.Rules
+		case x.Policy != "":
+			route = "policy " + x.Policy
+		}
+		users := ""
+		if n := len(x.Users); n > 0 {
+			users = fmt.Sprintf("  %d user(s)", n)
+		}
+		if x.Limit.Any() {
+			users += "  cap " + limitText(x.Limit)
+		}
+		fmt.Fprintf(w, "%-16s %-6s %-22s %s%s\n", x.Name, x.Type, x.Listen, route, users)
+	}
+	if len(l.SubRules) > 0 {
+		fmt.Fprintf(w, "sub-rule tables: %s\n", strings.Join(l.SubRules, ", "))
+	}
+	for _, wn := range l.Warnings {
+		fmt.Fprintln(w, "warning:", wn)
 	}
 }
 
@@ -3447,8 +4261,31 @@ func subEditFlags() []FlagSpec {
 }
 
 // subEdit builds a SubscriptionSet from the flags given.
+// updateViaNotes says api.SubscriptionInfo.UpdateViaNote.
+var updateViaNotes = map[string]string{
+	"linker":     "the system proxy is Linker itself",
+	"none":       "no system proxy is set",
+	"pac":        "the system proxy is a PAC file, which Linker does not read",
+	"unreadable": "the system proxy setting could not be read",
+}
+
+// updateViaUsage is the --update-via flag of sub add and sub set.
+const updateViaUsage = "how it updates: automatic (directly, then through Linker while it runs; the default) or system-proxy (through this computer's proxy setting when it is another program's, else automatically)"
+
 func subEdit(e *Env) (api.SubscriptionSet, error) {
 	req := api.SubscriptionSet{Name: e.Str("name")}
+	if e.Has("new-name") {
+		n := e.Str("new-name")
+		req.NewName = &n
+	}
+	if e.Has("user-agent") {
+		ua := e.Str("user-agent")
+		req.UserAgent = &ua
+	}
+	if e.Has("update-via") {
+		v := e.Str("update-via")
+		req.UpdateVia = &v
+	}
 	for _, k := range []string{"interval", "filter", "exclude"} {
 		if e.Has(k) {
 			v := e.Str(k)
@@ -3627,5 +4464,15 @@ func humanAutoBackup(w io.Writer, v any) {
 	}
 	if a.LastError != "" {
 		fmt.Fprintf(w, "last attempt failed (%d in a row): %s\n", a.Failures, a.LastError)
+	}
+}
+
+func humanAppBlock(w io.Writer, v any) {
+	ch := v.(api.AppBlockChange)
+	humanChange(w, ch.Change)
+	if ch.DryRun {
+		for _, p := range ch.Programs {
+			fmt.Fprintf(w, "  %s\n", p)
+		}
 	}
 }

@@ -4,6 +4,7 @@ package route
 
 import (
 	"fmt"
+	"net"
 	"net/netip"
 	"path/filepath"
 	"regexp"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/chenhg5/linker/internal/netinfo"
 	"github.com/chenhg5/linker/internal/profile"
+	"github.com/chenhg5/linker/internal/rulematch"
 )
 
 // Request describes a hypothetical connection.
@@ -20,6 +22,7 @@ type Request struct {
 	Network  string `json:"network,omitempty"` // tcp (default) or udp
 	Process  string `json:"process,omitempty"` // process name or full path
 	User     string `json:"user,omitempty"`    // local proxy username (browser profile)
+	SrcMAC   string `json:"src_mac,omitempty"`
 	SrcIP    string `json:"src_ip,omitempty"`
 	SrcPort  int    `json:"src_port,omitempty"`
 	Protocol string `json:"protocol,omitempty"` // sniffed HTTP, HTTPS/TLS or QUIC
@@ -31,11 +34,27 @@ type Request struct {
 	// TailnetSuffix is the embedded tailnet's MagicDNS suffix, once the
 	// running tailnet reported it; supplied by the daemon.
 	TailnetSuffix string `json:"-"`
+	// Listener and InPort say which local port the connection came in on:
+	// a listener by name, or any of Linker's ports by number. Neither:
+	// the main port (listen).
+	Listener string `json:"listener,omitempty"`
+	InPort   int    `json:"in_port,omitempty"`
+
+	// RuleSets gives Linker's local copy of a rule set, by its name among
+	// the copies: a profile rule set's name, or profile.GeoRuleSetName of
+	// a geo set (geosite-openai). ok is false when there is no copy; err
+	// when the copy cannot be read. Supplied by the daemon; nil: none.
+	RuleSets func(name string) (m *rulematch.Matcher, ok bool, err error) `json:"-"`
+
+	inType   string // the inbound's type, for IN-TYPE
+	resolved bool   // an earlier rule made the core resolve the domain
 }
 
 // Step is one rule the explainer looked at.
 type Step struct {
-	Index  int    `json:"index"`
+	Index int `json:"index"`
+	// Table is the sub-rule table the rule is in ("" for the main rules).
+	Table  string `json:"table,omitempty"`
 	Rule   string `json:"rule"`
 	Result string `json:"result"` // match, no-match, unknown
 	Note   string `json:"note,omitempty"`
@@ -50,7 +69,21 @@ type Explanation struct {
 	Policy    string `json:"policy"` // policy named by the rule
 	// Layer is the temporary rule (layer id) that matched, when one did;
 	// RuleIndex is then empty.
-	Layer string   `json:"layer,omitempty"`
+	Layer string `json:"layer,omitempty"`
+	// Listener is the listener the connection came in on (Request.Listener
+	// or the one listening on Request.InPort).
+	Listener string `json:"listener,omitempty"`
+	// SubRule is the sub-rule table whose rule matched, SubIndex that
+	// rule's index in it; RuleIndex is then the SUB-RULE that led there
+	// (none for a listener's table).
+	SubRule  string `json:"sub_rule,omitempty"`
+	SubIndex *int   `json:"sub_index,omitempty"`
+	// FellBack: the listener's sub-rule table matched nothing and has no
+	// MATCH, so the main rules decided.
+	FellBack bool `json:"fell_back,omitempty"`
+	// Note says in words how the listener decided (its policy, or the
+	// fall back to the main rules).
+	Note  string   `json:"note,omitempty"`
 	Chain []string `json:"chain,omitempty"` // policy -> selected member -> ... -> node
 	Node  string   `json:"node,omitempty"`  // final node or DIRECT/REJECT
 	// Via lists the proxies the connection to Node goes through (profile
@@ -89,7 +122,10 @@ func Explain(r *profile.Resolved, req Request, sel Selection, verbose bool) (*Ex
 	if req.Network != "tcp" && req.Network != "udp" {
 		return nil, fmt.Errorf("network must be tcp or udp")
 	}
-	ex := &Explanation{Mode: r.Mode}
+	if err := inbound(r, &req); err != nil {
+		return nil, err
+	}
+	ex := &Explanation{Mode: r.Mode, Listener: req.Listener}
 	// The tailnet's own addresses and names go to it in every mode, before
 	// the rules (internal/compile tailnetRouteRules).
 	if tailnet := r.TailnetPolicy(); tailnet != "" {
@@ -111,39 +147,126 @@ func Explain(r *profile.Resolved, req Request, sel Selection, verbose bool) (*Ex
 	switch r.Mode {
 	case profile.ModeDirect:
 		ex.Policy = profile.PolicyDirect
+		ex.Note = listenerModeNote(req.Listener, r.Mode)
 	case profile.ModeGlobal:
 		ex.Policy = r.GlobalPolicy()
+		ex.Note = listenerModeNote(req.Listener, r.Mode)
 	default:
 		ex.Policy = profile.PolicyDirect
-		for i, rule := range r.Rules {
-			res, note := match(rule, req)
-			// The compiler disables the whole containing rule until its ASN
-			// data exists, even if another OR condition could match.
-			rule.Walk(func(part profile.Rule) {
-				if part.Type == profile.RuleIPASN {
-					if _, ok := req.ASNPrefixes[part.Value]; !ok {
-						res, note = "unknown", "containing rule skipped until IP-ASN data is cached; run linker rulelist update"
-					}
+		w := &walker{r: r, req: req, ex: ex, verbose: verbose}
+		if l, ok := r.Listener(req.Listener); ok && req.Listener != "" {
+			switch {
+			case l.Policy != "":
+				ex.Policy = l.Policy
+				ex.Note = fmt.Sprintf("listener %s sends every connection to %s", l.Name, l.Policy)
+				if use, ok := r.ListenerPolicy[l.Name]; ok {
+					ex.Policy = use
+					ex.Note = fmt.Sprintf("listener %s sends every connection to %s, which is gone (not in any subscription now): %s until it is back", l.Name, l.Policy, use)
 				}
-			})
-			st := Step{Index: i, Rule: rule.Line, Result: res, Note: note}
-			if verbose {
-				ex.Steps = append(ex.Steps, st)
+			case l.Rules != "":
+				if w.table(l.Rules, r.SubRules[l.Rules], -1, 0) {
+					break
+				}
+				ex.FellBack = true
+				ex.Note = fmt.Sprintf("no rule of listener %s's sub-rule table %s matched and it has no MATCH: fell back to the main rules", l.Name, l.Rules)
+				w.table("", r.Rules, -1, 0)
+			default:
+				w.table("", r.Rules, -1, 0)
 			}
-			if res == "unknown" {
-				ex.Uncertain = append(ex.Uncertain, st)
-				continue
-			}
-			if res == "match" {
-				idx := i
-				ex.Rule, ex.Policy, ex.RuleIndex = rule.Line, rule.Policy, &idx
-				break
-			}
+		} else {
+			w.table("", r.Rules, -1, 0)
 		}
 	}
 	ex.Chain, ex.Node = follow(r, ex.Policy, sel)
 	ex.Via = hops(r, ex.Node, sel)
 	return ex, nil
+}
+
+// listenerModeNote says that a listener's own routing waits for rule mode.
+func listenerModeNote(listener, mode string) string {
+	if listener == "" {
+		return ""
+	}
+	return fmt.Sprintf("in %s mode every connection follows the mode; listener %s's rules or policy apply in rule mode only", mode, listener)
+}
+
+// walker walks rule tables for Explain.
+type walker struct {
+	r       *profile.Resolved
+	req     Request
+	ex      *Explanation
+	verbose bool
+}
+
+// table walks rules, the main rules (name "") or a sub-rule table, and
+// reports whether one matched. main is the index of the main rule (a
+// SUB-RULE) that led into a sub-rule table, -1 when none did.
+func (w *walker) table(name string, rules []profile.Rule, main, depth int) bool {
+	for i, rule := range rules {
+		// The core resolves a domain before the first IP rule (unless
+		// no-resolve or fake IP); rule sets after it see the addresses.
+		// A rule skipped for missing IP-ASN data inserts nothing.
+		if needsResolve(rule) && !w.r.UsesFakeIP() && w.haveASN(rule) {
+			w.req.resolved = true
+		}
+		res, note := match(rule, w.req)
+		// The compiler disables the whole containing rule until its ASN
+		// data exists, even if another OR condition could match.
+		rule.Walk(func(part profile.Rule) {
+			if part.Type == profile.RuleIPASN {
+				if _, ok := w.req.ASNPrefixes[part.Value]; !ok {
+					res, note = "unknown", "containing rule skipped until IP-ASN data is cached; run linker rulelist update"
+				}
+			}
+		})
+		st := Step{Index: i, Table: name, Rule: rule.Line, Result: res, Note: note}
+		if rule.Type == profile.RuleSubRule && res == "match" && depth < profile.MaxSubRuleDepth {
+			from := main
+			if name == "" {
+				from = i
+			}
+			st.Note = "entering sub-rule table " + rule.Sub
+			w.step(st)
+			if w.table(rule.Sub, w.r.SubRules[rule.Sub], from, depth+1) {
+				return true
+			}
+			w.step(Step{Index: i, Table: name, Rule: rule.Line, Result: "no-match",
+				Note: fmt.Sprintf("no rule of sub-rule table %s matched and it has no MATCH: back to the next rule", rule.Sub)})
+			continue
+		}
+		w.step(st)
+		if res == "unknown" {
+			w.ex.Uncertain = append(w.ex.Uncertain, st)
+			continue
+		}
+		if res == "match" {
+			w.ex.Rule, w.ex.Policy = rule.Line, rule.Policy
+			where := "rules"
+			if name != "" {
+				where = "sub_rules." + name
+			}
+			if g, ok := w.r.GoneAt(where, i); ok {
+				w.ex.Note = fmt.Sprintf("the rule's line %s is gone (not in any subscription now): %s until it is back", g.Policy, g.Using)
+			}
+			idx := i
+			if name != "" {
+				sub := i
+				w.ex.SubRule, w.ex.SubIndex = name, &sub
+				idx = main
+			}
+			if idx >= 0 {
+				w.ex.RuleIndex = &idx
+			}
+			return true
+		}
+	}
+	return false
+}
+
+func (w *walker) step(st Step) {
+	if w.verbose {
+		w.ex.Steps = append(w.ex.Steps, st)
+	}
 }
 
 func follow(r *profile.Resolved, policy string, sel Selection) ([]string, string) {
@@ -204,6 +327,8 @@ func match(rule profile.Rule, req Request) (string, string) {
 		return "match", ""
 	case profile.RuleAnd, profile.RuleOr, profile.RuleNot:
 		return logical(rule, req)
+	case profile.RuleSubRule:
+		return match(rule.Conditions[0], req)
 	case profile.RuleDomain:
 		return b(!hostIsIP && host == v)
 	case profile.RuleDomainSuffix:
@@ -252,6 +377,12 @@ func match(rule profile.Rule, req Request) (string, string) {
 			}
 		}
 		return "no-match", "cached ASN IP ranges"
+	case profile.RuleSrcMAC:
+		mac, err := net.ParseMAC(req.SrcMAC)
+		if err != nil || len(mac) != 6 {
+			return "no-match", "no source MAC given"
+		}
+		return b(mac.String() == rule.Value)
 	case profile.RuleSrcIPCIDR:
 		pfx, _ := netip.ParsePrefix(rule.Value)
 		ip, ok := parseIP(req.SrcIP)
@@ -272,9 +403,24 @@ func match(rule profile.Rule, req Request) (string, string) {
 			}
 			return "no-match", ""
 		}
-		return "unknown", "GEOIP needs rule-set data"
+		ips := candidateIPs(hostIP, hostIsIP, req.IPs, rule.NoResolve)
+		known := hostIsIP || rule.NoResolve || len(ips) > 0
+		return inSet(req, profile.GeoRuleSetName("geoip-"+rule.Value), rule.Type, "", ips, known)
 	case profile.RuleGeoSite, profile.RuleRuleSet:
-		return "unknown", rule.Type + " needs rule-set data"
+		name := rule.Value
+		if rule.Type == profile.RuleGeoSite {
+			name = profile.GeoRuleSetName("geosite-" + rule.Value)
+		}
+		domain, ips, known := host, []netip.Addr(nil), true
+		switch {
+		case hostIsIP:
+			domain, ips = "", []netip.Addr{hostIP}
+		case req.resolved:
+			// Addresses only when the core resolved the domain first.
+			ips = candidateIPs(hostIP, false, req.IPs, false)
+			known = len(ips) > 0
+		}
+		return inSet(req, name, rule.Type, domain, ips, known)
 	case profile.RuleProcessName:
 		if req.Process == "" {
 			return "no-match", "no process given"
@@ -314,6 +460,16 @@ func match(rule profile.Rule, req Request) (string, string) {
 		return b(req.Network == v)
 	case profile.RuleInboundUser:
 		return b(req.User == rule.Value)
+	case profile.RuleInboundName:
+		return b(req.Listener == rule.Value)
+	case profile.RuleInboundPort:
+		lo, hi, _ := profile.PortRange(rule.Value)
+		return b(req.InPort >= lo && req.InPort <= hi)
+	case profile.RuleInboundType:
+		if req.inType == "" {
+			return "unknown", "the port's type is not known; pass --listener or --in-port"
+		}
+		return b(req.inType == v)
 	}
 	return "unknown", "unsupported rule type"
 }
@@ -350,12 +506,110 @@ func logical(rule profile.Rule, req Request) (string, string) {
 	return "match", "" // AND: every condition matched
 }
 
+// inbound fills in which of Linker's local ports the request came in on:
+// the listener and its port, the port's listener, or the main port.
+func inbound(r *profile.Resolved, req *Request) error {
+	if req.InPort < 0 || req.InPort > 65535 {
+		return fmt.Errorf("in_port must be between 1 and 65535")
+	}
+	if req.Listener != "" {
+		l, ok := r.Listener(req.Listener)
+		if !ok {
+			return fmt.Errorf("unknown listener %q", req.Listener)
+		}
+		_, port, _ := profile.ListenerPort(l.Listen)
+		if req.InPort != 0 && req.InPort != port {
+			return fmt.Errorf("listener %s listens on port %d, not %d", l.Name, port, req.InPort)
+		}
+		req.InPort, req.inType = port, l.Type
+		return nil
+	}
+	for _, l := range r.Listeners {
+		if _, port, _ := profile.ListenerPort(l.Listen); req.InPort != 0 && port == req.InPort {
+			req.Listener, req.inType = l.Name, l.Type
+			return nil
+		}
+	}
+	for _, x := range []struct{ addr, typ string }{
+		{r.Listen, profile.ListenerMixed}, {r.SOCKSListen, profile.ListenerSOCKS},
+		{r.HTTPListen, profile.ListenerHTTP}, {r.BrowserListen, profile.ListenerMixed},
+	} {
+		if x.addr == "" {
+			continue
+		}
+		_, port, err := profile.ListenerPort(x.addr)
+		if err != nil {
+			continue
+		}
+		if req.InPort == 0 && x.addr == r.Listen {
+			req.InPort = port // neither given: the main port
+		}
+		if port == req.InPort {
+			req.inType = x.typ
+			return nil
+		}
+	}
+	return nil // a port Linker does not listen on: no IN-TYPE
+}
+
 func parseIP(s string) (netip.Addr, bool) {
 	ip, err := netip.ParseAddr(strings.Trim(s, "[]"))
 	if err != nil {
 		return netip.Addr{}, false
 	}
 	return ip.Unmap(), true
+}
+
+// inSet checks a GEOIP, GEOSITE or RULE-SET rule against Linker's local
+// copy of its set. A set without a copy, or with rules that cannot be
+// decided offline, stays unknown.
+func inSet(req Request, name, typ, domain string, ips []netip.Addr, known bool) (string, string) {
+	if req.RuleSets == nil {
+		return "unknown", typ + " needs rule-set data"
+	}
+	m, ok, err := req.RuleSets(name)
+	switch {
+	case !ok:
+		return "unknown", typ + " needs rule-set data"
+	case err != nil:
+		return "unknown", "Linker's copy of this set cannot be read"
+	}
+	res, why := m.Match(domain, ips, known)
+	switch {
+	case res != "unknown":
+		return res, "Linker's copy of the set"
+	case why == "addresses" && typ == profile.RuleGeoIP:
+		return res, "domain not resolved; pass --resolve or --ip"
+	case why == "addresses":
+		return res, "the set has IP ranges and the domain is not resolved; pass --resolve or --ip"
+	}
+	return res, "the set has conditions that can only be decided on a real connection"
+}
+
+// haveASN: every IP-ASN condition in rule has its cached data.
+func (w *walker) haveASN(rule profile.Rule) bool {
+	ok := true
+	rule.Walk(func(part profile.Rule) {
+		if part.Type == profile.RuleIPASN {
+			if _, have := w.req.ASNPrefixes[part.Value]; !have {
+				ok = false
+			}
+		}
+	})
+	return ok
+}
+
+// needsResolve mirrors the compiler: an IP rule, or one containing an IP
+// condition, makes the core resolve the domain first unless no-resolve.
+func needsResolve(rule profile.Rule) bool {
+	need := false
+	rule.Walk(func(c profile.Rule) {
+		switch c.Type {
+		case profile.RuleIPCIDR, profile.RuleGeoIP, profile.RuleIPASN:
+			need = need || !c.NoResolve
+		}
+	})
+	return need
 }
 
 func candidateIPs(hostIP netip.Addr, hostIsIP bool, resolved []string, noResolve bool) []netip.Addr {

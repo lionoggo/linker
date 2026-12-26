@@ -4,6 +4,7 @@ import (
 	"net/url"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/chenhg5/linker/internal/api"
@@ -44,7 +45,11 @@ func (s *Service) UsageSeries(v url.Values) (api.UsageSeries, error) {
 		if list, err := s.Devices(); err == nil {
 			for _, d := range list.Devices {
 				if d.Name != "" {
-					labels[d.IP] = d.Name
+					if d.MAC != "" {
+						labels["mac:"+d.MAC] = d.Name
+					} else {
+						labels[d.IP] = d.Name
+					}
 				}
 			}
 		}
@@ -93,7 +98,7 @@ func (u *usageLog) series(now time.Time, by, rng string, top int, labels map[str
 			continue
 		}
 		for name, n := range dim(d) {
-			if by == "device" && name != usageOther {
+			if by == "device" && name != usageOther && !strings.HasPrefix(name, "mac:") {
 				// Only other devices: the Devices page leaves this
 				// computer's own addresses out too.
 				if ip, ok := clientIP(name); !ok || locals[ip] {

@@ -2,7 +2,7 @@
 
 The SwiftUI app and its Packet Tunnel. The Go side (daemon, compiler,
 sing-box) is `mobile/linkerkit`, bound with gomobile into
-`Frameworks/Linkerkit.xcframework`. Design: [docs/ios-plan.md](../docs/ios-plan.md).
+`Frameworks/Linkerkit.xcframework`. Design: [docs/ios-plan.md](../docs/ios-plan.md). Look and feel: [docs/ios-design.md](../docs/ios-design.md) (the desktop's colours, accent and components in SwiftUI).
 
 Status: phase 1b skeleton. It builds for the simulator. The real tunnel has not run on a device yet.
 
@@ -11,6 +11,7 @@ Status: phase 1b skeleton. It builds for the simulator. The real tunnel has not 
 ```
 project.yml      XcodeGen spec (Linker.xcodeproj is generated, not committed)
 App/             the app: SwiftUI screens, AppModel, LinkerClient (the API), VPNController (starts the tunnel)
+App/Design/      design tokens and shared components (docs/ios-design.md)
 Tunnel/          the Packet Tunnel: PacketTunnelProvider, TunnelPlatform (tunnel settings, utun fd, default network)
 Widgets/         the home screen widget and Control Center control (WidgetKit)
 Shared/          code the targets share (App Group paths, widget state)
@@ -59,7 +60,7 @@ TEAM=ABCDE12345 ios/scripts/testflight.sh            # archive and upload
 - `BUILD`, the build number, defaults to the UTC time (`YYYYMMDDHHMM`), so each upload is higher than the last. The version (`MARKETING_VERSION` in `project.yml`) is not changed.
 - The app is iPhone only for now (`TARGETED_DEVICE_FAMILY` 1 in `project.yml`); iPad returns once its layouts are tested.
 - Signing is automatic with `-allowProvisioningUpdates`. The script signs in with the Apple ID added in Xcode > Settings > Accounts, or with an App Store Connect API key when `ASC_KEY_ID`, `ASC_ISSUER_ID` and `ASC_KEY_PATH` (the `.p8` file) are set. The key needs the Admin role. Never commit the key.
-- Before uploading, the script checks that the archive holds all three bundles, each with its privacy manifest and the encryption answer. CI has no signing certificate, so it never archives or uploads.
+- Before uploading, the script checks that the archive holds all three bundles, each with its privacy manifest and without an encryption key in its Info.plist (the answer is given in App Store Connect). CI has no signing certificate, so it never archives or uploads.
 
 ### One-time setup (account holder)
 
@@ -95,7 +96,13 @@ External testing (anyone with a link, up to 10,000) needs Beta App Review. That 
 
 ### Export compliance
 
-**The answer:** `ITSAppUsesNonExemptEncryption` is `true` in the Info.plist of the app and both extensions.
+**The answer:** yes, the app uses non-exempt encryption. It is given in App Store Connect for each build, not in the Info.plists: an `ITSAppUsesNonExemptEncryption` of `true` without an approved `ITSEncryptionExportComplianceCode` makes the upload fail ("Invalid Export Compliance Code"). After a build is processed, TestFlight shows it as *Missing Compliance*; open it and answer:
+
+1. Does the app use encryption? **Yes.**
+2. Which algorithms? **Standard encryption algorithms instead of, or in addition to, the encryption within Apple's operating system.**
+3. Will it be available in France? **No** (see below).
+
+Apple then releases the build to testers.
 
 **Why it is not exempt:** Linker's core implements encryption in its own code, not only through Apple's system frameworks: TLS 1.3 and REALITY, QUIC, AES-GCM, ChaCha20-Poly1305, X25519, WireGuard (Noise) and Shadowsocks AEAD. Its purpose is to encrypt and tunnel the user's traffic. Apple's exempt cases cover encryption limited to what Apple's operating system provides, or encryption used only for authentication and similar narrow purposes. A VPN fits neither. Copying `false` from an app that only uses HTTPS would be a wrong declaration.
 
@@ -103,7 +110,7 @@ External testing (anyone with a link, up to 10,000) needs Beta App Review. That 
 
 - **Algorithm type:** every algorithm is a published standard (IETF and similar), none proprietary. In App Store Connect choose *standard encryption algorithms instead of, or in addition to, the encryption within Apple's operating system*. Standard algorithms need no CCATS (US classification ruling).
 - **France:** Apple asks for an approved French encryption declaration (ANSSI) if the app is distributed on the App Store in France. Until one exists, leave France out of the app's availability.
-- **Compliance code:** Apple issues an `ITSEncryptionExportComplianceCode` only after it approves uploaded documentation. Add it to the Info.plists then, not before.
+- **Compliance code:** Apple issues an `ITSEncryptionExportComplianceCode` only after it approves uploaded documentation. Add it, with `ITSAppUsesNonExemptEncryption` `true`, to the three Info.plists then, not before; the upload check in `testflight.sh` must change with it.
 
 **United States (EAR):** the app is a mass-market encryption item (ECCN 5D992.c) exported under License Exception ENC, §740.17(b)(1). BIS requires an [annual self-classification report](https://www.bis.gov/learn-support/encryption-controls/annual-self-classification) for such items, unless a CCATS has been obtained for them:
 
@@ -121,11 +128,23 @@ External testing (anyone with a link, up to 10,000) needs Beta App Review. That 
 
 ## First run
 
-With no lines yet, Home shows the getting-started guide, as the desktop does: add lines (a subscription, pasted links or a config, or whatever was copied), pick a line, turn on. A phone tests speed only while Linker is on (that is the VPN), so the guide picks a line without a test; the Lines page tests once Linker is on. Skip leaves it; Settings > Getting started guide opens it again. People who already have lines never see it unasked.
+With no lines yet, Home shows the getting-started guide, as the desktop does: add lines (a subscription, pasted links or a config, whatever was copied, or a scanned QR code), pick a line, turn on. Add subscription also scans QR codes: the desktop shows one for each subscription; a subscription address is added as a subscription and share links are imported as lines. The camera is used only for this (`NSCameraUsageDescription`). A phone tests speed only while Linker is on (that is the VPN), so the guide picks a line without a test; the Lines page tests once Linker is on. Skip leaves it; Settings > Getting started guide opens it again. People who already have lines never see it unasked.
 
 ## Lines
 
-The Lines tab follows the desktop's Lines page (v0.3.9): Auto and nested groups as choices at the top, then the main group's lines with their place (measured from the real exit IP, else guessed from the name), latency and source. One row of region chips; search and a filter menu (source, grouping by place or subscription, sort, list or cards) in the navigation bar, remembered on the device. The line in use is marked; the scope button finds it, and the page scrolls to it when it opens. Long-press a line to rename it. Every policy group stays below, under Advanced.
+The Lines tab follows the desktop's Lines page (v0.3.9): Auto and nested groups as rows of one card at the top (without an automatic group, an offer to add one), then the main group's lines with their place (measured from the real exit IP, else guessed from the name), latency and source. One row of region chips; search and a filter menu (source, grouping by place or subscription, sort, list or cards) in the navigation bar, remembered on the device. The line in use is marked; the scope button finds it, and the page scrolls to it when it opens. Long-press a line to rename it. Add (+) in the toolbar adds a subscription, pasted links or a config, or a scanned QR code (the import box no longer sits in Settings). Every policy group is in Settings > Advanced > Policy groups.
+
+## Sites & services
+
+The Sites tab is the desktop's Sites page: where kinds of sites (AI tools, Google, streaming, social, Telegram, GitHub, Microsoft, Apple, games, ads, mainland China), your own sites, subscribed rule lists and everything else go. Each row has a menu with the desktop's choices: Default, Home choice, Fastest, Direct, a country, a line, Block. iOS does not tell a Packet Tunnel which app made a connection, so per-app choices are not possible on iPhone; this page is how to route by service. It uses the desktop's API (`GET /v1/sites`, `POST /v1/sites/route`, `/v1/rulelists`); temporary routes are set on a computer.
+
+## Tabs
+
+Home, Lines, Sites and Settings: the desktop's main pages ([docs/design/ui-standard.md](../docs/design/ui-standard.md) §5.2). Requests, Subscriptions, Policy groups, Rules and Modules are Advanced on the desktop, so they are rows in Settings > Advanced. Failed actions show as toasts (red title and the next step), not system alerts.
+
+## Data usage
+
+Settings > Data usage (also Home's total in the status card) shows what Linker counted, as the desktop's Data usage page: today, the last 7 or 30 days and this month, a chart per hour or day, the lines that used the most, and per month (`GET /v1/stats`, `GET /v1/stats/series`). A phone breaks usage down by line only: iOS does not say which app made a connection.
 
 ## Overrides
 

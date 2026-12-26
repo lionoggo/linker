@@ -1,0 +1,96 @@
+#!/bin/sh
+# rpcd plugin (/usr/libexec/rpcd/luci.linker) behind LuCI's Services ›
+# Linker entry. rpcd runs it as root for a LuCI session that holds the
+# luci-app-linker ACL (/usr/share/rpcd/acl.d/luci-app-linker.json), so the
+# router's LuCI sign-in is what lets a browser in here.
+#
+#   ubus call luci.linker login_link
+#   -> {"port": "9099", "web": "lan", "hosts": ["192.168.1.1", "fd12::1"], "any": false,
+#       "code": "<64 hex>", "expires_in": 60}
+#   or {"port": "9099", "web": "lan", "hosts": [], "any": false, "web_error": "...", "code": ...}
+#   or {"port": "9099", "web": "off", "error": "web_off" | "not_running", "message": "..."}
+#
+# The code comes from `linker web login-link` (the daemon's API token in
+# /etc/linker/daemon.json): it signs one browser in to Linker's web page
+# once, within 60 s. "hosts" are the addresses the daemon serves the page
+# on now, from the same answer; "any": it listens on every address (option
+# web all, 0.0.0.0:port). With no hosts and not "any", the page is served
+# nowhere yet and "web_error" says why (no LAN found, an interface that is
+# not there). The page opens http://<the host LuCI was opened with>:<port>
+# /login#code=<code> when the page is served there; otherwise it says
+# where it is served and how to change that ("option web"). Nothing here
+# logs the code.
+. /usr/share/libubox/jshn.sh
+
+HOME_DIR=/etc/linker
+
+# web_port: the port of Linker's web page from /etc/config/linker
+# ("option web": lan, all, off, or address:port; "option web_port" for lan
+# and all).
+web_port() {
+	local web
+	web=$(uci -q get linker.main.web)
+	case "${web:-lan}" in
+	off | 0) return 1 ;;
+	lan | all) uci -q get linker.main.web_port || echo 9099 ;;
+	*) echo "${web##*:}" ;;
+	esac
+}
+
+# web_hosts: adds "hosts", "any" and "web_error" from the daemon's answer
+# $1 (`linker --json web login-link`): where it serves the page now.
+web_hosts() {
+	local out=$1 a host any=0 err
+	json_add_array hosts
+	for a in $(jsonfilter -s "$out" -e '@.web.listening[*]' 2> /dev/null); do
+		host=${a%:*}
+		host=${host#[}
+		host=${host%]}
+		case "$host" in
+		0.0.0.0 | :: | "") any=1 ;;
+		fe80:* | FE80:*) ;;
+		*) json_add_string "" "$host" ;;
+		esac
+	done
+	json_close_array
+	json_add_boolean any "$any"
+	if [ -z "$(jsonfilter -s "$out" -e '@.web.addr' 2> /dev/null)" ]; then
+		# No --web-addr: linker-run found no LAN for "option web lan".
+		err="Linker found no LAN to serve its page on: no \"lan\" network or \"lan\" firewall zone"
+	else
+		err=$(jsonfilter -s "$out" -e '@.web.error' 2> /dev/null)
+	fi
+	[ -n "$err" ] && json_add_string web_error "$err"
+}
+
+case "$1" in
+list)
+	echo '{ "login_link": {} }'
+	;;
+call)
+	case "$2" in
+	login_link)
+		json_init
+		if ! port=$(web_port); then
+			json_add_string web off
+			json_add_string error web_off
+			json_add_string message "Linker's web page is off (option web in /etc/config/linker)"
+			json_dump
+			exit 0
+		fi
+		json_add_string port "$port"
+		json_add_string web "$(uci -q get linker.main.web || echo lan)"
+		if out=$(/usr/bin/linker --home "$HOME_DIR" --json web login-link 2> /dev/null) &&
+			code=$(jsonfilter -s "$out" -e '@.code') && [ -n "$code" ]; then
+			web_hosts "$out"
+			json_add_string code "$code"
+			json_add_int expires_in "$(jsonfilter -s "$out" -e '@.expires_in')"
+		else
+			json_add_string error not_running
+			json_add_string message "Linker is not running (/etc/init.d/linker start)"
+		fi
+		json_dump
+		;;
+	esac
+	;;
+esac

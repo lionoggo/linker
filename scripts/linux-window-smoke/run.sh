@@ -30,6 +30,10 @@ fi
 
 T=$(mktemp -d "${TMPDIR:-/tmp}/linker-window-smoke.XXXXXX")
 export DISPLAY=:${LINKER_SMOKE_DISPLAY:-98} XDG_CONFIG_HOME="$T/config" LINKER_HOME="$T/home" GTK_A11Y=none
+# A saved window shortcut on this private display also checks that it follows
+# the current window after lightweight mode destroys the previous web view.
+mkdir -p "$LINKER_HOME"
+printf '%s\n' '{"global_hotkeys":{"window":"Ctrl+Alt+Shift+F10"}}' > "$LINKER_HOME/state.json"
 # Root cannot use WebKit's sandbox the way a desktop user does.
 [ "$(id -u)" = 0 ] && export WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1
 Xvfb "$DISPLAY" -screen 0 1280x800x24 > "$T/xvfb.log" 2>&1 &
@@ -59,6 +63,8 @@ answers() { "$CLI" --home "$LINKER_HOME" --json status 2> /dev/null | grep -q '"
 running() { [ -n "$APPPID" ] && kill -0 "$APPPID" 2> /dev/null; }
 start() { "$APP" "$@" >> "$T/app.out" 2>&1 & APPPID=$!; within 40 answers; }
 again() { "$APP" >> "$T/app.out" 2>&1; } # a second launch hands over to the running app
+# These are separate presses, not an auto-repeat burst (400 ms debounce).
+shortcut() { sleep 0.5; xdotool key --clearmodifiers ctrl+alt+shift+F10; }
 quit() { kill "$APPPID" 2> /dev/null; wait "$APPPID" 2> /dev/null; APPPID=; within 10 not webview; }
 close() { wmctrl -c Linker; }
 set_() { "$CLI" --home "$LINKER_HOME" --json settings set "$@" > /dev/null; }
@@ -92,6 +98,10 @@ running && answers && ok "close: the app and its daemon keep running" || bad "cl
 webview && ok "close (lightweight off): the web view is kept" || bad "close: web view gone without lightweight mode"
 again
 within 10 visible && ok "opened again from the launcher: the window shows" || bad "not shown again"
+shortcut
+within 10 not visible && ok "global shortcut: hides the visible window" || bad "shortcut: window still visible"
+shortcut
+within 10 visible && ok "global shortcut: shows the hidden window" || bad "shortcut: window still hidden"
 
 # Lightweight mode: closing frees the web view; opening builds it again.
 set_ --lightweight-window true && ok "settings set --lightweight-window true" || bad "lightweight setting"
@@ -100,6 +110,10 @@ within 10 not visible && within 15 not webview && ok "lightweight close: window 
 running && answers && ok "lightweight close: the app (tray) and its daemon keep running" || bad "lightweight close: app gone"
 again
 within 20 visible && within 20 webview && ok "opened again: the window is built again with a new web view" || bad "not rebuilt"
+close
+within 10 not visible && within 15 not webview || bad "shortcut setup: lightweight window not closed"
+shortcut
+within 20 visible && within 20 webview && ok "global shortcut: rebuilds the destroyed lightweight window" || bad "shortcut: lightweight window not rebuilt"
 # Again and again: one web process at a time, and the app does not grow.
 rss() { ps -o rss= -p "$APPPID" | tr -d ' '; }
 first=$(rss) cycles=0 most=0
@@ -132,6 +146,10 @@ start --hidden
 sleep 3
 not visible && not webview && ok "silent start, lightweight: no window and no web view at all" || bad "silent start built a window"
 answers && ok "silent start: the daemon answers" || bad "silent start: no daemon"
+shortcut
+within 20 visible && within 20 webview && ok "global shortcut: creates the window after a silent lightweight start" || bad "shortcut: silent window not created"
+close
+within 10 not visible && within 15 not webview || bad "silent start: shortcut-created window not closed"
 again
 within 20 visible && ok "silent start: opened from the launcher, the window shows" || bad "silent start: cannot open"
 set_ --lightweight-window false
@@ -144,6 +162,21 @@ quit
 start --hidden
 within 20 visible && ok "launch silently off: opened at login, the window shows" || bad "launch silently off: no window"
 quit
+
+# With the core running, the tray has a speed to show from its first draw,
+# which can come before the tray itself is up: that ended the app on about
+# every second start.
+start --hidden
+"$CLI" --home "$LINKER_HOME" --json core start > /dev/null || bad "the core does not start"
+quit
+started=0
+for c in 1 2 3 4 5 6 7 8 9 10; do
+	start --hidden
+	sleep 1
+	running && started=$((started+1))
+	quit
+done
+[ "$started" = 10 ] && ok "started 10 times with the core running: it stays up every time" || { bad "started 10 times with the core running: up only $started times"; tail -5 "$LINKER_HOME/app.log"; }
 
 echo "RESULT pass=$pass fail=$fail"
 [ "$fail" = 0 ] && [ "$pass" -gt 0 ]

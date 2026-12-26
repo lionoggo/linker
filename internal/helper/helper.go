@@ -29,9 +29,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/chenhg5/linker/internal/compile"
 	"github.com/chenhg5/linker/internal/core"
 	"github.com/chenhg5/linker/internal/core/remote"
+	"github.com/chenhg5/linker/internal/lanforward"
+	"github.com/chenhg5/linker/internal/power"
 )
 
 var errNotUnix = errors.New("not a Unix socket connection")
@@ -61,6 +62,10 @@ type Options struct {
 	// with the built-in tailnet and a TUN interface runs (see selfdns.go).
 	// Production passes net.DefaultResolver; nil leaves it alone.
 	Resolver *net.Resolver
+	// Managed: the Helper the app registered with SMAppService (macOS):
+	// the owner may restart it (POST /restart, at most once a minute), and
+	// launchd starts the build now in the app bundle.
+	Managed bool
 	// flush is overridden by isolated tests so they never flush the host DNS cache.
 	flush func()
 	// beforeConfig can disable privileged config handling during a staged
@@ -100,14 +105,40 @@ func Serve(ctx context.Context, o Options) error {
 	if err := finishNetwork(o.Dir); err != nil {
 		log.Printf("linker helper: network recovery audit: %v", err)
 	}
+	// IP forwarding left on for the desktop gateway by a helper that did
+	// not stop cleanly goes back off.
+	if err := restoreForwarding(o.Dir); err != nil {
+		log.Printf("linker helper: pending forwarding recovery: %v", err)
+	}
+	sleep := power.NewLidManager(o.Dir, power.SystemSleep{})
+	if err := sleep.Restore(); err != nil {
+		logSleepRecovery(err)
+	}
+	if warning := sleep.State().Detail; warning != "" {
+		log.Printf("linker helper: %s", warning)
+	}
 	own := newOwnDNS()
 	// Only this process's own lookups: sing-box never uses
 	// net.DefaultResolver, and the pin is cleared when the config stops.
 	pinResolver(o.Resolver, own)
-	fc := &filtered{Core: o.Core, home: o.OwnerHome, dir: o.Dir, ownerUID: o.OwnerUID, flush: o.flush, beforeConfig: o.beforeConfig, requireConfigAuth: o.requireConfigAuth, authorizeConfig: o.authorizeConfig, own: own}
-	srv := &http.Server{Handler: remote.Handler(fc), ReadHeaderTimeout: 10 * time.Second, ConnContext: configConnContext}
+	fc := &filtered{sleep: sleep, own: own, Core: o.Core, home: o.OwnerHome, dir: o.Dir, ownerUID: o.OwnerUID, flush: o.flush, beforeConfig: o.beforeConfig, requireConfigAuth: o.requireConfigAuth, authorizeConfig: o.authorizeConfig}
 	serveCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	mux := http.NewServeMux()
+	// The ends of the Helper's own logs, root's on the disk (linker helper
+	// log, diagnostics reports).
+	mux.Handle("POST /helper-logs", helperLogsHandler(o.Dir))
+	if o.Managed {
+		mux.Handle("POST /restart", restartHandler(&restartGate{dir: o.Dir, now: time.Now}, func() {
+			log.Printf("linker helper: restarting, as the owner asked (a new build)")
+			cancel()
+		}))
+	}
+	mux.HandleFunc("POST /gateway-sleep", fc.gatewaySleep)
+	mux.Handle("/", remote.Handler(fc))
+	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second, ConnContext: func(ctx context.Context, c net.Conn) context.Context {
+		return sleepOwnerContext(configConnContext(ctx, c), c, o.OwnerUID)
+	}}
 	go func() {
 		<-serveCtx.Done()
 		_ = srv.Close()
@@ -119,6 +150,14 @@ func Serve(ctx context.Context, o Options) error {
 	err = srv.Serve(ln)
 	if stopErr := fc.Stop(); stopErr != nil {
 		log.Printf("linker helper: shutdown recovery: %v", stopErr)
+		if fc.Running() {
+			// Stop kept the core for the system's DNS, but it ends with
+			// this process: finish the rest (forwarding, keep-awake). The
+			// DNS record stays for the next Helper to retry.
+			if stopErr := fc.ForceStop(); stopErr != nil {
+				log.Printf("linker helper: forced shutdown: %v", stopErr)
+			}
+		}
 	}
 	if errors.Is(err, http.ErrServerClosed) {
 		return nil
@@ -132,6 +171,8 @@ type filtered struct {
 	home, dir         string
 	ownerUID          int
 	inputs            []func() error
+	sleep             *power.LidManager
+	gatewayActive     bool
 	mu                sync.Mutex
 	flush             func()
 	beforeConfig      func([]byte) error
@@ -167,8 +208,7 @@ func (f *filtered) SupportsIPv6ULA() bool {
 
 var _ core.IPv6ULACapability = (*filtered)(nil)
 
-// SetLogSink passes the core's log lines on (remote.Handler serves them
-// at /logs), when the core has any.
+// SetLogSink passes the core's log lines on at /logs, when it has any.
 func (f *filtered) SetLogSink(fn func(core.LogLine)) {
 	if ls, ok := f.Core.(core.LogSource); ok {
 		ls.SetLogSink(fn)
@@ -247,16 +287,55 @@ func (f *filtered) CheckContext(ctx context.Context, config []byte) error {
 
 func (f *filtered) Start(config []byte) error { return f.StartContext(context.Background(), config) }
 func (f *filtered) StartContext(ctx context.Context, config []byte) error {
-	return f.start(ctx, config, nil)
+	_, err := f.StartForwardingContext(ctx, config, false)
+	return err
 }
 
-// StartWithTailnetState is StartContext with the tailnet's identity
-// handed over (tailnet.go): written once config passed every check.
-func (f *filtered) StartWithTailnetState(ctx context.Context, config []byte, st core.TailnetState) error {
-	return f.start(ctx, config, &st)
+// StartForwarding implements core.ForwardingStarter.
+func (f *filtered) StartForwarding(config []byte, forward bool) (string, error) {
+	return f.StartForwardingContext(context.Background(), config, forward)
 }
 
-func (f *filtered) start(ctx context.Context, config []byte, st *core.TailnetState) error {
+// StartForwardingContext starts config like StartContext and then, for the
+// desktop gateway, turns IP forwarding on (forward, and the config has a
+// TUN) or puts it back. Forwarding is the only network change this makes
+// beyond DNS: one system switch, from a fixed list (lanforward.Keys),
+// journaled and put back on Stop, on a failed start and when the Helper
+// starts. A failure to turn it on leaves the core running and says why.
+func (f *filtered) StartForwardingContext(ctx context.Context, config []byte, forward bool) (string, error) {
+	return f.startForwarding(ctx, config, nil, forward)
+}
+
+// StartWithTailnetState is StartForwardingContext with the tailnet's
+// identity handed over (tailnet.go): written once config passed every check.
+func (f *filtered) StartWithTailnetState(ctx context.Context, config []byte, st core.TailnetState, forward bool) (string, error) {
+	return f.startForwarding(ctx, config, &st, forward)
+}
+
+func (f *filtered) startForwarding(ctx context.Context, config []byte, st *core.TailnetState, forward bool) (string, error) {
+	var forwarding string
+	err := f.start(ctx, config, st, func(b []byte) {
+		switch {
+		case !forward:
+			if err := restoreForwarding(f.dir); err != nil {
+				log.Printf("linker helper: forwarding recovery: %v", err)
+			}
+		case !hasTUN(b):
+			_ = restoreForwarding(f.dir)
+			forwarding = "the configuration has no TUN interface"
+		default:
+			if err := enableForwarding(f.dir); err != nil {
+				forwarding = err.Error()
+			} else {
+				forwarding = core.ForwardingOn
+				f.gatewayActive = true
+			}
+		}
+	})
+	return forwarding, err
+}
+
+func (f *filtered) start(ctx context.Context, config []byte, st *core.TailnetState, after func([]byte)) error {
 	ctx, release, err := leaseConfigContext(ctx, f.requireConfigAuth)
 	if err != nil {
 		return err
@@ -300,6 +379,7 @@ func (f *filtered) start(ctx context.Context, config []byte, st *core.TailnetSta
 			return err
 		}
 	}
+	f.sleepError(f.releaseGatewaySleep())
 	addr := tunDNS(b)
 	if f.tunDNSActive && hasNamedDNSTransport(b) {
 		f.namedTUNDNSHeld = true
@@ -328,12 +408,12 @@ func (f *filtered) start(ctx context.Context, config []byte, st *core.TailnetSta
 		inputsErr := f.releaseInputs()
 		if f.namedTUNDNSHeld {
 			f.flushCache()
-			return errors.Join(err, inputsErr, errors.New("the previous DNS takeover is kept until Linker restarts or is explicitly stopped"))
+			return errors.Join(err, inputsErr, restoreForwarding(f.dir), errors.New("the previous DNS takeover is kept until Linker restarts or is explicitly stopped"))
 		}
 		recoveryErr := f.restoreTUNDNS()
 		journalErr := finishNetwork(f.dir)
 		f.flushCache()
-		return errors.Join(err, inputsErr, recoveryErr, journalErr)
+		return errors.Join(err, inputsErr, recoveryErr, journalErr, restoreForwarding(f.dir))
 	}
 	f.tailnet = tailnetOf(b)
 	// Start replaced the previous core: retain only its successor's inputs.
@@ -353,11 +433,11 @@ func (f *filtered) start(ctx context.Context, config []byte, st *core.TailnetSta
 			}
 			if f.namedTUNDNSHeld {
 				f.flushCache()
-				return errors.Join(err, stopErr, inputsErr, errors.New("the previous DNS takeover is kept until Linker restarts or is explicitly stopped"))
+				return errors.Join(err, stopErr, inputsErr, restoreForwarding(f.dir), errors.New("the previous DNS takeover is kept until Linker restarts or is explicitly stopped"))
 			}
 			restoreErr := f.restoreTUNDNS()
 			f.flushCache()
-			return errors.Join(err, stopErr, inputsErr, restoreErr, finishNetwork(f.dir))
+			return errors.Join(err, stopErr, inputsErr, restoreErr, finishNetwork(f.dir), restoreForwarding(f.dir))
 		}
 		f.tunDNSActive, f.namedTUNDNSHeld = true, hasNamedDNSTransport(b)
 	} else {
@@ -374,6 +454,7 @@ func (f *filtered) start(ctx context.Context, config []byte, st *core.TailnetSta
 	// Answers the system cached before (on a censored network, poisoned
 	// ones) would keep apps from asking the interface: start afresh.
 	f.flushCache()
+	after(b)
 	return nil
 }
 
@@ -389,17 +470,19 @@ func (f *filtered) stop(force bool) error {
 	defer f.mu.Unlock()
 	// Keep the DNS provider alive if restoring system settings fails.
 	// Successful recovery removes dependence on this core before it closes.
+	// The gateway's forwarding and keep-awake stay with a core that stays.
 	restoreErr := f.restoreTUNDNS()
 	if restoreErr != nil && !force {
 		return restoreErr
 	}
+	f.sleepError(f.releaseGatewaySleep())
 	err := errors.Join(restoreErr, f.Core.Stop())
 	if !f.Core.Running() {
 		f.tailnet = ""
 		f.unpinOwn("")
 		err = errors.Join(err, f.releaseInputs())
 	}
-	err = errors.Join(err, finishNetwork(f.dir))
+	err = errors.Join(err, finishNetwork(f.dir), restoreForwarding(f.dir))
 	f.flushCache()
 	return err
 }
@@ -410,7 +493,8 @@ func (f *filtered) SuspendDNSReload() error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.namedTUNDNSHeld = f.namedTUNDNSHeld || f.tunDNSActive
-	err := f.Core.Stop()
+	f.sleepError(f.releaseGatewaySleep())
+	err := errors.Join(f.Core.Stop(), restoreForwarding(f.dir))
 	if !f.Core.Running() {
 		f.tailnet = ""
 		f.unpinOwn("")
@@ -434,7 +518,7 @@ func hasNamedDNSTransport(config []byte) bool {
 		return false
 	}
 	for _, server := range cfg.DNS.Servers {
-		if strings.HasPrefix(server.Tag, compile.TagDNSResolver) {
+		if strings.HasPrefix(server.Tag, core.TagDNSResolver) {
 			return true
 		}
 	}
@@ -465,8 +549,43 @@ func (f *filtered) prepareRequest(ctx context.Context, config []byte) (preparedC
 	return prepareConfig(config, f.home, f.dir, f.ownerUID)
 }
 
+// forwardingSystem is the forwarding switch the Helper changes (tests
+// replace it).
+var forwardingSystem lanforward.Backend = lanforward.System{}
+
+// enableForwarding turns IP forwarding on for the desktop gateway, on the
+// fixed switches of this system (no name comes from the request).
+func enableForwarding(dir string) error {
+	keys, err := lanforward.Keys("", "")
+	if err != nil {
+		return err
+	}
+	return lanforward.Enable(dir, forwardingSystem, keys)
+}
+
+// restoreForwarding puts back what enableForwarding turned on.
+func restoreForwarding(dir string) error { return lanforward.Restore(dir, forwardingSystem) }
+
+// hasTUN reports whether config has a TUN inbound (enhanced mode).
+func hasTUN(config []byte) bool {
+	var cfg struct {
+		Inbounds []struct {
+			Type string `json:"type"`
+		} `json:"inbounds"`
+	}
+	if json.Unmarshal(config, &cfg) != nil {
+		return false
+	}
+	for _, in := range cfg.Inbounds {
+		if in.Type == "tun" {
+			return true
+		}
+	}
+	return false
+}
+
 // tunDNS is where the system's DNS should point while config runs: the
-// loopback DNS listener of an enhanced-mode config (compile.TagDNSIn), or ""
+// loopback DNS listener of an enhanced-mode config (core.TagDNSIn), or ""
 // when the config has none.
 func tunDNS(config []byte) string {
 	var cfg struct {
@@ -538,6 +657,22 @@ func (f *filtered) Download(ctx context.Context, outbound, url string, max int64
 	return 0, 0, errors.New("core cannot measure downloads")
 }
 
+// Probe passes a service check on (#315: without it, every check made
+// while the core ran in the Helper failed at once).
+func (f *filtered) Probe(ctx context.Context, outbound string, req core.ProbeRequest) (core.ProbeResponse, error) {
+	if p, ok := f.Core.(core.Prober); ok {
+		return p.Probe(ctx, outbound, req)
+	}
+	return core.ProbeResponse{}, errors.New("core cannot check services")
+}
+
+func (f *filtered) ProbeGroup(ctx context.Context, group, dest string, dryRun bool) (core.GroupProbe, error) {
+	if p, ok := f.Core.(core.GroupProber); ok {
+		return p.ProbeGroup(ctx, group, dest, dryRun)
+	}
+	return core.GroupProbe{}, errors.New("core cannot probe groups")
+}
+
 func (f *filtered) QueryDNS(ctx context.Context, name, qtype string) (*core.DNSResponse, error) {
 	if d, ok := f.Core.(core.DNSResolver); ok {
 		return d.QueryDNS(ctx, name, qtype)
@@ -545,7 +680,27 @@ func (f *filtered) QueryDNS(ctx context.Context, name, qtype string) (*core.DNSR
 	return nil, errors.New("core cannot answer DNS queries")
 }
 
-var _ core.DNSResolver = (*filtered)(nil)
+func (f *filtered) DNSHealth() (core.DNSHealth, error) {
+	if d, ok := f.Core.(core.DNSHealthReporter); ok {
+		return d.DNSHealth()
+	}
+	return core.DNSHealth{}, nil
+}
+
+// What remote.Handler serves when its core has it: the Helper's wrapper
+// passes each on (TestFilteredPassesOptionalInterfaces).
+var (
+	_ core.Prober            = (*filtered)(nil)
+	_ core.GroupProber       = (*filtered)(nil)
+	_ core.Fetcher           = (*filtered)(nil)
+	_ core.Downloader        = (*filtered)(nil)
+	_ core.Stats             = (*filtered)(nil)
+	_ core.History           = (*filtered)(nil)
+	_ core.DNSResolver       = (*filtered)(nil)
+	_ core.DNSHealthReporter = (*filtered)(nil)
+	_ core.LogSource         = (*filtered)(nil)
+	_ core.LogLeveler        = (*filtered)(nil)
+)
 
 // Sanitize filters config fields and validates referenced inputs. The running
 // helper additionally snapshots those inputs with prepareConfig so the core
@@ -630,6 +785,16 @@ func sanitizeConfig(config []byte, dir string, owner int, input func(string) (st
 	for _, in := range ins {
 		if m, ok := in.(map[string]any); ok && m["type"] == "tun" {
 			m["iproute2_table_index"], m["iproute2_rule_index"] = table, rule
+		}
+		// A direct inbound (DNS for enhanced mode, and for LAN devices of
+		// the desktop gateway) listens only on this computer or on a
+		// private LAN address: never on every address or a public one.
+		if m, ok := in.(map[string]any); ok && m["type"] == "direct" {
+			listen, _ := m["listen"].(string)
+			a, err := netip.ParseAddr(listen)
+			if err != nil || a.IsUnspecified() || !lanforward.Private(a) {
+				return nil, fmt.Errorf("direct inbound %q: the Linker Helper listens only on loopback or a private LAN address", listen)
+			}
 		}
 	}
 	if route, ok := cfg["route"].(map[string]any); ok {

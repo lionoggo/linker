@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc --noEmit && vite build",
+    "build": "tsc --noEmit && node scripts/check-request-query.mjs && node scripts/check-subs.mjs && node scripts/check-cut.mjs && node scripts/check-settings-find.mjs && node scripts/check-i18n.mjs && vite build",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },

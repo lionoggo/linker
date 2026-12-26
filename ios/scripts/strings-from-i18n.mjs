@@ -13,9 +13,21 @@ import { fileURLToPath } from "node:url";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 
-const PREFIXES = ["reason.", "chg.", "sub.", "plan.", "req.", "pol.", "group.", "rules.", "mod.", "onb.", "imp.", "loc."];
-const KEYS = ["q.timeout", "q.down", "subEdit.manual", "home.auto", "home.addSub", "home.noLine", "sites.r.reject",
+const PREFIXES = ["reason.", "chg.", "sub.", "plan.", "req.", "pol.", "group.", "rules.", "mod.", "onb.", "imp.", "loc.", "sites.", "phone.", "asst.", "stats."];
+const KEYS = ["ag.title", "subdel.title", "ov.where", "ov.check", "ov.matched", "ov.modeOnly", "ov.uncertain", "ovr.undo", "ovr.undoChanged", "ovr.undoFailed", "q.timeout", "q.down", "subEdit.manual", "home.auto", "home.addSub", "home.noLine", "sites.r.reject",
   // Subscription overrides, shown read-only (LNK-86); the editor's texts stay desktop-only.
+  // Home, the tab bar and Settings > Appearance, in the desktop's words (docs/ios-design.md).
+  "nav.home", "nav.locations", "nav.requests", "nav.settings",
+  "home.connected", "home.notConnected", "home.paused", "home.pausedBodyMode", "home.turnOn", "home.turnOff", "home.tapToConnect",
+  "home.using", "home.autoPlace", "home.usingDirect", "home.usingUnknown", "home.pickLine", "home.switchLine",
+  "home.location", "home.change", "home.noLineHint", "home.how", "home.fastest", "home.fastestEmpty", "home.all",
+  "home.mode.smart", "home.mode.smartBody", "home.mode.allShort", "home.mode.allBody", "home.mode.pause", "home.mode.pauseBody",
+  "q.great", "q.ok", "q.slow", "q.unknown", "ov.upload", "ov.download",
+  // Sites & services: the route menu's words, shared with the desktop's Apps page.
+  "apps.follow", "apps.fastest", "apps.direct", "apps.pickCountry", "apps.pickLine", "apps.nodes", "apps.backToRule",
+  "page.loading", "page.loadFailed", "page.retry", "nav.policies", "nav.subscriptions", "nav.rules", "nav.advanced", "nav.sites", "nav.stats", "home.usage",
+  "set.theme", "set.theme.system", "set.theme.light", "set.theme.dark",
+  "set.accent", "set.accent.mist", "set.accent.sage", "set.accent.mint", "set.accent.clay", "set.accent.mono",
   "ovr.link", "ovr.allTitle", "ovr.subTitle", "ovr.scopeAll", "ovr.count", "ovr.countOff", "ovr.hasWarnings", "ovr.on", "ovr.off", "ovr.offHint", "ovr.inactive", "ovr.orphan", "ovr.empty", "ovr.phoneReadOnly", "ovr.ops.rules", "ovr.ops.nodes", "ovr.ops.groups", "ovr.ops.none", "ovr.warn.no_match", "ovr.warn.scope_missing", "ovr.warn.field_unsupported", "ovr.warn.insecure", "ovr.warn.name_taken", "ovr.warn.header_skipped", "ovr.warn.via_plaintext", "ovr.warn.no_diff", "ovr.mark.from", "ovr.mark.removed",
 ];
 

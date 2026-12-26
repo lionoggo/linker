@@ -203,10 +203,10 @@ func putOverridesDry(t *testing.T, s *Service) error {
 // wrong rules.
 func TestRuleLayersCountMismatch(t *testing.T) {
 	layer := func(i int) string { return "override:O" }
-	if m := ruleLayers([]string{"a", "b"}, []int{0}, layer); len(m) != 0 {
+	if m := ruleLayers([]string{"a", "b"}, []int{0}, nil, layer); len(m) != 0 {
 		t.Fatalf("mismatch paired %v", m)
 	}
-	if m := ruleLayers([]string{"a", "b"}, []int{0, -1}, layer); m["a"] != "override:O" || len(m) != 1 {
+	if m := ruleLayers([]string{"a", "b"}, []int{0, -1}, nil, layer); m["a"] != "override:O" || len(m) != 1 {
 		t.Fatalf("map %v", m)
 	}
 }
@@ -238,5 +238,15 @@ func TestClosedRequestKeepsItsLayer(t *testing.T) {
 		if r.ID == "c1" && r.Layer != "override:Mine" {
 			t.Fatalf("closed connection relabelled: %q", r.Layer)
 		}
+	}
+}
+
+// Sub-rule tables' rules get their table as the layer, whatever the
+// profile rule (a SUB-RULE) they come from.
+func TestRuleLayersSubRules(t *testing.T) {
+	layer := func(i int) string { return "module:M" }
+	m := ruleLayers([]string{"a", "b", "c"}, []int{-1, 0, 1}, []string{"sub_rules:work", "sub_rules:inner", ""}, layer)
+	if m["a"] != "sub_rules:work" || m["b"] != "sub_rules:inner" || m["c"] != "module:M" {
+		t.Fatalf("map %v", m)
 	}
 }

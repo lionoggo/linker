@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { CalendarClock, Loader2, Save } from "lucide-react";
 import { api, type AutoBackup, type AutoBackupPatch } from "../api";
 import { dateLocale, useT, type Key } from "../i18n";
-import { Switch, usePoll, useToast } from "./ui";
+import { Checkbox, Switch, usePoll, useToast } from "./ui";
 
 const INTERVALS = ["6h", "12h", "24h", "7d"] as const;
 
@@ -83,7 +83,7 @@ export function AutoBackupCard({ onSaved }: { onSaved: () => void }) {
         </label>
       </div>
       <label className="flex cursor-pointer items-start gap-2.5 text-[12px]">
-        <input type="checkbox" className="mt-0.5" checked={a.only_when_changed} disabled={busy} onChange={(e) => set({ only_when_changed: e.target.checked })} />
+        <Checkbox className="mt-0.5" checked={a.only_when_changed} disabled={busy} onChange={(e) => set({ only_when_changed: e.target.checked })} />
         <span>
           <span className="font-medium">{t("autobackup.onlyChanged")}</span>
           <span className="block text-muted">{t("autobackup.onlyChangedHint")}</span>

@@ -55,10 +55,37 @@ func (e *Error) Error() string {
 func (e *Error) Unwrap() error { return e.Err }
 
 // Unauthorized reports whether err is the server refusing the user and
-// password.
+// password (401).
 func Unauthorized(err error) bool {
 	var e *Error
-	return errors.As(err, &e) && (e.Status == http.StatusUnauthorized || e.Status == http.StatusForbidden)
+	return errors.As(err, &e) && e.Status == http.StatusUnauthorized
+}
+
+// Forbidden reports whether err is a 403: the server took the user and
+// password but refuses this request, most often because the folder does
+// not allow writing there (the root of 坚果云/Jianguoyun takes folders
+// only, not files), sometimes a rate limit. It is not a wrong password.
+func Forbidden(err error) bool {
+	var e *Error
+	return errors.As(err, &e) && e.Status == http.StatusForbidden
+}
+
+// JianguoyunHost is 坚果云's (Jianguoyun's) WebDAV server.
+const JianguoyunHost = "dav.jianguoyun.com"
+
+// Folder is the folder to use for the address u. For most servers that is
+// u itself. The root of 坚果云 (https://dav.jianguoyun.com/dav/) lists the
+// account's folders but refuses files put directly in it (403), so there
+// Folder is a folder named linker inside it, which Mkdir makes; changed
+// says so. u is not modified.
+func Folder(u *url.URL) (folder *url.URL, changed bool) {
+	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+	if host != JianguoyunHost || (u.Path != "/dav" && u.Path != "/dav/") {
+		return u, false
+	}
+	out := *u
+	out.Path, out.RawPath = "/dav/linker/", ""
+	return &out, true
 }
 
 // NotFound reports whether err is a 404.

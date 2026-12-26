@@ -4,7 +4,7 @@ import { api, type GroupState, type NodeInfo } from "../../api";
 import { useApp } from "../../state";
 import { useT } from "../../i18n";
 import { changeText } from "../../errors";
-import { Empty, Modal, PageHeader, usePoll, useToast } from "../../components/ui";
+import { Checkbox, Empty, Modal, PageHeader, Radio, usePoll, useToast } from "../../components/ui";
 import { count, CurrentTag, currentBar, currentTint, DelayCell, FilterChips, FilterSummary, SearchToggle, useDebounced, useStored } from "../../components/filters";
 import { Flag } from "../../components/Flag";
 import { countryName, placeOf } from "../../region";
@@ -490,7 +490,7 @@ function GroupDialog({ edit, nodes, onClose, onDone }: { edit?: GroupState; node
   };
   const row = (m: string, label: ReactNode, hint?: string) => (
     <label key={m} className="flex cursor-pointer items-center gap-2.5 rounded-md px-2 py-1.5 text-[13px] hover:bg-fg/[0.04]">
-      <input type="checkbox" checked={picked.includes(m)} onChange={() => flip(m)} />
+      <Checkbox checked={picked.includes(m)} onChange={() => flip(m)} />
       <span className="min-w-0 flex-1 truncate">{label}</span>
       {hint && <span className="shrink-0 text-[11.5px] text-muted">{hint}</span>}
     </label>
@@ -533,7 +533,7 @@ function GroupDialog({ edit, nodes, onClose, onDone }: { edit?: GroupState; node
               ] as const
             ).map(([v, label]) => (
               <label key={v} className="flex cursor-pointer items-center gap-1.5">
-                <input type="radio" name="group-type" checked={type === v} onChange={() => setType(v)} />
+                <Radio name="group-type" checked={type === v} onChange={() => setType(v)} />
                 {label}
               </label>
             ))}

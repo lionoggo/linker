@@ -72,3 +72,14 @@ func TestEncryptDecrypt(t *testing.T) {
 		t.Fatal("a changed check opened")
 	}
 }
+
+// The minimum counts characters, not bytes: eight Chinese characters are
+// enough, seven (21 bytes) are not.
+func TestPassphraseLengthInCharacters(t *testing.T) {
+	if ShortPassphrase("口令口令口令口令") || !ShortPassphrase("口令口令口令口") || !ShortPassphrase("1234567") {
+		t.Fatal("length is not counted in characters")
+	}
+	if _, err := Encrypt([]byte("{}"), "口令口令口令口"); err == nil {
+		t.Fatal("seven characters were accepted")
+	}
+}

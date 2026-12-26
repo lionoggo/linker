@@ -5,70 +5,53 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/chenhg5/linker/internal/version"
+	"github.com/chenhg5/linker/internal/core"
 )
 
-type compatibleHelperCore struct {
+// statusHelperCore is a core that reads its Linker Helper's state at once.
+type statusHelperCore struct {
 	helperCore
-	compatible bool
-	err        error
+	status core.HelperStatus
+	err    error
 }
 
-func (c compatibleHelperCore) HelperCompatible(context.Context) (bool, error) {
-	return c.compatible, c.err
+func (c statusHelperCore) HelperStatus(context.Context) (core.HelperStatus, error) {
+	return c.status, c.err
 }
 
-func (compatibleHelperCore) HelperVersion() string { return "another-application-build" }
-
-func TestHelperStatePrefersCompatibilityOverApplicationVersion(t *testing.T) {
+// The Helper's code (its revision) says whether an update is due, not the
+// Linker release it comes from; only one that cannot run this Linker's core
+// is "outdated". helper_stale follows helper_update.
+func TestHelperStatusSeparatesUpdateFromCompatibility(t *testing.T) {
 	for _, tc := range []struct {
-		name       string
-		compatible bool
-		err        error
-		want       string
+		name   string
+		status core.HelperStatus
+		err    error
+		want   string
+		update bool
 	}{
-		{"compatible different build", true, nil, "ready"},
-		{"incompatible contract", false, nil, "outdated"},
-		{"unreachable", false, errors.New("unreachable"), "missing"},
+		{"same code of another release", core.HelperStatus{Compatible: true, Linker: "another-build"}, nil, "ready", false},
+		{"other code, usable", core.HelperStatus{Compatible: true, Outdated: true}, nil, "ready", true},
+		{"incompatible", core.HelperStatus{Outdated: true}, nil, "outdated", true},
+		{"unreachable", core.HelperStatus{}, errors.New("unreachable"), "missing", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			on := true
-			c := compatibleHelperCore{helperCore: helperCore{fakeCore: fakeCore{on: &on}, ready: true}, compatible: tc.compatible, err: tc.err}
+			c := statusHelperCore{helperCore: helperCore{fakeCore: fakeCore{on: &on}, ready: true}, status: tc.status, err: tc.err}
 			s, err := New(Config{Home: t.TempDir(), Core: c, SystemProxy: nopProxy{}})
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := s.helperState(); got != tc.want {
-				t.Fatalf("helper=%s, want %s", got, tc.want)
+			s.mu.Lock()
+			s.prof.TUN, s.st.Running = true, true
+			s.mu.Unlock()
+			st := s.Status()
+			if st.Helper != tc.want || st.HelperUpdate != tc.update || st.HelperStale != (st.TUN && st.Running && tc.update) {
+				t.Fatalf("helper %s, update %t, stale %t (tun %t, running %t); want %s, update %t", st.Helper, st.HelperUpdate, st.HelperStale, st.TUN, st.Running, tc.want, tc.update)
 			}
 			if !on {
-				t.Fatal("compatibility probe stopped the running core")
+				t.Fatal("the status read stopped the running core")
 			}
 		})
-	}
-}
-
-type releaseHelperCore struct {
-	helperCore
-	release string
-}
-
-func (c releaseHelperCore) HelperCompatibility(context.Context) (bool, string, error) {
-	return true, c.release, nil
-}
-
-// A compatible Helper of another release stays ready, and is offered as an
-// update; one that cannot say its release is not.
-func TestHelperStatusOffersUpdateForAnotherRelease(t *testing.T) {
-	for release, want := range map[string]bool{"another-build": true, version.Version: false, "": false} {
-		on := true
-		c := releaseHelperCore{helperCore: helperCore{fakeCore: fakeCore{on: &on}, ready: true}, release: release}
-		s, err := New(Config{Home: t.TempDir(), Core: c, SystemProxy: nopProxy{}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if state, update := s.helperStatus(); state != "ready" || update != want {
-			t.Fatalf("release %q: %s, update %t", release, state, update)
-		}
 	}
 }

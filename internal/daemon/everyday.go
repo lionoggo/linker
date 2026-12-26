@@ -15,18 +15,40 @@ import (
 	"time"
 
 	"github.com/chenhg5/linker/internal/api"
+	"github.com/chenhg5/linker/internal/appblock"
 	"github.com/chenhg5/linker/internal/core"
 	"github.com/chenhg5/linker/internal/profile"
+	"github.com/chenhg5/linker/internal/region"
 )
 
-// DefaultSites are what an everyday user wants to know they can open.
+// DefaultSites are what an everyday user wants to know they can open;
+// everydaySites adds one of the country's own.
 var DefaultSites = []api.Site{
 	{ID: "google", Name: "Google", URL: "https://www.google.com/generate_204"},
 	{ID: "youtube", Name: "YouTube", URL: "https://www.youtube.com/"},
 	{ID: "chatgpt", Name: "ChatGPT", URL: "https://chatgpt.com/"},
 	{ID: "github", Name: "GitHub", URL: "https://github.com/"},
 	{ID: "netflix", Name: "Netflix", URL: "https://www.netflix.com/"},
-	{ID: "baidu", Name: "百度", URL: "https://www.baidu.com/"},
+}
+
+// everydaySites is DefaultSites and one site of each country whose sites
+// go directly (Baidu when there is none).
+func everydaySites(direct []string) []api.Site {
+	out := slices.Clone(DefaultSites)
+	if len(direct) == 0 {
+		direct = []string{region.China}
+	}
+	for _, id := range direct {
+		switch id {
+		case region.China:
+			out = append(out, api.Site{ID: "baidu", Name: "百度", URL: "https://www.baidu.com/"})
+		case region.Russia:
+			out = append(out, api.Site{ID: "yandex", Name: "Yandex", URL: "https://ya.ru/"})
+		case region.Iran:
+			out = append(out, api.Site{ID: "digikala", Name: "Digikala", URL: "https://www.digikala.com/"})
+		}
+	}
+	return out
 }
 
 // CheckSites opens each site through Linker's local proxy and reports
@@ -35,10 +57,10 @@ func (s *Service) CheckSites(ctx context.Context, sites []api.Site) ([]api.SiteR
 	if !s.core.Running() {
 		return nil, actFirst(errorf(api.CodeUnavailable, "turn Linker on first", "Linker is off"))
 	}
-	if len(sites) == 0 {
-		sites = DefaultSites
-	}
 	s.mu.Lock()
+	if len(sites) == 0 {
+		sites = everydaySites(localDirect(s.prof))
+	}
 	host, port, err := s.listenHostPort()
 	s.mu.Unlock()
 	if err != nil {
@@ -107,6 +129,12 @@ func shortError(err error) string {
 	return msg
 }
 
+// maxApps bounds appTracker: a daemon that runs for weeks sees programs
+// whose path changes with each version (browser helpers, Homebrew
+// kegs, `go run` builds in a temp directory). Past it, the apps seen
+// longest ago are forgotten.
+const maxApps = 1000
+
 // appTracker remembers which apps used the network recently.
 type appTracker struct {
 	mu   sync.Mutex
@@ -136,6 +164,21 @@ func (a *appTracker) observe(conns []core.Connection, now time.Time) {
 		if c.Host != "" {
 			info.LastHost = c.Host
 		}
+	}
+	if len(a.apps) > maxApps {
+		a.forgetOldest(len(a.apps) - maxApps)
+	}
+}
+
+// forgetOldest drops the n apps seen longest ago. a.mu is held.
+func (a *appTracker) forgetOldest(n int) {
+	paths := make([]string, 0, len(a.apps))
+	for p := range a.apps {
+		paths = append(paths, p)
+	}
+	sort.Slice(paths, func(i, j int) bool { return a.apps[paths[i]].LastSeen.Before(a.apps[paths[j]].LastSeen) })
+	for _, p := range paths[:n] {
+		delete(a.apps, p)
 	}
 }
 
@@ -247,18 +290,51 @@ func (s *Service) Apps() api.AppList {
 		out = append(out, *a)
 	}
 	s.mu.Lock()
-	nodes := map[string]bool{}
-	if r, err := s.resolve(s.prof); err == nil {
-		for _, n := range r.Nodes {
-			nodes[n.Name] = true
+	isNode := s.nodeLookup()
+	// The first PROCESS-NAME rule for each name, parsed once for all apps
+	// rather than once per app (#206).
+	type procRule struct {
+		at     int
+		policy string
+		value  string
+	}
+	gone := s.goneLines()
+	procs := map[string]procRule{}
+	var procOrder []string
+	for i, line := range s.prof.Rules {
+		if r, err := profile.ParseRule(line); err == nil && r.Type == profile.RuleProcessName {
+			k := strings.ToLower(r.Value)
+			if _, seen := procs[k]; !seen {
+				procs[k] = procRule{i, r.Policy, r.Value}
+				procOrder = append(procOrder, k)
+			}
 		}
 	}
-	isNode := func(n string) bool { return nodes[n] }
+	if s.platform == PlatformAndroid {
+		// Apps are only known once they connect, and that list starts
+		// empty on every start. On Android the phone lists every installed
+		// app itself and takes its route from here, so an app with a
+		// choice of its own but no connection yet since Linker started
+		// would show "Home choice" while its rule still applies (V2EX).
+		// List it by its package, with that rule.
+		listed := map[string]bool{}
+		for _, a := range out {
+			for _, m := range a.Matches {
+				listed[strings.ToLower(m)] = true
+			}
+		}
+		for _, k := range procOrder {
+			if !listed[k] {
+				v := procs[k].value
+				out = append(out, api.AppInfo{Name: v, Match: v, Matches: []string{v}})
+			}
+		}
+	}
 	for i := range out {
-		for _, line := range s.prof.Rules {
-			if r, err := profile.ParseRule(line); err == nil && r.Type == profile.RuleProcessName && slices.ContainsFunc(out[i].Matches, func(m string) bool { return strings.EqualFold(r.Value, m) }) {
-				out[i].Rule = r.Policy
-				break
+		first := -1
+		for _, m := range out[i].Matches {
+			if r, ok := procs[strings.ToLower(m)]; ok && (first < 0 || r.at < first) {
+				first, out[i].Rule = r.at, r.policy
 			}
 		}
 		policy := out[i].Rule
@@ -266,8 +342,23 @@ func (s *Service) Apps() api.AppList {
 			// The app's own group: its route is the group's member.
 			policy = s.st.Selected[policy]
 		}
-		out[i].Route = routeOf(s.prof, policy, isNode)
-		out[i].Background = isBackground(out[i].Path)
+		out[i].Route = routeOf(s.prof, policy, withGone(isNode, gone))
+		out[i].Gone = goneInfo(gone, policy)
+		// On Android every app is a package; the app tells apps people
+		// open from the rest itself (it knows the launcher's list).
+		out[i].Background = s.platform != PlatformAndroid && isBackground(out[i].Path)
+		out[i].Blocked = s.blockedApp(out[i].Name, out[i].Matches)
+		out[i].Self = s.appExe != "" && strings.EqualFold(appblock.Folder(out[i].Path), appblock.Folder(s.appExe))
+	}
+	// A blocked app that ignores the system proxy never reaches Linker
+	// (that is the block working): list it anyway, so it can be turned off.
+	for _, b := range s.prof.AppBlock {
+		if !slices.ContainsFunc(out, func(a api.AppInfo) bool {
+			return a.Blocked && s.blockedApp(b.Name, a.Matches) && strings.EqualFold(a.Name, b.Name)
+		}) {
+			base := b.Path[strings.LastIndexAny(b.Path, `/\`)+1:]
+			out = append(out, api.AppInfo{Name: b.Name, Path: b.Path, Match: base, Matches: []string{base}, Route: "follow", Blocked: true})
+		}
 	}
 	s.mu.Unlock()
 	// Where each app's open connections go right now: one app often talks
@@ -317,7 +408,8 @@ func (s *Service) Apps() api.AppList {
 		}
 		return out[i].Path < out[j].Path
 	})
-	return api.AppList{Apps: out}
+	_, seen := byApp["magpie"]
+	return api.AppList{Apps: out, Magpie: s.magpie(seen)}
 }
 
 // closeConns closes open connections that match, so the apps behind them

@@ -87,8 +87,9 @@ func startTunnel(dir string, c *singbox.Core) (*Tunnel, error) {
 	}
 	_ = os.Chmod(sock, 0o600)
 	t.ln = ln
-	t.srv = &http.Server{Handler: remote.Handler(tunnelCore{c}), ReadHeaderTimeout: 10 * time.Second}
-	go func() { _ = t.srv.Serve(ln) }()
+	srv := &http.Server{Handler: remote.Handler(tunnelCore{c}), ReadHeaderTimeout: 10 * time.Second}
+	t.srv = srv
+	go func() { _ = srv.Serve(ln) }() // not t.srv: Close clears it
 	return t, nil
 }
 
@@ -104,6 +105,15 @@ func (t *Tunnel) Reload() error {
 	err = t.core.Start(cfg)
 	debug.FreeOSMemory()
 	return err
+}
+
+// Running reports whether the core runs: after a Reload that failed, the
+// config before it may run again, or nothing does (then the VPN should
+// stop rather than hold apps' traffic with no core behind it).
+func (t *Tunnel) Running() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.core.Running()
 }
 
 // Sleep is NEPacketTunnelProvider.sleep (or the device going idle):

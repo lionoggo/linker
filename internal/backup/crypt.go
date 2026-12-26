@@ -9,6 +9,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"unicode/utf8"
 
 	"golang.org/x/crypto/scrypt"
 )
@@ -54,8 +55,13 @@ const (
 	maxN             = 1 << 17
 )
 
-// MinPassphrase is the shortest passphrase Encrypt accepts.
+// MinPassphrase is the shortest passphrase Encrypt accepts, in
+// characters (not bytes): ShortPassphrase checks it.
 const MinPassphrase = 8
+
+// ShortPassphrase reports whether p has fewer than MinPassphrase
+// characters.
+func ShortPassphrase(p string) bool { return utf8.RuneCountInString(p) < MinPassphrase }
 
 var b64 = base64.StdEncoding
 
@@ -74,7 +80,7 @@ func aad(h header) []byte { b, _ := json.Marshal(h); return b }
 // Encrypt seals plain (a backup file's bytes) with passphrase: scrypt
 // (N 32768, r 8, p 1) and AES-256-GCM, the header as additional data.
 func Encrypt(plain []byte, passphrase string) ([]byte, error) {
-	if len(passphrase) < MinPassphrase {
+	if ShortPassphrase(passphrase) {
 		return nil, errors.New("the passphrase must have at least 8 characters")
 	}
 	salt := make([]byte, 16)

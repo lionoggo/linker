@@ -13,9 +13,12 @@ import (
 	"net"
 	"net/netip"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 
+	"github.com/chenhg5/linker/internal/appblock"
+	"github.com/chenhg5/linker/internal/core"
 	"github.com/chenhg5/linker/internal/netinfo"
 	"github.com/chenhg5/linker/internal/node"
 	"github.com/chenhg5/linker/internal/profile"
@@ -35,51 +38,102 @@ var emptyRuleSet = []obj{{"domain": []string{"linker.invalid"}}}
 const (
 	TagMixedIn   = "mixed-in"
 	TagBrowserIn = "browser-in"
+	TagFetchIn   = "fetch-in"
 	TagSOCKSIn   = "socks-in"
 	TagHTTPIn    = "http-in"
 	TagTUNIn     = "tun-in"
-	TagDNSIn     = "dns-in"
+	TagDNSIn     = core.TagDNSIn
 	TagDNSFake   = "dns-fake"
 	// FakeIPv4 and FakeIPv6 are the ranges fake IPs come from.
 	FakeIPv4 = "198.18.0.0/15"
 	FakeIPv6 = "fc00::/18"
 	// TUNIPv4Address and TUNIPv6Address identify Linker's own tunnel.
-	TUNIPv4Address = "172.19.0.1"
-	TUNIPv6Address = "fdfe:dcba:9876::1"
+	TUNIPv4Address = core.TUNIPv4Address
+	TUNIPv6Address = core.TUNIPv6Address
 	// fakeIPTTL is how long apps may keep a fake answer (seconds): short,
 	// so stale ones are gone soon after enhanced mode stops.
-	fakeIPTTL     = 30
-	TagDNSRemote  = "dns-remote"
-	TagDNSDirect  = "dns-direct"
-	geoIPURL      = "https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set/geoip-%s.srs"
-	geoSiteURL    = "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-%s.srs"
-	ruleSetUpdate = "72h"
+	fakeIPTTL    = 30
+	TagDNSRemote = "dns-remote"
+	TagDNSDirect = core.TagDNSDirect
+	// TagDNSProxyServer resolves lines' server names (dns.proxy_server).
+	TagDNSProxyServer = "dns-proxy-server"
+	geoIPURL          = "https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set/geoip-%s.srs"
+	geoSiteURL        = "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-%s.srs"
 )
 
 // TypeLoadBalance is Linker's own sing-box outbound type for load-balance
 // groups, registered by the embedded core (internal/core/singbox). Stock
 // sing-box has no such type.
-const TypeLoadBalance = "linker-load-balance"
+const TypeLoadBalance = core.TypeLoadBalance
 
 // TypeFallback is Linker's own sing-box outbound type for fallback groups:
 // the first member that is up, in order, switching back when an earlier
 // one recovers. Like TypeLoadBalance, only Linker's core knows it.
-const TypeFallback = "linker-fallback"
+const TypeFallback = core.TypeFallback
 
 // TypeSmart is Linker's smart outbound: the member that scores best on
 // recent real connections and health checks.
-const TypeSmart = "linker-smart"
+const TypeSmart = core.TypeSmart
+
+// TypeAmneziaWG is a WireGuard line with AmneziaWG settings.
+const TypeAmneziaWG = core.TypeAmneziaWG
+
+// TypeAnyTLS is an AnyTLS line that pins its server's certificate.
+const TypeAnyTLS = core.TypeAnyTLS
 
 // TypeTailscaleDNS queries an external Tailscale client's Quad100 resolver
 // through a verified interface. Only Linker's embedded core implements it.
-const TypeTailscaleDNS = "linker-tailscale-dns"
+const TypeTailscaleDNS = core.TypeTailscaleDNS
 
-const TypeTailscaleDirect = "linker-tailscale-direct"
+// TypeDNSFallback is Linker's DNS server that asks its first server and,
+// when that does not answer in time, the others (core/singbox).
+const TypeDNSFallback = core.TypeDNSFallback
+
+// TypeDNSSystem is Linker's stand-in for the system resolver in enhanced
+// mode: the hosts file, the system's per-domain resolvers (a VPN's, on
+// macOS), then its upstream server (core/singbox).
+const TypeDNSSystem = core.TypeDNSSystem
+
+// FallbackDNS are the public DNS servers a DHCP server falls back to in
+// enhanced mode (core.FallbackDNS1 and 2).
+var FallbackDNS = []string{core.FallbackDNS1, core.FallbackDNS2}
+
+// dhcpWithFallback is the DNS server the network hands out (DHCP) under
+// tag, with FallbackDNS behind it: a router whose DNS server has stopped
+// answering would otherwise stall every lookup that is not cached (#290).
+// The servers dial over the physical interface (auto_detect_interface), so
+// they never loop through the TUN interface.
+func dhcpWithFallback(tag string) []any {
+	servers := []any{obj{"type": "dhcp", "tag": tag + "-dhcp"}}
+	names := []string{tag + "-dhcp"}
+	for i, addr := range FallbackDNS {
+		t := fmt.Sprintf("%s-fallback%d", tag, i+1)
+		servers = append(servers, obj{"type": "udp", "tag": t, "server": addr})
+		names = append(names, t)
+	}
+	return append(servers, obj{"type": TypeDNSFallback, "tag": tag, "servers": names})
+}
+
+// systemResolver stands in for the system resolver ("system") in enhanced
+// and gateway mode, where asking the system would loop through the TUN
+// interface: TypeDNSSystem under tag, answering from the hosts file and the
+// system's per-domain resolvers as the system would, with the network's
+// DNS server (dhcpWithFallback) behind it for every other name (#445).
+// With NoSystemDNS (an older Linker Helper) it is dhcpWithFallback alone.
+func (c *compiler) systemResolver(tag string) []any {
+	if c.opt.NoSystemDNS {
+		return dhcpWithFallback(tag)
+	}
+	up := tag + "-net"
+	return append(dhcpWithFallback(up), obj{"type": TypeDNSSystem, "tag": tag, "upstream": up})
+}
+
+const TypeTailscaleDirect = core.TypeTailscaleDirect
 
 // Deferred DIRECT resolves only after the route matcher has chosen DIRECT.
 const (
-	TailscaleResolveDirect = "direct"
-	TailscaleResolvePolicy = "policy"
+	TailscaleResolveDirect = core.TailscaleResolveDirect
+	TailscaleResolvePolicy = core.TailscaleResolvePolicy
 )
 
 // TagTailscaleDirect is the allocation base; user objects may require a suffix.
@@ -123,6 +177,23 @@ type Options struct {
 	// to select OS-specific capabilities.
 	// On a phone every config is enhanced-mode, whatever the tun setting says.
 	Platform string
+	// LANAddrs are this computer's addresses on its networks, for a
+	// profile with allow_lan and lan_auth: the proxy ports then listen on
+	// loopback without a password and on each of these with it (one
+	// wildcard socket cannot ask only other devices for a password, and
+	// a wildcard and a loopback socket on one port collide on Linux).
+	LANAddrs []netip.Addr
+	// SelfUID is the Android app's own uid (the core runs in its
+	// process): with per-app VPN in include mode, Linker's own traffic
+	// still goes through its VPN. 0 elsewhere.
+	SelfUID int
+	// LANSources are the on-link prefixes of this computer's networks
+	// (an Ethernet's or Wi-Fi's IPv4 subnet and IPv6 /64s), for a
+	// profile with allow_lan and no LAN password: devices there may use
+	// the proxy ports besides the private ranges every network has
+	// (LocalSourceRanges). The daemon recomputes them when the network
+	// changes.
+	LANSources []netip.Prefix
 	// Network is the same physical-network snapshot used by network policies.
 	Network *netinfo.Snapshot
 	// Selected maps select-group name to the member the user picked.
@@ -153,7 +224,62 @@ type Options struct {
 	NoLinkerGroups bool
 	// Tailnet is the runtime state of the profile's tailscale block.
 	Tailnet TailnetOptions
+	// DeviceMACFallback is non-nil only for a Helper without passive MAC
+	// identity capture. Values are the current source-host prefixes; an
+	// empty value is an explicit no-match, never an empty all-client rule.
+	DeviceMACFallback map[string][]string
+	// NoLimits leaves listeners' speed limits out (with a warning), for a
+	// core that does not read them (an older Linker Helper): such a core
+	// refuses the config they are in.
+	NoLimits bool
+	// LANGateway, in enhanced mode on a computer, serves LAN devices that
+	// use this computer as their gateway (see LANGateway).
+	LANGateway *LANGateway
+	// TUNName names the TUN interface (Windows), so the daemon can find
+	// it: to let blocked apps through it (app_block). The LAN gateway's
+	// name, when it has one, wins.
+	TUNName string
+	// NoSystemDNS leaves the hosts file and the system's per-domain
+	// resolvers out of enhanced mode's "system" resolver (it is the
+	// network's DNS server alone, as before), for a core that does not know
+	// TypeDNSSystem (an older Linker Helper).
+	NoSystemDNS bool
+	// NoUnboundDial leaves lines on the tailnet bound to the physical
+	// interface (with a warning), for a core that does not take a line
+	// binding the unspecified address (an older Linker Helper).
+	NoUnboundDial bool
+	// NoXHTTP turns XHTTP lines into lines that refuse connections (with a
+	// warning), for a core that does not run them (a Linker Helper built
+	// without them, or too old to know them).
+	NoXHTTP bool
+	// NoCertificatePin compiles AnyTLS lines that pin their server's
+	// certificate as plain AnyTLS lines (with a warning), for a core that
+	// does not know TypeAnyTLS (an older Linker Helper).
+	NoCertificatePin bool
+	// Self are the paths of Linker's own executable (the app or the
+	// daemon, the CLI is the same file). With IPv6 off in enhanced mode
+	// its own connections are not refused: IPv6 off is for the apps, and
+	// Linker's own downloads (a subscription, an update, a rule list) go
+	// by the rules as before (V2EX #210).
+	Self []string
+	// Fetch is a port on this computer for Linker's own downloads that
+	// must not go by the rules: a subscription the direct download could
+	// not reach is asked for again through it, and it goes through the
+	// line chosen on Home (Resolved.GlobalPolicy), whatever the rules
+	// say (V2EX #327). Not on the phones, which have no proxy port, nor
+	// when that line is DIRECT (Result.Fetch is then false).
+	Fetch *FetchPort
 }
+
+// FetchPort is Options.Fetch: a loopback address and the password of
+// its only user, FetchUser.
+type FetchPort struct {
+	Listen   string
+	Password string
+}
+
+// FetchUser is the user name on the fetch port (Options.Fetch).
+const FetchUser = "linker"
 
 // Result is the compiled config plus notes about approximations.
 type Result struct {
@@ -165,10 +291,22 @@ type Result struct {
 	// The daemon uses it to tell which rule (and layer) a connection the
 	// core reports matched.
 	RuleOrigin []int `json:"-"`
+	// RuleLayer is, for each of the config's route rules, the layer it
+	// comes from when the profile's rules do not say: LayerSubRulePrefix
+	// and a sub-rule table's name for the rules of that table (a
+	// listener's or a SUB-RULE's), "" otherwise.
+	RuleLayer []string `json:"-"`
 	// GeoSets are the GeoIP and GeoSite rule sets the config uses, whether
 	// it loads Linker's local copy or the core downloads them itself, so
 	// the daemon can keep copies of them.
 	GeoSets []GeoSet `json:"-"`
+	// Pending are the rule sets the config uses that Linker has no copy
+	// of yet (rule list names, and geo sets by profile.GeoRuleSetName):
+	// an empty stand-in takes their place, so the core never waits on a
+	// download to start, and the daemon fetches them.
+	Pending []string `json:"-"`
+	// Fetch: the config has the fetch port (Options.Fetch).
+	Fetch bool `json:"-"`
 }
 
 // GeoSet is a GeoIP or GeoSite rule set: its tag (geoip-cn) and where the
@@ -214,6 +352,21 @@ type compiler struct {
 	// ruleOrigin maps route rule indexes to the profile rule they
 	// route for (Result.RuleOrigin).
 	ruleOrigin map[int]int
+	// ruleTable maps route rule indexes to the sub-rule table they come
+	// from (Result.RuleLayer).
+	ruleTable map[int]string
+	// ruleEntries caches entries().
+	ruleEntries []ruleEntry
+	// hasBrowserIn: the config has the browser profiles' inbound.
+	hasBrowserIn bool
+	// fetchVia is the outbound of the fetch port, "" without one.
+	fetchVia string
+	// lanTags are the password-protected LAN inbounds of each proxy
+	// port's inbound (lanInbounds), by that inbound's tag.
+	lanTags map[string][]string
+	// lanOpen are the proxy inbounds allow_lan opens without a password:
+	// they take connections from local networks only (lanSourceRule).
+	lanOpen []string
 	// ruleSets are the route rule sets that route and DNS rules use.
 	ruleSets []any
 	haveSet  map[string]bool
@@ -223,23 +376,25 @@ type compiler struct {
 	tailnetDirectTag                     string
 	deferredDirectTag, deferredPolicyTag string
 	protectedDNSOutbounds                map[string]bool
+	// tailnetServers are the addresses of the lines whose server is a
+	// tailnet address (V2EX #247): enhanced mode leaves them out of the
+	// TUN routes. tailnetDialers are those lines' dialing objects, which
+	// get the bound tailnet outbound as their detour on macOS.
+	tailnetServers []netip.Addr
+	tailnetDialers []obj
 }
 
-func (c *compiler) addRemoteSet(tag, u, format string) {
-	if c.haveSet[tag] {
-		return
-	}
+// addStandIn adds an empty rule set in place of one Linker has no copy of
+// yet (key is its name among the copies), and notes it as pending. The
+// core is never given a remote set: it would download it while starting,
+// and wait for it, on networks where that host is slow or blocked.
+func (c *compiler) addStandIn(tag, key string) {
 	if c.haveSet == nil {
 		c.haveSet = map[string]bool{}
 	}
 	c.haveSet[tag] = true
-	if format == "" {
-		format = "binary"
-	}
-	c.ruleSets = append(c.ruleSets, obj{
-		"type": "remote", "tag": tag, "format": format, "url": u,
-		"download_detour": profile.PolicyDirect, "update_interval": ruleSetUpdate,
-	})
+	c.ruleSets = append(c.ruleSets, obj{"type": "inline", "tag": tag, "rules": emptyRuleSet})
+	c.res.Pending = append(c.res.Pending, key)
 }
 
 // geoSite returns the tag of a SagerNet geosite rule set, adding it.
@@ -257,8 +412,9 @@ func (c *compiler) geoIP(country string) string {
 }
 
 // addGeoSet adds a geo rule set: Linker's downloaded copy when there is one
-// (the core reloads it in place when it changes), else the core downloads
-// it. A copy is used for as long as it exists, whatever its last update.
+// (the core reloads it in place when it changes), else an empty stand-in
+// until Linker has one. A copy is used for as long as it exists, whatever
+// its last update.
 func (c *compiler) addGeoSet(tag, u string) {
 	if c.haveSet[tag] {
 		return
@@ -266,7 +422,7 @@ func (c *compiler) addGeoSet(tag, u string) {
 	c.res.GeoSets = append(c.res.GeoSets, GeoSet{Tag: tag, URL: u})
 	f, ok := c.opt.RuleSetFiles[profile.GeoRuleSetName(tag)]
 	if !ok || f.Path == "" {
-		c.addRemoteSet(tag, u, "")
+		c.addStandIn(tag, profile.GeoRuleSetName(tag))
 		return
 	}
 	if c.haveSet == nil {
@@ -281,8 +437,8 @@ func (c *compiler) addGeoSet(tag, u string) {
 }
 
 // userRuleSet returns the tag of a profile rule set, adding it: Linker's
-// downloaded copy when there is one, else the list itself (sing-box
-// formats) or an empty stand-in (lists Linker has not fetched yet).
+// downloaded copy when there is one, else an empty stand-in until Linker
+// has fetched it.
 func (c *compiler) userRuleSet(name string) string {
 	tag := "set-" + name
 	if c.haveSet[tag] {
@@ -298,11 +454,8 @@ func (c *compiler) userRuleSet(name string) string {
 		if f, ok := c.opt.RuleSetFiles[rs.Name]; ok {
 			c.haveSet[tag] = true
 			c.ruleSets = append(c.ruleSets, obj{"type": "local", "tag": tag, "format": f.Format, "path": f.Path})
-		} else if rs.Format == profile.RuleSetList {
-			c.haveSet[tag] = true
-			c.ruleSets = append(c.ruleSets, obj{"type": "inline", "tag": tag, "rules": emptyRuleSet})
 		} else {
-			c.addRemoteSet(tag, rs.URL, rs.Format)
+			c.addStandIn(tag, rs.Name)
 		}
 		break
 	}
@@ -336,14 +489,30 @@ func (c *compiler) run() (*Result, error) {
 	c.protectedDNSOutbounds = r.DNSDetourPolicies()
 	var outbounds, endpoints []any
 	for _, n := range r.Nodes {
-		nc, err := NodeConfig(n)
-		if err != nil {
-			return nil, err
+		var nc *NodeObjects
+		blocked := n.MissingCredentials
+		if c.opt.NoXHTTP && xhttp(n) {
+			c.warn("node %q: the Linker Helper does not run XHTTP lines (update it); the line refuses connections until then", n.Name)
+			nc, blocked = &NodeObjects{Outbounds: []obj{{"type": "block", "tag": n.Name}}}, true
+		} else {
+			var err error
+			if nc, err = NodeConfig(n); err != nil {
+				return nil, err
+			}
+			if c.opt.Platform == PlatformAndroid {
+				unbatchedWireGuard(nc.Endpoint)
+			}
+			if c.opt.NoCertificatePin && len(nc.Outbounds) > 0 && nc.Outbounds[0]["type"] == TypeAnyTLS {
+				o := nc.Outbounds[0]
+				o["type"] = "anytls"
+				delete(o, "certificate_sha256")
+				c.warn("node %q: the Linker Helper does not check certificate fingerprints (update it); until then the line checks the server's certificate as usual, and may not connect", n.Name)
+			}
 		}
 		for _, w := range nc.Warnings {
 			c.warn("node %q: %s", n.Name, w)
 		}
-		if v := r.Chains[n.Name]; v != "" && !n.MissingCredentials {
+		if v := r.Chains[n.Name]; v != "" && !blocked {
 			// (A node without credentials is a block outbound, which has
 			// no detour: it goes nowhere, through nothing.)
 			// Proxy chain: the node's own connection goes out via v. For a
@@ -355,6 +524,24 @@ func (c *compiler) run() (*Result, error) {
 			default:
 				nc.Outbounds[len(nc.Outbounds)-1]["detour"] = v
 			}
+		}
+		if c.proxyServerDNS() {
+			// Lines' server names: dns.proxy_server. A hop behind another
+			// line is dialled by that line, which resolves the name.
+			for _, ob := range nc.Outbounds {
+				if host, ok := ob["server"].(string); ok && ob["detour"] == nil {
+					if _, err := netip.ParseAddr(host); err != nil {
+						ob["domain_resolver"] = TagDNSProxyServer
+					}
+				}
+			}
+		}
+		dialers := nc.Outbounds
+		if nc.Endpoint != nil {
+			dialers = append(dialers[:len(dialers):len(dialers)], nc.Endpoint)
+		}
+		for _, d := range dialers {
+			c.tailnetLine(d)
 		}
 		for _, ob := range nc.Outbounds {
 			outbounds = append(outbounds, ob)
@@ -372,6 +559,9 @@ func (c *compiler) run() (*Result, error) {
 		c.tailnetWarnings()
 	}
 	usesReject := c.protectedDNSOutbounds[profile.PolicyReject]
+	for _, v := range r.Chains {
+		usesReject = usesReject || v == profile.PolicyReject // its hop is gone
+	}
 	for _, g := range r.Groups {
 		if g.Type == profile.GroupSelect && c.protectedDNSOutbounds[g.Name] {
 			usesReject = true // a saved or cached choice that disappeared blocks
@@ -387,24 +577,26 @@ func (c *compiler) run() (*Result, error) {
 		outbounds = append(outbounds, c.group(g))
 	}
 	outbounds = append(outbounds, obj{"type": "direct", "tag": profile.PolicyDirect})
+	used := map[string]bool{}
+	for _, objects := range [][]any{outbounds, endpoints} {
+		for _, object := range objects {
+			if tag, ok := object.(obj)["tag"].(string); ok {
+				used[tag] = true
+			}
+		}
+	}
+	allocate := func(base string) string {
+		tag := base
+		for suffix := 1; used[tag]; suffix++ {
+			tag = fmt.Sprintf("%s-%d", base, suffix)
+		}
+		used[tag] = true
+		return tag
+	}
 	if c.bindExternalTailscale() {
-		used := map[string]bool{}
-		for _, objects := range [][]any{outbounds, endpoints} {
-			for _, object := range objects {
-				used[object.(obj)["tag"].(string)] = true
-			}
-		}
-		allocate := func(base string) string {
-			tag := base
-			for suffix := 1; used[tag]; suffix++ {
-				tag = fmt.Sprintf("%s-%d", base, suffix)
-			}
-			used[tag] = true
-			return tag
-		}
 		c.tailnetDirectTag = allocate(TagTailscaleDirect)
 		outbounds = append(outbounds, obj{"type": TypeTailscaleDirect, "tag": c.tailnetDirectTag})
-		if r.Mode == profile.ModeRule && hasAddressSensitiveDirect(r.Rules) {
+		if r.Mode == profile.ModeRule && hasAddressSensitiveDirect(c.allRules()) {
 			c.deferredDirectTag = allocate(TagTailscaleDirect + "-resolve")
 			outbounds = append(outbounds, obj{"type": TypeTailscaleDirect, "tag": c.deferredDirectTag, "resolve": TailscaleResolveDirect})
 			for _, policy := range r.DNS.Policy {
@@ -415,6 +607,19 @@ func (c *compiler) run() (*Result, error) {
 				outbounds = append(outbounds, obj{"type": TypeTailscaleDirect, "tag": c.deferredPolicyTag, "resolve": TailscaleResolvePolicy})
 				break
 			}
+		}
+	}
+	if len(c.tailnetDialers) > 0 {
+		// macOS: the lines dial through the outbound bound to Tailscale's
+		// verified interface. Without the Tailscale bypass setting it is
+		// one of its own, which no route rule uses.
+		tag := c.tailnetDirectTag
+		if tag == "" {
+			tag = allocate(TagTailscaleDirect + "-lines")
+			outbounds = append(outbounds, obj{"type": TypeTailscaleDirect, "tag": tag})
+		}
+		for _, d := range c.tailnetDialers {
+			d["detour"] = tag
 		}
 	}
 	if usesReject {
@@ -429,6 +634,7 @@ func (c *compiler) run() (*Result, error) {
 	if err != nil {
 		return nil, err
 	}
+	c.res.Fetch = c.fetchVia != ""
 	if rules, _ := route["rules"].([]any); len(rules) > 0 {
 		origin := make([]int, len(rules))
 		for i := range origin {
@@ -440,6 +646,15 @@ func (c *compiler) run() (*Result, error) {
 			}
 		}
 		c.res.RuleOrigin = origin
+		if len(c.ruleTable) > 0 {
+			layer := make([]string, len(rules))
+			for i, t := range c.ruleTable {
+				if i < len(layer) {
+					layer[i] = LayerSubRulePrefix + t
+				}
+			}
+			c.res.RuleLayer = layer
+		}
 	}
 	dns, err := c.dns()
 	if err != nil {
@@ -475,11 +690,16 @@ func (c *compiler) run() (*Result, error) {
 	}
 	if c.opt.Controller != "" {
 		exp["clash_api"] = obj{"external_controller": c.opt.Controller, "secret": c.opt.Secret}
-		// Connection views show which app made each request.
-		route["find_process"] = true
+		// Connection views show which app made each request: the core
+		// looks it up after routing (core/singbox ownerLookup), unless a
+		// rule needs it first (an app rule, enhanced mode), when sing-box
+		// looks it up itself.
 	}
 	if len(exp) > 0 {
 		cfg["experimental"] = exp
+	}
+	if limits := c.limits(); len(limits) > 0 {
+		cfg[core.KeyLimits] = limits
 	}
 	c.res.Config = cfg
 	return c.res, nil
@@ -504,6 +724,18 @@ func (c *compiler) bindExternalTailscale() bool {
 	return c.opt.Platform == PlatformDarwin && c.r.TUNPreserveTailscale
 }
 
+// bindsInterface reports whether outgoing connections are bound to the
+// real network interface (route.auto_detect_interface). Only a core that
+// takes in the system's traffic needs it: enhanced mode, gateway mode and
+// the phones' VPN, where an unbound socket would follow the default route
+// back into the TUN interface. There the core follows the OS route to any
+// other interface itself (core/singbox, routebind.go: a VPN's utun, a
+// tailnet). In system-proxy mode nothing loops, so sockets are left to the
+// OS: a VPN's routes and DNS servers work as for any other app (#445).
+func (c *compiler) bindsInterface() bool {
+	return c.r.TUN || c.r.GatewayOn() || c.mobile()
+}
+
 // android: compiling for Android's VpnService.
 func (c *compiler) android() bool { return c.opt.Platform == PlatformAndroid }
 
@@ -515,10 +747,16 @@ func (c *compiler) inbounds() ([]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	if c.r.AllowLAN {
+	// With a LAN password, the ports listen on loopback, open, and on
+	// each LAN address with the password (lanInbounds).
+	lanAuth := c.r.AllowLAN && c.r.LANAuth != nil
+	if lanAuth {
+		host = "127.0.0.1"
+	} else if c.r.AllowLAN {
 		host = "::"
 	}
 	ins := []any{obj{"type": "mixed", "tag": TagMixedIn, "listen": host, "listen_port": port}}
+	lan := c.lanInbounds("mixed", TagMixedIn, port)
 	// Extra SOCKS-only and HTTP-only ports, open to the LAN like the main
 	// one when AllowLAN is on. No two of Linker's ports share a number,
 	// whatever their hosts (0.0.0.0 and 127.0.0.1 would collide).
@@ -541,23 +779,43 @@ func (c *compiler) inbounds() ([]any, error) {
 		if h == "" {
 			h = "127.0.0.1"
 		}
-		if c.r.AllowLAN {
+		if lanAuth {
+			h = "127.0.0.1"
+		} else if c.r.AllowLAN {
 			h = "::"
 		} else if ip := net.ParseIP(h); ip == nil || !ip.IsLoopback() {
 			// LAN access off: an extra port stays on this computer.
 			return nil, fmt.Errorf("%s %s: with allow_lan off it must be a loopback address such as 127.0.0.1", x.setting, x.addr)
 		}
 		ins = append(ins, obj{"type": x.typ, "tag": x.tag, "listen": h, "listen_port": p})
+		lan = append(lan, c.lanInbounds(x.typ, x.tag, p)...)
+		if c.r.AllowLAN && !lanAuth {
+			c.lanOpen = append(c.lanOpen, x.tag)
+		}
+	}
+	if c.r.AllowLAN && !lanAuth {
+		c.lanOpen = append([]string{TagMixedIn}, c.lanOpen...)
+	}
+	ins = append(ins, lan...)
+	if lanAuth && c.r.LANAuth.Password == "" {
+		c.warn("the password for devices on your network is missing (a backup restored without it): they cannot connect until it is set again in Settings")
 	}
 	var users []any
 	seen := map[string]bool{}
-	for _, rule := range c.r.Rules {
-		if rule.Type == profile.RuleInboundUser && !seen[rule.Value] {
-			seen[rule.Value] = true
-			// Local-only inbound: the username is the routing key, not a secret.
-			users = append(users, obj{"username": rule.Value, "password": rule.Value})
-		}
+	for _, rule := range c.allRules() {
+		rule.Walk(func(rule profile.Rule) {
+			if rule.Type == profile.RuleInboundUser && !seen[rule.Value] {
+				seen[rule.Value] = true
+				// Local-only inbound: the username is the routing key, not a secret.
+				users = append(users, obj{"username": rule.Value, "password": rule.Value})
+			}
+		})
 	}
+	listeners, err := c.listenerInbounds()
+	if err != nil {
+		return nil, err
+	}
+	ins = append(ins, listeners...)
 	if c.r.TUN {
 		// Enhanced mode. The addresses are private ranges sing-box suggests;
 		// auto_route sends all traffic in, strict_route keeps it from
@@ -582,11 +840,25 @@ func (c *compiler) inbounds() ([]any, error) {
 		if c.r.TUNMTU != 0 {
 			tun["mtu"] = c.r.TUNMTU
 		}
+		if g := c.lanGateway(); g != nil && g.TUNName != "" {
+			tun["interface_name"] = g.TUNName // found by name to turn forwarding on (Windows)
+		} else if c.opt.TUNName != "" {
+			tun["interface_name"] = c.opt.TUNName
+		}
 		if c.r.TUNStrictRoute != nil && !*c.r.TUNStrictRoute {
 			c.warn("strict routing is off: some traffic, DNS included, can go around enhanced mode")
 		}
 		if c.r.TUNPreserveTailscale {
 			tun["route_exclude_address"] = []string{"100.64.0.0/10", "fd7a:115c:a1e0::/48"}
+		} else if len(c.tailnetServers) > 0 {
+			// Lines on the tailnet dial outside the TUN (tailnetLine): their
+			// servers stay out of its routes, so a dial never loops back in,
+			// even while Tailscale is down.
+			var ex []string
+			for _, a := range c.tailnetServers {
+				ex = append(ex, netip.PrefixFrom(a, a.BitLen()).String())
+			}
+			tun["route_exclude_address"] = ex
 		}
 		ins = append(ins, tun)
 	}
@@ -597,6 +869,7 @@ func (c *compiler) inbounds() ([]any, error) {
 		}
 		ins = append(ins, gw...)
 	}
+	ins = append(ins, c.lanGatewayInbounds()...)
 	if c.r.TUN && c.opt.TUNDNS != "" {
 		dh, dp, err := splitListen(c.opt.TUNDNS)
 		if err != nil {
@@ -616,8 +889,117 @@ func (c *compiler) inbounds() ([]any, error) {
 			return nil, fmt.Errorf("browser_listen %s collides with %s", c.r.BrowserListen, other)
 		}
 		ins = append(ins, obj{"type": "mixed", "tag": TagBrowserIn, "listen": bh, "listen_port": bp, "users": users})
+		c.hasBrowserIn = true
+	}
+	if f := c.opt.Fetch; f != nil {
+		if via := c.r.GlobalPolicy(); via != profile.PolicyDirect && via != profile.PolicyReject {
+			fh, fp, err := splitListen(f.Listen)
+			if err != nil {
+				return nil, fmt.Errorf("fetch port: %w", err)
+			}
+			if ip := net.ParseIP(fh); ip == nil || !ip.IsLoopback() {
+				return nil, fmt.Errorf("fetch port %s: not a loopback address", f.Listen)
+			}
+			ins = append(ins, obj{"type": "mixed", "tag": TagFetchIn, "listen": fh, "listen_port": fp,
+				"users": []any{obj{"username": FetchUser, "password": f.Password}}})
+			c.fetchVia = via
+		}
 	}
 	return ins, nil
+}
+
+// LANInboundTag is the tag of the inbound that serves the proxy port of
+// inbound base on this computer's i-th LAN address (Options.LANAddrs).
+func LANInboundTag(base string, i int) string { return fmt.Sprintf("%s-lan-%d", base, i) }
+
+// lanInbounds are the inbounds of one proxy port on this computer's LAN
+// addresses, asking for the LAN password: none without allow_lan and
+// lan_auth, or while its password is missing (a restored public backup):
+// then devices on the network cannot connect, rather than connect without
+// a password.
+// LocalSourceRanges are the sources every network may use the proxy ports
+// from when allow_lan opens them without a password, besides the on-link
+// prefixes of this computer's own networks (Options.LANSources):
+// loopback, the private IPv4 ranges, IPv4 link-local, carrier-grade NAT
+// (100.64.0.0/10, also Tailscale's), IPv6 unique-local (Tailscale's among
+// them) and link-local.
+var LocalSourceRanges = []netip.Prefix{
+	netip.MustParsePrefix("127.0.0.0/8"),
+	netip.MustParsePrefix("10.0.0.0/8"),
+	netip.MustParsePrefix("172.16.0.0/12"),
+	netip.MustParsePrefix("192.168.0.0/16"),
+	netip.MustParsePrefix("169.254.0.0/16"),
+	netip.MustParsePrefix("100.64.0.0/10"),
+	netip.MustParsePrefix("::1/128"),
+	netip.MustParsePrefix("fc00::/7"),
+	netip.MustParsePrefix("fe80::/10"),
+}
+
+// lanSourceRule refuses connections to the proxy ports allow_lan opens
+// without a password from anywhere but a local network: on a computer
+// with a public address (an IPv6 one, as most have now) and no inbound
+// firewall, a port listening on every address is otherwise reachable
+// from far beyond the LAN. nil when there is no such port.
+func (c *compiler) lanSourceRule() obj {
+	if len(c.lanOpen) == 0 {
+		return nil
+	}
+	var cidrs []string
+	seen := map[netip.Prefix]bool{}
+	add := func(p netip.Prefix) {
+		ps := []netip.Prefix{p}
+		if p.Addr().Is4() {
+			// An IPv4 device reaching a dual-stack socket ("::") may
+			// show as an IPv4-mapped IPv6 address.
+			ps = append(ps, netip.PrefixFrom(netip.AddrFrom16(p.Addr().As16()), p.Bits()+96))
+		}
+		for _, p := range ps {
+			if !seen[p] {
+				seen[p] = true
+				cidrs = append(cidrs, p.String())
+			}
+		}
+	}
+	for _, p := range LocalSourceRanges {
+		add(p)
+	}
+	for _, p := range c.opt.LANSources {
+		if p.IsValid() && !coveredBy(p, LocalSourceRanges) {
+			add(p.Masked())
+		}
+	}
+	return obj{"type": "logical", "mode": "and", "rules": []any{
+		obj{"inbound": append([]string(nil), c.lanOpen...)},
+		obj{"source_ip_cidr": cidrs, "invert": true},
+	}, "action": "reject"}
+}
+
+// coveredBy: p lies inside one of ranges.
+func coveredBy(p netip.Prefix, ranges []netip.Prefix) bool {
+	for _, r := range ranges {
+		if r.Bits() <= p.Bits() && r.Contains(p.Addr()) {
+			return true
+		}
+	}
+	return false
+}
+
+func (c *compiler) lanInbounds(typ, base string, port int) []any {
+	a := c.r.LANAuth
+	if !c.r.AllowLAN || a == nil || a.Password == "" {
+		return nil
+	}
+	var ins []any
+	for i, ip := range c.opt.LANAddrs {
+		tag := LANInboundTag(base, i)
+		ins = append(ins, obj{"type": typ, "tag": tag, "listen": ip.String(), "listen_port": port,
+			"users": []any{obj{"username": a.Username, "password": a.Password}}})
+		if c.lanTags == nil {
+			c.lanTags = map[string][]string{}
+		}
+		c.lanTags[base] = append(c.lanTags[base], tag)
+	}
+	return ins
 }
 
 func (c *compiler) group(g profile.ResolvedGroup) obj {
@@ -738,6 +1120,42 @@ func policyAction(policy string) obj {
 // VPN's included routes and the excluded addresses its excluded routes.
 // There is no strict_route (the system does the routing) and no local
 // proxy port.
+// OwnerOutsideUser is a marker for the core: a rule with only it as
+// user_id matches a connection on the TUN whose app is unknown or belongs
+// to another Android user (a work profile, Private Space), which the core
+// works out itself (core/singbox). No app has this uid.
+const OwnerOutsideUser = -1
+
+// androidOwnerRules make the TUN take only the apps the per-app setting
+// puts in the VPN. Every connection's app is known (find_process: the
+// VpnService asks the system), so the core checks it: an app left out
+// (exclude), or not listed (include; Linker itself always goes through),
+// and an app of another Android user or that the system cannot name, is
+// refused. DNS is answered before this (hijack-dns), so name lookups are
+// unaffected.
+func (c *compiler) androidOwnerRules() []any {
+	if !c.android() {
+		return nil
+	}
+	var rules []any
+	if a := c.r.Android; a != nil && len(a.Apps) > 0 {
+		apps := append([]string(nil), a.Apps...)
+		switch a.PerApp {
+		case profile.PerAppExclude:
+			rules = append(rules, obj{"inbound": TagTUNIn, "package_name": apps, "action": "reject"})
+		case profile.PerAppInclude:
+			if c.opt.SelfUID > 0 {
+				rules = append(rules, obj{"type": "logical", "mode": "and", "rules": []any{
+					obj{"inbound": TagTUNIn},
+					obj{"package_name": apps, "invert": true},
+					obj{"user_id": []int{c.opt.SelfUID}, "invert": true},
+				}, "action": "reject"})
+			}
+		}
+	}
+	return append(rules, obj{"inbound": TagTUNIn, "user_id": []int{OwnerOutsideUser}, "action": "reject"})
+}
+
 func (c *compiler) mobileInbounds() []any {
 	addrs := []string{TUNIPv4Address + "/30", TUNIPv6Address + "/126"}
 	if c.opt.TUNIPv4Only {
@@ -762,11 +1180,15 @@ func (c *compiler) mobileInbounds() []any {
 			tun["exclude_package"] = append([]string(nil), a.Apps...)
 		}
 	}
-	for _, rule := range c.r.Rules {
-		if rule.Type == profile.RuleInboundUser {
-			c.warn("IN-USER rules never match on phones: there is no browser proxy port")
-			break
-		}
+	inUser := false
+	for _, rule := range c.allRules() {
+		rule.Walk(func(rule profile.Rule) { inUser = inUser || rule.Type == profile.RuleInboundUser })
+	}
+	if inUser {
+		c.warn("IN-USER rules never match on phones: there is no browser proxy port")
+	}
+	if len(c.r.Listeners) > 0 {
+		c.warn("listeners are not opened on phones: their ports, rules and policies apply on computers only (IN-NAME and IN-PORT rules never match)")
 	}
 	return []any{tun}
 }
@@ -775,16 +1197,38 @@ func (c *compiler) route() (obj, error) {
 	r := c.r
 	named := c.namedPolicyResolves()
 	var rules []any
+	if rule := c.lanSourceRule(); rule != nil {
+		// First of all: a port open to the network without a password
+		// takes connections from local networks only.
+		rules = append(rules, rule)
+	}
 	if r.Tailscale != nil {
-		// Before anything else, sniffing and DNS hijacking included: what
-		// tailnet peers may reach through this node.
+		// Before IPv6, sniffing and DNS hijacking: what tailnet peers may
+		// reach through this node.
 		rules = append(rules, c.tailnetGuardRules()...)
 	}
+	if c.ipv6Off() {
+		// IPv6 off: refuse connections to public IPv6 first, before
+		// sniffing. Enhanced mode checks each new connection with the
+		// rules before its stack answers the handshake, but a sniff rule
+		// for TCP ends that check (there is nothing to sniff yet), so a
+		// refusal behind it came only after the app had connected: a
+		// reset on its first data, which apps do not take as a reason to
+		// fall back to IPv4 (#359). Refused here, the app's SYN gets a
+		// reset (UDP an ICMP unreachable) and it falls back at once.
+		// Port 53 is left to the DNS hijack below; the gateway's devices
+		// left alone keep their IPv6.
+		rules = append(rules, c.ipv6Reject(obj{"port": 53, "invert": true}))
+	}
+	// Named resolvers look their names up before sniffing, so the name the
+	// app asked for decides, not a TLS name.
 	rules = append(rules, named...)
 	rules = append(rules, obj{"action": "sniff"}, obj{"protocol": "dns", "action": "hijack-dns"})
 	if (r.TUN && c.opt.TUNDNS != "") || r.GatewayOn() {
 		rules = append(rules, obj{"inbound": TagDNSIn, "action": "hijack-dns"})
 	}
+	rules = append(rules, c.androidOwnerRules()...)
+	rules = append(rules, c.lanGatewayRules()...)
 	if r.GatewayOn() && len(r.Gateway.ExcludeMAC) > 0 {
 		// Devices left alone connect directly, whatever the rules say.
 		// (The TUN's own exclude_mac_address only skips the TCP redirect;
@@ -797,17 +1241,25 @@ func (c *compiler) route() (obj, error) {
 		// so they are dropped, never sent direct. (The TUN keeps its IPv6
 		// address: without it IPv6 would leave through the real interface,
 		// around the proxy.) Private and ULA IPv6 (the LAN, a tailnet) go
-		// by the rules as before.
-		rules = append(rules, obj{"type": "logical", "mode": "and", "rules": []any{
-			obj{"ip_version": 6},
-			obj{"ip_is_private": true, "invert": true},
-		}, "action": "reject"})
+		// by the rules as before. The rule at the top refuses all but port
+		// 53 before the handshake; this one catches what port 53 carries
+		// besides DNS.
+		rules = append(rules, c.ipv6Reject())
+	}
+	route := obj{"default_domain_resolver": obj{"server": TagDNSDirect}}
+	if c.bindsInterface() {
+		route["auto_detect_interface"] = true
 	}
 	if r.Tailscale != nil {
 		// The tailnet's own names and addresses, in every mode.
 		rules = append(rules, c.tailnetRouteRules()...)
 	}
-	route := obj{"auto_detect_interface": true, "default_domain_resolver": obj{"server": TagDNSDirect}}
+	if c.fetchVia != "" {
+		// Linker's own retries go through the line chosen on Home, ahead
+		// of every rule (Options.Fetch) but the tailnet's own: a
+		// subscription served on the tailnet is not reachable from a line.
+		rules = append(rules, obj{"inbound": TagFetchIn, "action": "route", "outbound": c.fetchVia})
+	}
 	if r.GatewayOn() {
 		// Know LAN devices by MAC address (the neighbour table).
 		route["find_neighbor"] = true
@@ -815,7 +1267,7 @@ func (c *compiler) route() (obj, error) {
 	if r.TUN && r.TUNPreserveTailscale && !c.mobile() {
 		// This explicit bypass wins over app/domain rules, including global mode.
 		// Matching a name is not identity verification; document the exact scope.
-		rules = append(rules, obj{"inbound": TagTUNIn, "process_name": []string{"tailscaled", "Tailscale", "io.tailscale.ipn.macsys.network-extension", "IPNExtension"}, "action": "route", "outbound": profile.PolicyDirect})
+		rules = append(rules, obj{"inbound": TagTUNIn, "process_name": []string{"tailscaled", "tailscaled.exe", "Tailscale", "Tailscale.exe", "io.tailscale.ipn.macsys.network-extension", "IPNExtension"}, "action": "route", "outbound": profile.PolicyDirect})
 		c.warn("Tailscale bypass: tailnet ranges and known Tailscale process names bypass enhanced-mode proxy rules; exit-node coexistence is not supported")
 	}
 	if r.TUN && (!c.mobile() || c.android()) {
@@ -899,6 +1351,15 @@ func (c *compiler) route() (obj, error) {
 	}
 	switch r.Mode {
 	case profile.ModeDirect:
+		// Apps blocked when Linker is off get no network in Direct mode
+		// either: Linker refuses their connections, except to the local
+		// network, which they may always reach (app_block).
+		if pats := blockedAppPatterns(r.Profile); len(pats) > 0 {
+			rules = append(rules,
+				obj{"process_path_regex": pats, "ip_is_private": true, "action": "route", "outbound": profile.PolicyDirect},
+				obj{"process_path_regex": pats, "action": "reject"})
+			route["find_process"] = true
+		}
 		addDirect(nil, false, -1)
 		route["final"] = profile.PolicyDirect
 		route["rules"] = rules
@@ -961,6 +1422,17 @@ func (c *compiler) route() (obj, error) {
 			m["ip_cidr"] = rule.Value
 		case profile.RuleSrcIPCIDR:
 			m["source_ip_cidr"] = rule.Value
+		case profile.RuleSrcMAC:
+			if c.opt.DeviceMACFallback == nil {
+				m["source_mac_address"] = rule.Value
+			} else {
+				c.warn("device %s: the Helper lacks MAC identity capture; using current neighbor addresses, refreshed on changes; update the Helper", rule.Value)
+				if ips := c.opt.DeviceMACFallback[rule.Value]; len(ips) > 0 {
+					m["source_ip_cidr"] = ips
+				} else {
+					m["network"], m["invert"] = []string{"tcp", "udp", "icmp"}, true
+				}
+			}
 		case profile.RuleGeoIP:
 			if rule.Value == "private" || rule.Value == "lan" {
 				m["ip_is_private"] = true
@@ -1045,6 +1517,8 @@ func (c *compiler) route() (obj, error) {
 			m["network"] = rule.Value
 		case profile.RuleInboundUser:
 			m["auth_user"] = rule.Value
+		case profile.RuleInboundName, profile.RuleInboundPort, profile.RuleInboundType:
+			return c.inboundMatcher(rule), nil
 		default:
 			return nil, fmt.Errorf("rule %q: no sing-box mapping", rule.Line)
 		}
@@ -1056,8 +1530,19 @@ func (c *compiler) route() (obj, error) {
 		}
 		return m, nil
 	}
-	c.ruleOrigin = map[int]int{}
-	for ri, rule := range r.Rules {
+	c.ruleOrigin, c.ruleTable = map[int]int{}, map[int]string{}
+	for _, e := range c.entries() {
+		rule, ri := e.rule, e.origin
+		if e.table != "" {
+			// The rules of a sub-rule table are that table's, whichever
+			// main rule (SUB-RULE) or listener leads to them.
+			ri = -1
+		}
+		mark := func() {
+			if e.table != "" {
+				c.ruleTable[len(rules)] = e.table
+			}
+		}
 		if rule.Type == profile.RuleMatch {
 			final = rule.Policy
 			continue
@@ -1085,13 +1570,20 @@ func (c *compiler) route() (obj, error) {
 			resolved = true
 		}
 		if rule.Policy == profile.PolicyDirect {
+			before := len(rules)
 			addDirect(m, addressSensitiveDirect(rule), ri)
+			if e.table != "" {
+				for i := before; i < len(rules); i++ {
+					c.ruleTable[i] = e.table
+				}
+			}
 			continue
 		}
 		if len(aliases) > 0 {
 			cond, _ := matcher(rule) // a fresh copy for the alias rules
 			for _, a := range withAliases(aliases, cond, policyAction(rule.Policy)) {
 				c.ruleOrigin[len(rules)] = ri
+				mark()
 				rules = append(rules, a)
 			}
 		}
@@ -1099,6 +1591,7 @@ func (c *compiler) route() (obj, error) {
 			m[k] = v
 		}
 		c.ruleOrigin[len(rules)] = ri
+		mark()
 		rules = append(rules, m)
 	}
 	if final == profile.PolicyDirect {
@@ -1227,10 +1720,24 @@ func (c *compiler) dns() (obj, error) {
 		// Ask the DNS server the network hands out (DHCP) instead, over
 		// the real interface. On phones the VPN's own lookups never
 		// enter its tunnel (iOS keeps them out, Android protects the
-		// sockets), so the system resolver is safe there.
-		ds = obj{"type": "dhcp", "tag": TagDNSDirect}
+		// sockets), so the system resolver is safe there. Public servers
+		// back it up (dhcpWithFallback).
+		ds = nil
 	}
 	servers := []any{ds}
+	if ds == nil {
+		servers = c.systemResolver(TagDNSDirect)
+	}
+	if c.proxyServerDNS() {
+		if len(r.DNS.ProxyServer) > 1 {
+			c.warn("dns.proxy_server: only the first server is used for now")
+		}
+		ps, err := c.dnsServer(TagDNSProxyServer, r.DNS.ProxyServer[0])
+		if err != nil {
+			return nil, err
+		}
+		servers = append(servers, ps)
+	}
 	final := TagDNSDirect
 	if len(r.DNS.Remote) > 0 && r.Mode != profile.ModeDirect {
 		if len(r.DNS.Remote) > 1 {
@@ -1240,10 +1747,13 @@ func (c *compiler) dns() (obj, error) {
 		if err != nil {
 			return nil, err
 		}
-		if (r.TUN || r.GatewayOn()) && rs["type"] == "local" && !c.mobile() {
-			rs = obj{"type": "dhcp", "tag": TagDNSRemote} // see the direct server
-		}
-		if rs["type"] != "local" && rs["type"] != TypeTailscaleDNS {
+		dhcpRemote := (r.TUN || r.GatewayOn()) && rs["type"] == "local" && !c.mobile()
+		host, _ := rs["server"].(string)
+		// dns.remote_detour direct, or a resolver on this computer (which
+		// through a proxy would be the proxy server's own): asked from
+		// here, like the direct resolver.
+		viaProxy := !r.DNS.RemoteDirect() && !profile.IsLoopbackDNS(host)
+		if viaProxy && !dhcpRemote && rs["type"] != "local" && rs["type"] != TypeTailscaleDNS {
 			// Remote DNS goes through the same policy as unmatched traffic.
 			detour := r.GlobalPolicy()
 			if r.Mode == profile.ModeRule {
@@ -1253,7 +1763,11 @@ func (c *compiler) dns() (obj, error) {
 				rs["detour"] = detour
 			}
 		}
-		servers = append(servers, rs)
+		if dhcpRemote {
+			servers = append(servers, c.systemResolver(TagDNSRemote)...) // see the direct server
+		} else {
+			servers = append(servers, rs)
+		}
 		final = TagDNSRemote
 	}
 	fake := r.UsesFakeIP()
@@ -1324,7 +1838,7 @@ func (c *compiler) dns() (obj, error) {
 	}
 	// Domains that rules send direct are resolved by the direct resolver.
 	if (final == TagDNSRemote || fake) && r.Mode == profile.ModeRule {
-		for _, rule := range r.Rules {
+		for _, rule := range c.dnsRules() {
 			if rule.Policy != profile.PolicyDirect {
 				continue
 			}
@@ -1348,7 +1862,7 @@ func (c *compiler) dns() (obj, error) {
 		evaluated := false
 		if r.Mode == profile.ModeRule {
 			var byIP []any
-			for _, rule := range r.Rules {
+			for _, rule := range c.dnsRules() {
 				if m := c.dnsIPMatch(rule); m != nil {
 					matchDNSResponse(m)
 					m["action"] = "respond"
@@ -1501,11 +2015,31 @@ func NodeConfig(n node.Node) (*NodeObjects, error) {
 		res.Endpoint = wireGuardEndpoint(n)
 		return res, nil
 	}
+	if t := n.TLS; t != nil && t.Enabled && !node.TakesTLS(n.Type) {
+		if n.Type == node.TypeSOCKS {
+			// Without TLS its credentials and traffic would go in the clear:
+			// it refuses connections, and the rest of the profile works.
+			res.Outbounds = append(res.Outbounds, obj{"type": "block", "tag": n.Name})
+			res.Warnings = append(res.Warnings, "is a SOCKS5 line over TLS, which Linker can't connect with; it refuses connections")
+			return res, nil
+		}
+		res.Warnings = append(res.Warnings, fmt.Sprintf("%s lines don't run over TLS; its tls settings are left out", n.Type))
+	}
 	o, err := Outbound(n)
 	if err != nil {
 		return nil, err
 	}
 	res.Outbounds = append(res.Outbounds, o)
+	if t := n.TLS; t != nil && t.Enabled && t.CertSHA256 != "" {
+		if n.Type == node.TypeAnyTLS && t.Reality == nil {
+			// sing-box 1.14 has no certificate pin: Linker's AnyTLS outbound
+			// checks it (core/singbox/anytls.go).
+			o["type"] = TypeAnyTLS
+			o["certificate_sha256"] = []string{t.CertSHA256}
+		} else {
+			res.Warnings = append(res.Warnings, "its certificate fingerprint is checked on AnyTLS lines only for now; this line checks the server's certificate as usual")
+		}
+	}
 	if st := n.ShadowTLS; st != nil {
 		// ShadowTLS carries the shadowsocks stream: the ss outbound dials
 		// through it, and it connects to the server.
@@ -1523,11 +2057,65 @@ func NodeConfig(n node.Node) (*NodeObjects, error) {
 			"version": st.Version, "password": st.Password, "tls": t,
 		})
 	}
+	if xhttp(n) {
+		if n.Flow != "" {
+			res.Warnings = append(res.Warnings, fmt.Sprintf("flow %q does not work over xhttp and is left out", n.Flow))
+		}
+		if _, dropped := xhttpExtra(n.Transport.Extra); len(dropped) > 0 {
+			res.Warnings = append(res.Warnings, "xhttp settings not supported and left out: "+strings.Join(dropped, ", "))
+		}
+	}
 	if n.Type == node.TypeSnell && n.Version == 5 {
 		res.Warnings = append(res.Warnings, "snell v5 connects with the v4 protocol, which v5 servers accept")
 	}
 	return res, nil
 }
+
+// xhttpExtra is the part of an xhttp "extra" the core takes
+// (node.XHTTPExtraKeys), and the names of what it leaves out:
+// downloadSettings (a separate download server), settings of newer Xray
+// versions, nested objects where a value belongs.
+func xhttpExtra(extra map[string]any) (obj, []string) {
+	out := obj{}
+	var dropped []string
+	scalar := func(v any) bool {
+		switch v.(type) {
+		case string, bool, float64, int, int64:
+			return true
+		}
+		return false
+	}
+	for k, v := range extra {
+		switch {
+		case k == "xmux":
+			m, ok := v.(map[string]any)
+			if !ok {
+				dropped = append(dropped, k)
+				continue
+			}
+			x := obj{}
+			for xk, xv := range m {
+				if contains(node.XHTTPXMUXKeys, xk) && scalar(xv) {
+					x[xk] = xv
+				} else {
+					dropped = append(dropped, "xmux."+xk)
+				}
+			}
+			if len(x) > 0 {
+				out[k] = x
+			}
+		case contains(node.XHTTPExtraKeys, k) && scalar(v):
+			out[k] = v
+		default:
+			dropped = append(dropped, k)
+		}
+	}
+	sort.Strings(dropped)
+	return out, dropped
+}
+
+// xhttp reports whether n is a line over the xhttp transport.
+func xhttp(n node.Node) bool { return n.Transport != nil && n.Transport.Type == "xhttp" }
 
 // serverPorts turns "20000-30000" into sing-box's "20000:30000".
 func serverPorts(ports []string) []string {
@@ -1578,7 +2166,82 @@ func wireGuardEndpoint(n node.Node) obj {
 		peers = append(peers, po)
 	}
 	e["peers"] = peers
+	if a := w.Amnezia; !a.Plain() {
+		e["type"] = TypeAmneziaWG
+		e["amnezia"] = amneziaOptions(a)
+	}
 	return e
+}
+
+// unbatchedWireGuard moves a plain WireGuard line to the AmneziaWG
+// endpoint with every AmneziaWG setting off, which is WireGuard on the
+// wire. sing-box's endpoint reads and writes UDP in batches of 128 on
+// Linux and Android, and two of its routines each keep a batch of 64 KB
+// buffers for as long as the line runs: about 16 MB per line, and every
+// line of the profile runs. The AmneziaWG endpoint's UDP goes one packet
+// at a time, about 1.5 MB per line. On iOS sing-box's batch is 1 and its
+// buffers 1700 bytes, and desktops have the memory, so this is for Android
+// only. A line with WARP's reserved bytes stays on sing-box's endpoint:
+// the AmneziaWG endpoint does not write them.
+func unbatchedWireGuard(e obj) {
+	if e == nil || e["type"] != "wireguard" {
+		return
+	}
+	for _, p := range e["peers"].([]any) {
+		if _, ok := p.(obj)["reserved"]; ok {
+			return
+		}
+	}
+	e["type"] = TypeAmneziaWG
+	e["amnezia"] = obj{}
+}
+
+// amneziaOptions are a line's AmneziaWG settings as the core's endpoint
+// takes them (internal/core/singbox/amneziawg.go).
+func amneziaOptions(a *node.Amnezia) obj {
+	o := obj{}
+	set := func(k string, v any) {
+		switch v := v.(type) {
+		case int:
+			if v != 0 {
+				o[k] = v
+			}
+		case string:
+			if v != "" {
+				o[k] = v
+			}
+		case bool:
+			if v {
+				o[k] = v
+			}
+		}
+	}
+	set("jc", a.Jc)
+	set("jmin", a.Jmin)
+	set("jmax", a.Jmax)
+	set("s1", a.S1)
+	set("s2", a.S2)
+	set("s3", a.S3)
+	set("s4", a.S4)
+	set("h1", a.H1)
+	set("h2", a.H2)
+	set("h3", a.H3)
+	set("h4", a.H4)
+	set("i1", a.I1)
+	set("i2", a.I2)
+	set("i3", a.I3)
+	set("i4", a.I4)
+	set("i5", a.I5)
+	set("header_protection_key", a.HeaderProtectionKey)
+	set("content_padding_addition", a.ContentPaddingAddition)
+	set("rekey_after_time", a.RekeyAfterTime)
+	set("rekey_timeout", a.RekeyTimeout)
+	set("reject_after_time", a.RejectAfterTime)
+	set("keepalive_timeout", a.KeepaliveTimeout)
+	set("max_handshake_attempts", a.MaxHandshakeAttempts)
+	set("random_trailers", a.RandomTrailers)
+	set("disable_cookies", a.DisableCookies)
+	return o
 }
 
 // Outbound converts one node into its main sing-box outbound (see
@@ -1600,7 +2263,7 @@ func Outbound(n node.Node) (obj, error) {
 	case node.TypeVMess:
 		o["type"] = "vmess"
 		o["uuid"] = n.UUID
-		o["security"] = firstNonEmpty(n.Security, "auto")
+		o["security"] = vmessSecurity(n)
 		if n.AlterID > 0 {
 			o["alter_id"] = n.AlterID
 		}
@@ -1614,6 +2277,13 @@ func Outbound(n node.Node) (obj, error) {
 	case node.TypeVLESS:
 		o["type"] = "vless"
 		o["uuid"] = n.UUID
+		if xhttp(n) {
+			// Xray carries it (core.TypeXHTTP); Vision needs a raw TLS
+			// stream, which XHTTP is not, so a flow is left out
+			// (NodeConfig warns).
+			o["type"] = core.TypeXHTTP
+			break
+		}
 		if n.Flow != "" {
 			o["flow"] = n.Flow
 		}
@@ -1726,7 +2396,10 @@ func Outbound(n node.Node) (obj, error) {
 	default:
 		return nil, fmt.Errorf("node %q: unsupported type %q", n.Name, n.Type)
 	}
-	if n.TLS != nil && n.TLS.Enabled {
+	// Only types whose outbound takes tls get it: sing-box refuses an
+	// unknown field, and one such line would stop the whole profile.
+	// NodeConfig deals with the others.
+	if n.TLS != nil && n.TLS.Enabled && node.TakesTLS(n.Type) {
 		o["tls"] = tlsOptions(n)
 	}
 	if n.Transport != nil {
@@ -1737,6 +2410,25 @@ func Outbound(n node.Node) (obj, error) {
 		o["transport"] = t
 	}
 	return o, nil
+}
+
+// vmessSecurity is the cipher the vmess outbound gets. "auto" (or none
+// given) over TLS becomes aes-128-gcm: sing-box turns auto into "zero"
+// whenever TLS is on, which Xray-family servers (3x-ui, v2rayN setups)
+// refuse by closing the connection, while Clash and mihomo pick
+// aes-128-gcm, which every VMess server accepts (#356). Without TLS auto
+// stays (sing-box resolves it the same way itself); explicit ciphers stay.
+// Only the compiled config changes: the profile keeps what the
+// subscription said.
+func vmessSecurity(n node.Node) string {
+	s := n.Security
+	if s != "" && !strings.EqualFold(s, "auto") {
+		return s
+	}
+	if n.TLS != nil && n.TLS.Enabled {
+		return "aes-128-gcm"
+	}
+	return "auto"
 }
 
 func tlsOptions(n node.Node) obj {
@@ -1835,6 +2527,25 @@ func transportOptions(n node.Node) (obj, error) {
 		}
 		if tr.Path != "" {
 			t["path"] = tr.Path
+		}
+		return t, nil
+	case "xhttp":
+		t := obj{"type": "xhttp"}
+		extra, _ := xhttpExtra(tr.Extra)
+		if tr.Host != "" {
+			t["host"] = tr.Host
+		}
+		if tr.Path != "" {
+			t["path"] = tr.Path
+		}
+		if tr.Mode != "" {
+			t["mode"] = tr.Mode
+		}
+		if len(tr.Headers) > 0 {
+			t["headers"] = tr.Headers
+		}
+		if len(extra) > 0 {
+			t["extra"] = extra
 		}
 		return t, nil
 	case "httpupgrade":
@@ -1957,6 +2668,26 @@ func (c *compiler) fakeIPFilterRules() []any {
 	return out
 }
 
+// ipv6Reject is the rule refusing connections to public IPv6 (IPv6 off),
+// with extra conditions. The core knows it by its first two conditions
+// and records what it refuses as requests. The gateway's devices left
+// alone are not refused: they connect directly, whatever the rules say.
+func (c *compiler) ipv6Reject(extra ...obj) obj {
+	sub := []any{obj{"ip_version": 6}, obj{"ip_is_private": true, "invert": true}}
+	for _, e := range extra {
+		sub = append(sub, e)
+	}
+	// Linker's own connections: only enhanced mode names the process
+	// (find_process); through the proxy port they are never captured.
+	if c.r.TUN && len(c.opt.Self) > 0 {
+		sub = append(sub, obj{"process_path": append([]string(nil), c.opt.Self...), "invert": true})
+	}
+	if c.r.GatewayOn() && len(c.r.Gateway.ExcludeMAC) > 0 {
+		sub = append(sub, obj{"source_mac_address": c.r.Gateway.ExcludeMAC, "invert": true})
+	}
+	return obj{"type": "logical", "mode": "and", "rules": sub, "action": "reject"}
+}
+
 // ipv6Off: IPv6 is turned off here. The phone apps have no IPv6 switch,
 // so ipv6: false (from a restored backup, say) does not apply there.
 func (c *compiler) ipv6Off() bool { return c.r.IPv6Off() && !c.mobile() }
@@ -2003,4 +2734,107 @@ func dropMixedULA(cond any, lookup obj) obj {
 	lookup["rules"] = append(parts, obj{"ip_cidr": nonPublicIPv6}, obj{"ip_cidr": publicIPv4})
 	lookup["action"], lookup["strategy"] = "resolve", "ipv4_only"
 	return lookup
+}
+
+// proxyServerDNS says the config has a resolver of its own for lines'
+// server names (dns.proxy_server). The system resolver is left to
+// dns.direct in enhanced mode, where asking it would loop back into the
+// core.
+func (c *compiler) proxyServerDNS() bool {
+	ps := c.r.DNS.ProxyServer
+	if len(ps) == 0 {
+		return false
+	}
+	local := ps[0] == "system" || ps[0] == "local"
+	return !local || !((c.r.TUN || c.r.GatewayOn()) && !c.mobile())
+}
+
+// tailnetPrefixes are Tailscale's address ranges (CGNAT and its ULA).
+var tailnetPrefixes = []netip.Prefix{netip.MustParsePrefix("100.64.0.0/10"), netip.MustParsePrefix("fd7a:115c:a1e0::/48")}
+
+func isTailnetAddr(a netip.Addr) bool {
+	a = a.Unmap()
+	for _, p := range tailnetPrefixes {
+		if p.Contains(a) {
+			return true
+		}
+	}
+	return false
+}
+
+// tailnetLine readies d, a line's object that dials its server, when the
+// server is a tailnet address (V2EX #247). With the built-in Tailscale it
+// dials through that node (its policy, TAILNET). Without it, auto_detect_interface binds
+// every dial of the core to the physical interface, where a tailnet
+// address is unreachable: such a line dials through Tailscale instead. On
+// macOS it goes through the outbound bound to Tailscale's verified
+// interface (as tailnet DIRECT does); elsewhere it binds no interface and
+// the system's routes, Tailscale's among them, decide. A line dialled
+// through another line (a chain) is left alone, and so are phones, whose
+// VPN is the only one. A server given by name (MagicDNS, *.ts.net) is not
+// known to be on the tailnet before it is resolved, and stays as it was.
+func (c *compiler) tailnetLine(d obj) {
+	if c.mobile() || d["detour"] != nil {
+		return
+	}
+	var hosts []string
+	if host, ok := d["server"].(string); ok {
+		hosts = append(hosts, host)
+	}
+	if peers, ok := d["peers"].([]any); ok { // WireGuard
+		for _, p := range peers {
+			if host, ok := p.(obj)["address"].(string); ok {
+				hosts = append(hosts, host)
+			}
+		}
+	}
+	var addrs []netip.Addr
+	for _, host := range hosts {
+		if a, err := netip.ParseAddr(host); err == nil && isTailnetAddr(a) {
+			addrs = append(addrs, a.Unmap())
+		}
+	}
+	if len(addrs) == 0 {
+		return
+	}
+	if tag := c.tailnetTag(); tag != "" {
+		// Linker is on the tailnet itself: the line dials through that
+		// node, which needs no Tailscale app and no TUN route left out. The
+		// node's own connections never use a line, so this cannot loop.
+		if len(addrs) < len(hosts) {
+			c.warn("line %q has peers both on the tailnet and off it: it dials directly, so its peers on the tailnet are not reachable through the built-in Tailscale", d["tag"])
+			return
+		}
+		d["detour"] = tag
+		return
+	}
+	// The bound outbound refuses any other address: a WireGuard line with
+	// peers off the tailnet too binds nothing instead.
+	if c.opt.Platform == PlatformDarwin && len(addrs) == len(hosts) {
+		c.tailnetServers = append(c.tailnetServers, addrs...)
+		c.tailnetDialers = append(c.tailnetDialers, d)
+		return
+	}
+	if c.opt.NoUnboundDial {
+		c.warnOnce("tailnet-lines", "lines whose server is a Tailscale address stay on the physical network until the Linker Helper is updated, and may not connect")
+		return
+	}
+	c.tailnetServers = append(c.tailnetServers, addrs...)
+	// Binding the unspecified address turns sing-box's default interface
+	// binding off for this line and nothing else.
+	if addrs[0].Is4() {
+		d["inet4_bind_address"] = "0.0.0.0"
+	} else {
+		d["inet6_bind_address"] = "::"
+	}
+}
+
+// blockedAppPatterns matches the programs of the apps blocked when Linker
+// is off: every path in each app's install folder.
+func blockedAppPatterns(p *profile.Profile) []string {
+	var out []string
+	for _, b := range p.AppBlock {
+		out = append(out, appblock.PathPattern(appblock.Folder(b.Path)))
+	}
+	return out
 }

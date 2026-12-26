@@ -1,9 +1,9 @@
 import { changeText } from "../errors";
 import { useEffect, useState } from "react";
 import { ArrowDown, ArrowRight, ArrowUp, ClipboardPaste, Globe2, Loader2, Power, Rss, Search, Zap } from "lucide-react";
-import { api, type Change, type Explanation, type Traffic } from "../api";
+import { api, proxyFailure, type Change, type Explanation, type Traffic } from "../api";
 import { goTo, useApp } from "../state";
-import { useT } from "../i18n";
+import { chain, useT } from "../i18n";
 import { Spark } from "../components/Spark";
 import { speed, bytes } from "../format";
 import { Latency, PageHeader, Segmented, Switch, useToast } from "../components/ui";
@@ -35,6 +35,8 @@ export default function Overview() {
       const ch = await fn();
       toast.ok(changeText(ch, t));
       ch.warnings?.forEach((w) => toast.fail(w));
+      const why = proxyFailure(ch);
+      if (why) toast.fail(why);
     } catch (e) {
       toast.fail(e);
     } finally {
@@ -52,7 +54,7 @@ export default function Overview() {
           {/* Power, mode, speed */}
           <section className="card relative overflow-hidden p-5">
             <div
-              className={`pointer-events-none absolute -right-16 -top-16 h-56 w-56 rounded-full blur-3xl transition-colors duration-700 ${
+              className={`pointer-events-none absolute -end-16 -top-16 h-56 w-56 rounded-full blur-3xl transition-colors duration-700 ${
                 status.running ? "bg-accent/15" : "bg-fg/5"
               }`}
             />
@@ -98,11 +100,11 @@ export default function Overview() {
                 <span className="hidden text-[12px] text-muted xl:inline">{t(`ov.mode.${status.mode}.hint`)}</span>
               </div>
               {server ? (
-                <button className="max-w-[300px] text-right text-[12px] leading-snug text-muted hover:text-fg" onClick={() => goTo("devices")} data-server-proxy>
+                <button className="max-w-[300px] text-end text-[12px] leading-snug text-muted hover:text-fg" onClick={() => goTo("devices")} data-server-proxy>
                   {t("ov.server")}
                 </button>
               ) : (
-                <label className="flex items-center gap-2.5" title={spUnsupported ? undefined : t("ov.sysproxy.hint")}>
+                <label className="-mx-2 flex items-center gap-2.5 rounded-lg px-2 py-1" title={spUnsupported ? undefined : t("ov.sysproxy.hint")} data-anchor="sysproxy">
                   <span className="text-[13px]">{t("ov.sysproxy")}</span>
                   {spUnsupported && <span className="max-w-[260px] text-[11.5px] leading-snug text-muted">{t("ov.sysproxyNA", { addr: status.listen })}</span>}
                   <Switch label={t("ov.sysproxy")} on={!!sp?.enabled && status.running} disabled={spUnsupported} onChange={(v) => act(() => api.systemProxy(v))} />
@@ -132,15 +134,15 @@ export default function Overview() {
                 return (
                   <button
                     key={g.name}
-                    onClick={() => goTo("locations:groups")}
-                    className="card flex items-center gap-3 p-3.5 text-left transition-shadow hover:shadow-[0_0_0_1px_rgb(var(--accent)/0.5)]"
+                    onClick={() => goTo("policies")}
+                    className="card flex items-center gap-3 p-3.5 text-start transition-shadow hover:shadow-[0_0_0_1px_rgb(var(--accent)/0.5)]"
                   >
                     <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-accent/10 text-accent-ink">
                       <Globe2 size={17} />
                     </div>
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-2">
-                        <span className="truncate font-medium">{g.name}</span>
+                        <span dir="auto" className="truncate font-medium">{g.name}</span>
                         <span className="rounded bg-fg/5 px-1.5 py-px text-[10px] text-muted">{t(
                           g.type === "url-test"
                             ? "group.url-test"
@@ -155,7 +157,7 @@ export default function Overview() {
                       </div>
                       <div className="mt-0.5 flex items-center gap-1 truncate text-[12px] text-muted">
                         <ArrowRight size={11} className="shrink-0" />
-                        <span className="truncate">{g.now && g.now !== g.selected ? `${g.selected} → ${g.now}` : g.selected}</span>
+                        <span className="truncate">{g.now && g.now !== g.selected ? chain([g.selected, g.now]) : g.selected}</span>
                       </div>
                     </div>
                     {testing.has(g.name) ? <Loader2 size={13} className="animate-spin text-muted" /> : <Latency ms={d?.ms} error={d?.error} code={d?.error_code} />}
@@ -180,7 +182,7 @@ function Speed({ traffic }: { traffic: Traffic }) {
       <Stat icon={<ArrowDown size={13} />} tone="text-accent" label={t("ov.download")} value={speed(traffic.down_bps)} sub={bytes(traffic.down_total)} />
       <div className="min-w-0">
         <Spark history={traffic.history} />
-        <div className="mt-1 text-right text-[11px] text-muted">
+        <div className="mt-1 text-end text-[11px] text-muted">
           {traffic.connections} {t("ov.connections")}
         </div>
       </div>

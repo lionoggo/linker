@@ -23,12 +23,14 @@
         <item quantity="other">Choose apps (%1$d selected)</item>
     </plurals>
     <string name="per_app_search">Search apps</string>
+    <string name="per_app_show_system">Show system apps</string>
+    <string name="per_app_system">System</string>
     <string name="channel_alerts">Alerts</string>
     <string name="auto_title">Connect automatically</string>
     <string name="auto_start">Connect at startup</string>
     <string name="auto_start_hint">If Linker was connected, connect again after the phone restarts or Linker updates.</string>
     <string name="always_on_title">Always-on VPN</string>
-    <string name="always_on_body">Android keeps Linker connected: it starts with the phone and reconnects if it stops. Turn it on in the system’s VPN settings, under Linker.</string>
+    <string name="always_on_body">Android keeps Linker connected: it starts with the phone and reconnects if it stops. Turn it on in the system\'s VPN settings, under Linker.</string>
     <string name="always_on_on">Always-on VPN is on.</string>
     <string name="always_on_off">Always-on VPN is off.</string>
     <string name="always_on_lockdown">Always-on VPN is on and blocks connections without VPN: while Linker is disconnected, apps have no internet.</string>
@@ -40,7 +42,7 @@
     <string name="onb_clip_title">Add what you copied</string>
     <string name="onb_clip_body">A subscription address, share links or a config you copied.</string>
     <string name="onb_clip_empty">Nothing copied: copy a subscription address or share links first.</string>
-    <string name="onb_vpn_once">Android asks once to allow Linker’s VPN.</string>
+    <string name="onb_vpn_once">Android asks once to allow Linker\'s VPN.</string>
     <string name="onb_pick_other">Pick another line</string>
     <string name="widget_description">On or off, the line in use, and a switch.</string>
     <string name="rules_search">Search rules</string>
@@ -51,4 +53,12 @@
     <string name="shortcut_mode_rule">Rule mode</string>
     <string name="shortcut_mode_global">Global mode</string>
     <string name="shortcut_mode_direct">Direct mode</string>
+    <!-- Scanning a QR code: a subscription address or share links. -->
+    <string name="scan_qr">Scan QR code</string>
+    <string name="scan_hint">Point the camera at the QR code of a subscription or a line.</string>
+    <string name="scan_camera_needed">Linker needs the camera to scan a QR code. Nothing is recorded or sent anywhere.</string>
+    <string name="scan_allow">Allow camera</string>
+    <string name="scan_open_settings">Open settings</string>
+    <string name="scan_no_camera">This phone has no camera Linker can use.</string>
+    <string name="scan_not_linker">This QR code holds no subscription address or line.</string>
 </resources>

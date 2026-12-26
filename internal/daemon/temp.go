@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"fmt"
 	"slices"
 	"sort"
 	"strconv"
@@ -144,6 +145,30 @@ func (s *Service) applyLayers(sm summary, dry bool) (api.Change, error) {
 
 // layerFixup rebuilds the layer view after the layers were put back.
 func (s *Service) layerFixup() { s.withLayers(s.withOverlayMode(s.prof)) }
+
+// layerFixupIfStale is layerFixup, unless the last withLayers was such a
+// fixup of the same profile, mode, layers and modules. Sites reads the
+// layers on every call, and laying them over a large profile takes tens of
+// milliseconds per module (#206). Callers hold s.mu.
+func (s *Service) layerFixupIfStale() {
+	key := s.layerKey()
+	if s.fixedFor == key {
+		return
+	}
+	s.layerFixup()
+	s.fixedFor = key
+}
+
+// layerKey sums up what layerFixup depends on besides time: the profile,
+// its mode, the temporary layers and each module (state and loaded rules).
+func (s *Service) layerKey() string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "%s|%s|%d", s.rev, s.effectiveMode(s.prof), len(s.st.Layers))
+	for _, m := range s.st.Modules {
+		fmt.Fprintf(&b, "|%s,%t,%s,%d,%p", m.Name, m.Enabled, m.Via, m.Updated.UnixNano(), s.mods[m.Name])
+	}
+	return b.String()
+}
 
 // withOverlayMode is p with the network policy's mode only.
 func (s *Service) withOverlayMode(p *profile.Profile) *profile.Profile {

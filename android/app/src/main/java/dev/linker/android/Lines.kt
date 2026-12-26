@@ -89,3 +89,34 @@ fun regionChips(counts: Map<String, Int>, chosen: String, top: Int = 5): Pair<Li
 const val ALL = "all"
 const val UNKNOWN_REGION = "?"
 const val MANUAL_SOURCE = "manual"
+
+/** The list is at its very top: a page just opened, not one come back to. */
+fun atTop(firstIndex: Int, firstOffset: Int): Boolean = firstIndex == 0 && firstOffset == 0
+
+/**
+ * [text], or when it does not fit, its start and its end with "…" for the
+ * middle, as long as fits: line names often share a long start, and the end
+ * tells them apart (V2EX #346). Never cuts inside a character.
+ */
+fun cutMiddle(text: String, fits: (String) -> Boolean): String {
+    if (fits(text)) return text
+    val at = java.text.BreakIterator.getCharacterInstance().run {
+        setText(text)
+        generateSequence(first()) { next() }.takeWhile { it != java.text.BreakIterator.DONE }.toList()
+    }
+    // Keeps n characters, the odd one at the end.
+    fun cut(n: Int) = text.substring(0, at[n / 2]).trimEnd() + "…" + text.substring(at[at.lastIndex - (n - n / 2)]).trimStart()
+    var best = 0
+    var low = 1
+    var high = at.lastIndex - 1
+    while (low <= high) {
+        val n = (low + high) / 2
+        if (fits(cut(n))) {
+            best = n
+            low = n + 1
+        } else {
+            high = n - 1
+        }
+    }
+    return cut(best)
+}

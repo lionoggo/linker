@@ -2,12 +2,12 @@ package singbox
 
 import (
 	"errors"
+	"github.com/chenhg5/linker/internal/core"
 	"net"
 	"net/netip"
 	"slices"
 	"strings"
 
-	"github.com/chenhg5/linker/internal/compile"
 	"github.com/chenhg5/linker/internal/netaudit"
 )
 
@@ -24,7 +24,7 @@ func validateTailscaleDNSInterface(route string, iface net.Interface, addresses 
 			netip.MustParsePrefix("fd7a:115c:a1e0::/48").Contains(a) {
 			tailnetAddress = true
 		}
-		if a == netip.MustParseAddr(compile.TUNIPv4Address) || a == netip.MustParseAddr(compile.TUNIPv6Address) {
+		if a == netip.MustParseAddr(core.TUNIPv4Address) || a == netip.MustParseAddr(core.TUNIPv6Address) {
 			return errors.New("Tailscale DNS route points to Linker's interface")
 		}
 	}

@@ -19,6 +19,7 @@ dns:
     - {match: "RULE-SET:corp", server: 10.0.0.53}
     - {match: corp.example, server: 10.0.0.53}
     - {match: x.example, server: remote}
+    - {match: "WILDCARD:*.wild.test", server: 10.0.0.54}
 rule_sets:
   - {name: corp, url: "https://example.com/corp.list", format: list}
 proxies:
@@ -48,6 +49,8 @@ func TestExplainDNS(t *testing.T) {
 		{plain, "www.example.org", "A", DNSStepDirect, "direct", "223.5.5.5", false},
 		{plain, "old.test", "A", DNSStepFinal, "remote", "go to new.test", false},
 		{plain, "other.test", "A", DNSStepFinal, "remote", "1.1.1.1", false},
+		{plain, "a.wild.test", "A", DNSStepPolicy, "10.0.0.54", "WILDCARD:*.wild.test", false},
+		{plain, "a.b.wild.test", "A", DNSStepFinal, "remote", "", false}, // * is one label
 		{tun, "router.lan", "A", DNSStepHosts, "hosts", "192.168.1.1", false},
 		{tun, "old.test", "A", DNSStepAlias, "fake-ip", "new.test", true},
 		{tun, "corp.example", "A", DNSStepPolicy, "10.0.0.53", "", false},
@@ -125,6 +128,28 @@ func TestExplainDNSIPv6Off(t *testing.T) {
 		}
 		if strings.Contains(strings.Join(ex.Hosts, " "), "2606:") {
 			t.Errorf("%s lists a public address the core leaves out: %v", c.name, ex.Hosts)
+		}
+	}
+}
+
+// A remote resolver asked directly (dns.remote_detour direct, or one on
+// this computer) is explained without a policy it goes through.
+func TestExplainDNSRemoteDirect(t *testing.T) {
+	for _, c := range []struct {
+		name, from, to string
+		via            string
+	}{
+		{"default", "", "", "Proxy"},
+		{"direct", "  remote: [https://1.1.1.1/dns-query]\n", "  remote: [https://1.1.1.1/dns-query]\n  remote_detour: direct\n", ""},
+		{"loopback", "https://1.1.1.1/dns-query", "127.0.0.1:5335", ""},
+	} {
+		r := resolved(t, strings.Replace(dnsBase, c.from, c.to, 1))
+		ex, err := ExplainDNS(r, "other.test", "A")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ex.Step != DNSStepFinal || ex.Server != "remote" || ex.Via != c.via {
+			t.Errorf("%s: %+v, want via %q", c.name, ex, c.via)
 		}
 	}
 }

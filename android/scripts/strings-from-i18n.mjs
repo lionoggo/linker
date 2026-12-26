@@ -19,7 +19,6 @@ const KEYS = {
   "home.notConnected": "not_connected",
   "home.connect": "connect",
   "home.disconnect": "disconnect",
-  "home.tapToConnect": "tap_to_connect",
   "home.using": "home_using",
   "home.usingDirect": "home_using_direct",
   "home.usingUnknown": "home_using_unknown",
@@ -35,6 +34,72 @@ const KEYS = {
   "home.noLine": "home_no_line",
   "home.noLineHint": "home_no_line_hint",
   "home.welcome": "home_welcome",
+  "home.how": "home_how",
+  "home.turnOn": "home_turn_on",
+  "home.turnOff": "home_turn_off",
+  "page.loading": "page_loading",
+  "page.loadFailed": "page_load_failed",
+  "page.retry": "page_retry",
+  "nav.advanced": "nav_advanced",
+  "home.paused": "home_paused",
+  "home.fastest": "home_fastest",
+  "home.fastestEmpty": "home_fastest_empty",
+  "home.welcomeHint": "home_welcome_hint",
+  // Apps: each app's route (web/src/pages/Apps.tsx).
+  "nav.apps": "nav_apps",
+  "apps.title": "apps_title",
+  "apps.subtitle": "apps_subtitle",
+  "apps.follow": "apps_follow",
+  "apps.fastest": "apps_fastest",
+  "apps.country": "apps_country",
+  "apps.direct": "apps_direct",
+  "apps.pickCountry": "apps_pick_country",
+  "apps.pickLine": "apps_pick_line",
+  "apps.now": "apps_now",
+  "apps.viaDirect": "apps_via_direct",
+  "apps.empty": "apps_empty",
+  "apps.emptyOn": "apps_empty_on",
+  "apps.emptyOff": "apps_empty_off",
+  "apps.modeNotice.global": "apps_mode_global",
+  "apps.modeNotice.direct": "apps_mode_direct",
+  "apps.backToRule": "apps_back_to_rule",
+  "apps.backToRuleDone": "apps_back_to_rule_done",
+  "apps.set.follow": "apps_set_follow",
+  "apps.set.auto": "apps_set_auto",
+  "apps.set.country": "apps_set_country",
+  "apps.set.direct": "apps_set_direct",
+  // Data usage (web/src/pages/Stats.tsx).
+  "stats.title": "stats_title",
+  "stats.today": "stats_today",
+  "stats.thisMonth": "stats_this_month",
+  "stats.downUp": "stats_down_up",
+  "stats.perDay": "stats_per_day",
+  "stats.byApp": "stats_by_app",
+  "stats.byLine": "stats_by_line",
+  "stats.yesterday": "stats_yesterday",
+  "stats.perHour": "stats_per_hour",
+  "stats.all": "stats_all",
+  "stats.other": "stats_other",
+  "stats.showAll": "stats_show_all",
+  "stats.ranking": "stats_ranking",
+  "stats.perMonth": "stats_per_month",
+  "stats.month": "stats_month",
+  "stats.total": "stats_total",
+  "stats.none": "stats_none",
+  "stats.empty": "stats_empty",
+  "stats.emptyHint": "stats_empty_hint",
+  // Settings → Appearance (docs/appearance.md).
+  "set.theme": "set_theme",
+  "set.theme.system": "set_theme_system",
+  "set.theme.light": "set_theme_light",
+  "set.theme.dark": "set_theme_dark",
+  "set.accent": "set_accent",
+  "set.accent.hint": "set_accent_hint",
+  "set.accent.mist": "set_accent_mist",
+  "set.accent.sage": "set_accent_sage",
+  "set.accent.mint": "set_accent_mint",
+  "set.accent.clay": "set_accent_clay",
+  "set.accent.mono": "set_accent_mono",
   "home.welcomeBody": "home_welcome_body",
   "ov.upload": "upload",
   "ov.download": "download",
@@ -42,6 +107,11 @@ const KEYS = {
   "q.ok": "quality_ok",
   "q.slow": "quality_slow",
   "q.down": "quality_down",
+  "q.timeout": "quality_timeout",
+  "reason.delay.refused": "delay_refused",
+  "reason.delay.dns": "delay_dns",
+  "reason.delay.tls": "delay_tls",
+  "reason.delay.closed": "delay_closed",
   "net.ms": "latency_ms",
   "home.all": "all",
   "loc.subtitle": "lines_subtitle",
@@ -86,6 +156,13 @@ const KEYS = {
   "loc.autoUsing": "lines_auto_using",
   "loc.exitNow": "lines_exit_now",
   "loc.autoBody": "lines_auto_body",
+  "loc.autoAdd": "lines_auto_add",
+  "loc.autoAddLabel": "lines_auto_add_label",
+  "loc.autoName": "lines_auto_name",
+  "loc.autoAdded": "lines_auto_added",
+  "loc.lostTitle": "lines_lost_title",
+  "loc.lostBody": "lines_lost_body",
+  "loc.lostAction": "lines_lost_action",
   "loc.noMatch": "lines_no_match",
   "loc.notTested": "lines_not_tested",
   "loc.clear": "lines_clear",
@@ -182,6 +259,11 @@ const KEYS = {
   "pol.detailMs": "pol_detail_ms",
   "pol.detailNoMs": "pol_detail_no_ms",
   "pol.lastSwitch": "pol_last_switch",
+  "pol.firstPick": "pol_first_pick",
+  "pol.firstHealth": "pol_first_health",
+  "pol.firstConnect": "pol_first_connect",
+  "pol.switchTested": "pol_switch_tested",
+  "pol.switchSpeedTest": "pol_switch_speed_test",
   "pol.switchBetter": "pol_switch_better",
   "pol.switchDownCheck": "pol_switch_down_check",
   "pol.switchDown": "pol_switch_down",
@@ -257,6 +339,9 @@ const PLURALS = {
   "sub.nodesResult": ["sub_nodes_result", "n"],
   "sub.line": ["sub_line", "nodes"],
   "loc.testN": ["loc_test_n", "n"],
+  "apps.nodes": ["apps_nodes", "n"],
+  "stats.days": ["stats_days", "n"],
+  "stats.inRange": ["stats_in_range", "n"],
   "pol.members": ["pol_members", "n"],
   "pol.shown": ["pol_shown", "total"],
   "pol.downFailures": ["pol_down_failures", "n"],
@@ -351,6 +436,22 @@ function escape(s) {
 const check = process.argv.includes("--check");
 let stale = false;
 const enWords = dict(DICTS[0].start);
+// The AI assistant's screen (docs/assistant.md) uses every asst.* text and
+// the assistant's reason and change codes, named by key: asst.card.apply
+// is asst_card_apply, reason.assistant.key_invalid reason_assistant_key_invalid.
+const resName = (k) => k.replace(/([A-Z]+)([A-Z][a-z])/g, "$1_$2").replace(/([a-z])([A-Z])/g, "$1_$2").replace(/[.\-]/g, "_").toLowerCase();
+KEYS["ag.title"] = "ag_title";
+for (const k of Object.keys(enWords)) {
+  // What a change did (chg.*), for the assistant's applied cards; the few
+  // with a plural other than {n} stay the daemon's words.
+  if (k.startsWith("chg.") && !/, plural/.test(enWords[k])) {
+    KEYS[k] = resName(k);
+    continue;
+  }
+  if (!(k.startsWith("asst.") || k.startsWith("reason.assistant.") || k.startsWith("chg.assistant."))) continue;
+  if (/\{n, plural/.test(enWords[k])) PLURALS[k] = [resName(k), "n"];
+  else KEYS[k] = resName(k);
+}
 for (const d of DICTS) {
   const words = dict(d.start);
   let xml = '<?xml version="1.0" encoding="utf-8"?>\n';
@@ -370,6 +471,15 @@ for (const d of DICTS) {
   for (const [key, res] of Object.entries(ICU)) {
     if (!(key in words)) throw new Error(`i18n.tsx (${d.name}): no ${key}`);
     xml += `    <string name="${res}" formatted="false">${escape(words[key])}</string>\n`;
+  }
+  // A proposal card's title (asst.will.*, chg.*) is filled from the
+  // proposal's named arguments: the names, in %1$s, %2$s order, go with it.
+  if (d === DICTS[0]) {
+    for (const [key, res] of Object.entries(KEYS)) {
+      if ((key.startsWith("asst.will.") || key.startsWith("chg.")) && names(enWords[key]).length) {
+        xml += `    <string name="${res}__args" translatable="false">${names(enWords[key]).join(",")}</string>\n`;
+      }
+    }
   }
   xml += "</resources>\n";
   const file = join(root, "android/app/src/main/res", d.dir, "strings_shared.xml");

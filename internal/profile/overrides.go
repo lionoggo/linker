@@ -183,14 +183,19 @@ var patchFields = map[string][]string{
 	"udp_relay_mode":              {node.TypeTUIC},
 	"zero_rtt":                    {node.TypeTUIC},
 	"heartbeat":                   {node.TypeTUIC},
+	"security":                    {node.TypeVMess},
 	"idle_session_check_interval": {node.TypeAnyTLS},
 	"idle_session_timeout":        {node.TypeAnyTLS},
 	"min_idle_session":            {node.TypeAnyTLS},
 }
 
+// vmessCiphers are the VMess ciphers the core knows, for a patch's
+// security.
+var vmessCiphers = []string{"auto", "aes-128-gcm", "chacha20-poly1305", "aes-128-cfb", "none", "zero"}
+
 // secretFields are refused by name with a clearer message than "unknown".
 var secretFields = []string{"password", "uuid", "private_key", "private_key_passphrase", "obfs_password",
-	"pre_shared_key", "server", "port", "username", "method", "type", "name"}
+	"pre_shared_key", "header_protection_key", "server", "port", "username", "method", "type", "name"}
 
 // PatchFields lists the fields a node patch may set, sorted.
 func PatchFields() []string {
@@ -277,6 +282,11 @@ func checkPatchValue(key string, v any) error {
 		if s, ok = asString(v); ok && s != "" && !slices.Contains(node.Fingerprints, s) {
 			return fmt.Errorf("tls.fingerprint %q: want one of %s", s, strings.Join(node.Fingerprints, ", "))
 		}
+	case "security":
+		var s string
+		if s, ok = asString(v); ok && !slices.Contains(vmessCiphers, s) {
+			return fmt.Errorf("security %q: want one of %s", s, strings.Join(vmessCiphers, ", "))
+		}
 	default:
 		_, ok = asString(v)
 	}
@@ -351,6 +361,8 @@ func applyPatch(n *node.Node, set map[string]any) (skipped []string) {
 			n.ZeroRTT, _ = asBool(v)
 		case "heartbeat":
 			n.Heartbeat, _ = asString(v)
+		case "security":
+			n.Security, _ = asString(v)
 		case "idle_session_check_interval":
 			n.IdleSessionCheckInterval, _ = asString(v)
 		case "idle_session_timeout":
@@ -529,6 +541,9 @@ func RuleKey(line string) string {
 // IsDeviceRule is a rule for one device: SRC-IP-CIDR of a single address.
 // Device rules always come first.
 func IsDeviceRule(r Rule) bool {
+	if r.Type == RuleSrcMAC {
+		return true
+	}
 	if r.Type != RuleSrcIPCIDR {
 		return false
 	}

@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/chenhg5/linker/internal/api"
+	"github.com/chenhg5/linker/internal/version"
 )
 
 // Endpoint is how clients find and authenticate to a running daemon. It is
@@ -87,6 +88,7 @@ func routes(s *Service) http.Handler {
 			writeJSON(w, http.StatusOK, v)
 		})
 	}
+	assistantRoutes(s, h)
 	h("GET /v1/net/audit", func(r *http.Request) (any, error) {
 		v := r.URL.Query().Get("redact")
 		if v != "" && v != "true" && v != "false" {
@@ -105,6 +107,15 @@ func routes(s *Service) http.Handler {
 	// The desktop app answers /v1/app itself ({"app": true}, before this
 	// handler): here, a daemon outside the app says so.
 	h("GET /v1/app", func(r *http.Request) (any, error) { return appInfo(s, false), nil })
+	// The web address answers this path itself (refused there): only a
+	// holder of the API token makes sign-in links.
+	h("POST /v1/web/login-link", func(r *http.Request) (any, error) {
+		var req api.WebLoginLinkRequest
+		if err := decode(r, &req); err != nil {
+			return nil, err
+		}
+		return s.WebLoginLink(req), nil
+	})
 	h("POST /v1/core/start", func(r *http.Request) (any, error) {
 		var req api.StartRequest
 		if err := decode(r, &req); err != nil {
@@ -222,6 +233,16 @@ func routes(s *Service) http.Handler {
 			return nil, err
 		}
 		return s.ImportNodes(req)
+	})
+	h("GET /v1/nodes/duplicates", func(r *http.Request) (any, error) {
+		return s.DuplicateLines()
+	})
+	h("POST /v1/nodes/duplicates/remove", func(r *http.Request) (any, error) {
+		var req api.DuplicateRemove
+		if err := decode(r, &req); err != nil {
+			return nil, err
+		}
+		return s.RemoveDuplicateLines(req)
 	})
 	h("POST /v1/nodes/remove", func(r *http.Request) (any, error) {
 		var req api.NamesRequest
@@ -394,6 +415,13 @@ func routes(s *Service) http.Handler {
 		return s.SetLinesFrom(req)
 	})
 	h("POST /v1/update/cancel", func(r *http.Request) (any, error) { return s.CancelUpdateDownload(r.Context()), nil })
+	h("POST /v1/update/dismiss", func(r *http.Request) (any, error) {
+		var req api.UpdateDismiss
+		if err := decode(r, &req); err != nil {
+			return nil, err
+		}
+		return s.DismissUpdate(r.Context(), req)
+	})
 	h("POST /v1/tun", func(r *http.Request) (any, error) {
 		var req api.TUNRequest
 		if err := decode(r, &req); err != nil {
@@ -401,8 +429,24 @@ func routes(s *Service) http.Handler {
 		}
 		return s.SetTUN(req)
 	})
+	h("POST /v1/app/show", func(r *http.Request) (any, error) {
+		var req api.AppShowRequest
+		if err := decode(r, &req); err != nil {
+			return nil, err
+		}
+		if !s.ShowApp(req.Args) {
+			return nil, errorf(api.CodeUnsupported, "open the Linker app instead", "this Linker has no window (the CLI daemon)")
+		}
+		return map[string]bool{"shown": true}, nil
+	})
 	h("POST /v1/helper/install", func(r *http.Request) (any, error) {
 		if err := s.InstallHelper(); err != nil {
+			return nil, err
+		}
+		return s.Status(), nil
+	})
+	h("POST /v1/helper/approve", func(r *http.Request) (any, error) {
+		if err := s.OpenHelperApproval(); err != nil {
 			return nil, err
 		}
 		return s.Status(), nil
@@ -470,6 +514,28 @@ func routes(s *Service) http.Handler {
 		}
 		return s.SetVia(req)
 	})
+	h("GET /v1/appblock", func(r *http.Request) (any, error) { return s.AppBlockStatus(), nil })
+	h("POST /v1/appblock", func(r *http.Request) (any, error) {
+		var req api.AppBlockRequest
+		if err := decode(r, &req); err != nil {
+			return nil, err
+		}
+		return s.BlockApp(req)
+	})
+	h("POST /v1/appblock/sync", func(r *http.Request) (any, error) {
+		var req api.AppBlockSync
+		if err := decode(r, &req); err != nil {
+			return nil, err
+		}
+		return s.SyncAppBlock(req)
+	})
+	h("POST /v1/appblock/clear", func(r *http.Request) (any, error) {
+		var req api.AppBlockSync
+		if err := decode(r, &req); err != nil {
+			return nil, err
+		}
+		return s.ClearAppBlock(req)
+	})
 	h("POST /v1/apps/route", func(r *http.Request) (any, error) {
 		var req api.AppRoute
 		if err := decode(r, &req); err != nil {
@@ -488,14 +554,19 @@ func routes(s *Service) http.Handler {
 		_, _ = w.Write(b)
 	})
 	// GET /v1/diagnostics: a report for support with no secret in it;
-	// format=zip packs it as diagnostics.json and logs.txt.
+	// format=zip packs it as diagnostics.json and logs.txt, with a heap
+	// profile (heap.pprof) for reports about memory use.
 	mux.HandleFunc("GET /v1/diagnostics", func(w http.ResponseWriter, r *http.Request) {
 		d := s.Diagnostics()
 		switch r.URL.Query().Get("format") {
 		case "", "json":
 			writeJSON(w, http.StatusOK, d)
 		case "zip":
-			b, err := DiagnosticsZip(d)
+			var extra []ZipFile
+			if h := heapProfile(); len(h) > 0 {
+				extra = append(extra, ZipFile{Name: "heap.pprof", Body: h})
+			}
+			b, err := DiagnosticsZip(d, extra...)
 			if err != nil {
 				writeError(w, err)
 				return
@@ -507,6 +578,18 @@ func routes(s *Service) http.Handler {
 		default:
 			writeError(w, errorf(api.CodeBadRequest, "format is json or zip", "unknown format %q", r.URL.Query().Get("format")))
 		}
+	})
+	// GET /v1/diagnostics/profile?seconds=N: a CPU profile and the
+	// goroutine stacks, for a report about high CPU use or a hang.
+	h("GET /v1/diagnostics/profile", func(r *http.Request) (any, error) {
+		n := 0
+		if v := r.URL.Query().Get("seconds"); v != "" {
+			var err error
+			if n, err = strconv.Atoi(v); err != nil || n < 1 {
+				return nil, errorf(api.CodeBadRequest, fmt.Sprintf("use 1 to %d seconds", ProfileMax), "bad seconds %q", v)
+			}
+		}
+		return s.Profile(r.Context(), n)
 	})
 	// GET /v1/logs: the latest lines; with follow=true, new lines as
 	// newline-delimited JSON until the client goes away.
@@ -561,8 +644,23 @@ func routes(s *Service) http.Handler {
 	})
 	h("GET /v1/connections", func(r *http.Request) (any, error) { return s.Connections() })
 	h("GET /v1/requests", func(r *http.Request) (any, error) { return s.Requests(r.URL.Query()) })
+	h("GET /v1/requests/apps", func(r *http.Request) (any, error) { return s.RequestApps(r.URL.Query()) })
 	h("GET /v1/devices", func(r *http.Request) (any, error) { return s.Devices() })
-	h("GET /v1/lan", func(r *http.Request) (any, error) { return s.LAN() })
+	h("GET /v1/lan", func(r *http.Request) (any, error) { return s.LAN(r.URL.Query().Get("secrets") == "true") })
+	h("POST /v1/lan/gateway/power", func(r *http.Request) (any, error) {
+		var q api.GatewayPowerSet
+		if err := decode(r, &q); err != nil {
+			return nil, err
+		}
+		return s.SetGatewayPower(q)
+	})
+	h("POST /v1/lan/gateway", func(r *http.Request) (any, error) {
+		var req api.DesktopGatewaySet
+		if err := decode(r, &req); err != nil {
+			return nil, err
+		}
+		return s.SetLANGateway(req)
+	})
 	h("POST /v1/gateway", func(r *http.Request) (any, error) {
 		var req api.GatewaySet
 		if err := decode(r, &req); err != nil {
@@ -576,6 +674,13 @@ func routes(s *Service) http.Handler {
 			return nil, err
 		}
 		return s.RouteDevice(req)
+	})
+	h("POST /v1/devices/name", func(r *http.Request) (any, error) {
+		var req api.DeviceName
+		if err := decode(r, &req); err != nil {
+			return nil, err
+		}
+		return s.NameDevice(req)
 	})
 	h("GET /v1/stats", func(r *http.Request) (any, error) { return s.Usage(r.URL.Query()) })
 	h("GET /v1/stats/series", func(r *http.Request) (any, error) { return s.UsageSeries(r.URL.Query()) })
@@ -595,6 +700,7 @@ func routes(s *Service) http.Handler {
 		return s.CloseConnections(req)
 	})
 	h("GET /v1/groups", func(r *http.Request) (any, error) { return s.Groups() })
+	h("GET /v1/groups/config", func(r *http.Request) (any, error) { return s.GroupConfig(), nil })
 	h("POST /v1/groups/set", func(r *http.Request) (any, error) {
 		var req api.GroupSet
 		if err := decode(r, &req); err != nil {
@@ -609,12 +715,51 @@ func routes(s *Service) http.Handler {
 		}
 		return s.ProbeGroup(r.Context(), req)
 	})
+	h("POST /v1/groups/add-auto", func(r *http.Request) (any, error) {
+		var req api.GroupAddAuto
+		if err := decode(r, &req); err != nil {
+			return nil, err
+		}
+		return s.AddAutoGroup(req)
+	})
 	h("POST /v1/groups/remove", func(r *http.Request) (any, error) {
 		var req api.GroupRemove
 		if err := decode(r, &req); err != nil {
 			return nil, err
 		}
 		return s.RemoveGroup(req)
+	})
+	h("GET /v1/listeners", func(r *http.Request) (any, error) {
+		return s.Listeners(r.URL.Query().Get("secrets") == "true"), nil
+	})
+	h("POST /v1/listeners/set", func(r *http.Request) (any, error) {
+		var req api.ListenerSet
+		if err := decode(r, &req); err != nil {
+			return nil, err
+		}
+		return s.SetListener(req)
+	})
+	h("POST /v1/listeners/remove", func(r *http.Request) (any, error) {
+		var req api.ListenerRemove
+		if err := decode(r, &req); err != nil {
+			return nil, err
+		}
+		return s.RemoveListener(req)
+	})
+	h("GET /v1/sub-rules", func(r *http.Request) (any, error) { return s.SubRuleTables(), nil })
+	h("POST /v1/sub-rules/set", func(r *http.Request) (any, error) {
+		var req api.SubRuleSet
+		if err := decode(r, &req); err != nil {
+			return nil, err
+		}
+		return s.SetSubRules(req)
+	})
+	h("POST /v1/sub-rules/remove", func(r *http.Request) (any, error) {
+		var req api.SubRuleRemove
+		if err := decode(r, &req); err != nil {
+			return nil, err
+		}
+		return s.RemoveSubRules(req)
 	})
 	h("GET /v1/overrides", func(r *http.Request) (any, error) {
 		return s.Overrides(r.URL.Query().Get("secrets") == "true"), nil
@@ -726,6 +871,14 @@ func routes(s *Service) http.Handler {
 			return nil, err
 		}
 		return s.Explain(r.Context(), req)
+	})
+	h("GET /v1/route/check", func(r *http.Request) (any, error) { return s.LastRouteCheck(), nil })
+	h("POST /v1/route/check", func(r *http.Request) (any, error) {
+		var req api.RouteCheckRequest
+		if err := decode(r, &req); err != nil {
+			return nil, err
+		}
+		return s.CheckRoutes(r.Context(), req)
 	})
 	h("POST /v1/dns/hosts/set", func(r *http.Request) (any, error) {
 		var req api.DNSHostSet
@@ -867,7 +1020,12 @@ func routes(s *Service) http.Handler {
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, errorf(api.CodeNotFound, "see docs/api.md", "no endpoint %s %s", r.Method, r.URL.Path))
 	})
-	return mux
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Which Linker answers: a client can tell it is older (the linker
+		// command, installed apart from the app on Windows and Linux).
+		w.Header().Set(api.VersionHeader, version.Version)
+		mux.ServeHTTP(w, r)
+	})
 }
 
 func decode(r *http.Request, v any) error {
@@ -884,10 +1042,18 @@ func decode(r *http.Request, v any) error {
 	return nil
 }
 
+// writeJSON answers with v; a value that cannot be encoded is an
+// internal error (500), never a 200 with an empty body.
 func writeJSON(w http.ResponseWriter, code int, v any) {
+	b, err := json.Marshal(v)
+	if err != nil {
+		log.Printf("linkerd: answer not encoded: %v", err)
+		code = http.StatusInternalServerError
+		b, _ = json.Marshal(&api.Error{Code: api.CodeInternal, Message: "the answer could not be encoded", Suggestion: "try again; report it if it repeats"})
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
-	_ = json.NewEncoder(w).Encode(v)
+	_, _ = w.Write(append(b, '\n'))
 }
 
 var statusForCode = map[string]int{
@@ -924,6 +1090,12 @@ type RunOptions struct {
 	// WebAddr, if set, also serves the web UI and the API there, for
 	// browsers that sign in with the web password (a router's LAN).
 	WebAddr string
+	// FallbackPort: when Addr cannot be listened on (another program holds
+	// the port, or the system reserves it), listen on a free port of the
+	// same host instead. Clients find the daemon through daemon.json, which
+	// records the address in use. Set it for the default address only: an
+	// address someone chose should fail clearly.
+	FallbackPort bool
 }
 
 // Background starts the loops a running daemon keeps going until ctx
@@ -935,11 +1107,15 @@ type RunOptions struct {
 // Shutdown stops them and waits.
 func (s *Service) Background(ctx context.Context) {
 	loops := []func(context.Context){s.SampleTraffic, s.TrackRequests, s.WatchNetwork,
-		s.PickBySpeedLoop, s.UpdateLoop, s.WatchAlerts, s.TempLoop, s.ModuleLoop, s.WatchFallback, s.AutoBackupLoop, s.LoadWebDAVSecrets}
+		s.PickBySpeedLoop, s.UpdateLoop, s.WatchAlerts, s.WatchHelper, s.WatchCore, s.WatchGatewayPower, s.WatchSystemProxy, s.TempLoop, s.ModuleLoop, s.WatchFallback, s.WatchDeviceBindings, s.AutoBackupLoop, s.LoadWebDAVSecrets, s.WatchAppBlock}
+	if !s.mobile() || s.platform == PlatformAndroid {
+		// The iPhone's VPN learns no process for a connection; Android's
+		// names the app (its package).
+		loops = append(loops, s.TrackApps)
+	}
 	if !s.mobile() {
-		// Phone VPNs learn no process for a connection; their memory
-		// is watched by the system, which ends them past a limit.
-		loops = append(loops, s.TrackApps, s.TailnetLoop, s.WatchPerformance)
+		// Phone memory is watched by the system, which ends apps past a limit.
+		loops = append(loops, s.TailnetLoop, s.WatchPerformance)
 	}
 	for _, loop := range loops {
 		s.goBackground(ctx, loop)
@@ -953,6 +1129,8 @@ func (s *Service) Background(ctx context.Context) {
 				return
 			case <-t.C:
 				s.AutoUpdate(ctx)
+			case <-s.ruleKick:
+				s.AutoUpdate(ctx) // what is due: new subscriptions, pending rule data
 			}
 		}
 	})
@@ -972,9 +1150,9 @@ func Run(ctx context.Context, s *Service, opt RunOptions) error {
 	if addr == "" {
 		addr = "127.0.0.1:9097"
 	}
-	ln, err := net.Listen("tcp", addr)
+	ln, err := listenAPI(addr, opt.FallbackPort)
 	if err != nil {
-		return fmt.Errorf("listen %s: %w (is another linker daemon running?)", addr, err)
+		return err
 	}
 	token := opt.Token
 	if token == "" {
@@ -1021,6 +1199,27 @@ func Run(ctx context.Context, s *Service, opt RunOptions) error {
 		log.Printf("linkerd: API shutdown: %v", err)
 	}
 	return s.Shutdown()
+}
+
+// listenAPI listens on addr or, with fallback, on a free port of the same
+// host when addr cannot be used. Another Linker on the same home is not
+// the cause: the instance lock (internal/instance) keeps it out before
+// this runs. Port 9097 is also Clash Verge's controller (#237), and on
+// Windows a program in WSL listening on it is forwarded by wslrelay.
+func listenAPI(addr string, fallback bool) (net.Listener, error) {
+	ln, err := net.Listen("tcp", addr)
+	if err == nil {
+		return ln, nil
+	}
+	if fallback {
+		if host, _, herr := net.SplitHostPort(addr); herr == nil {
+			if ln2, err2 := net.Listen("tcp", net.JoinHostPort(host, "0")); err2 == nil {
+				log.Printf("linkerd: cannot use %s (%v); using %s instead (recorded in daemon.json, where the CLI and agents find it)", addr, err, ln2.Addr())
+				return ln2, nil
+			}
+		}
+	}
+	return nil, fmt.Errorf("listen %s: %w (is another linker daemon running?)", addr, err)
 }
 
 // logQuery reads GET /v1/logs's parameters.

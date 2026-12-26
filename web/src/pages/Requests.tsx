@@ -1,6 +1,7 @@
 import { changeText, connFailure } from "../errors";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { Radio } from "lucide-react";
+import { Pause, Play, Radio } from "lucide-react";
+import { matchQuery, parseQuery } from "../requests";
 import { api, type Request } from "../api";
 import { useApp } from "../state";
 import { useT } from "../i18n";
@@ -9,6 +10,7 @@ import { Empty, PageHeader, PageLoad, usePoll, useToast } from "../components/ui
 import { ActiveFilters, count, FilterChips, FilterPopover, FilterSection, FilterSummary, SearchToggle, useDebounced, useStored } from "../components/filters";
 import { clock, fromHere, lineName, lineOf, RequestPanel, ruleLine, ruleText, StateMark, stateOf, Target } from "../components/RequestPanel";
 
+const recent = () => api.requests({ limit: 1000 });
 const STATES = ["all", "active", "closed", "failed"];
 const STATE_LABEL = { active: "req.active", closed: "req.closed", failed: "req.failed" } as const;
 // Rows are drawn in blocks; blocks off screen are not laid out
@@ -42,7 +44,10 @@ export default function Requests() {
   const toast = useToast();
   const running = !!status?.running;
   // The history outlives the core, so it is shown even when Linker is off.
-  const { data, error, reload } = usePoll(() => api.requests({ limit: 1000 }), 1500);
+  // Paused, the list stays as it is (no new rows, nothing moves) until
+  // resumed.
+  const [paused, setPaused] = useState(false);
+  const { data, error, reload } = usePoll(recent, 1500, paused);
   // Search and filters, remembered on this device. State is always shown;
   // app, line and rule are in the Filters popover.
   const [q, setQ] = useStored("linker.req.q", "");
@@ -65,11 +70,10 @@ export default function Requests() {
   const who = (r: Request) => r.app || deviceOf(r) || (r.source_ip && !fromHere(r.source_ip) ? r.source_ip : t("req.unknownApp"));
 
   const all = useMemo(() => data?.requests ?? [], [data]);
-  const needle = qd.trim().toLowerCase();
-  const bySearch = useMemo(
-    () => (needle ? all.filter((r) => [r.host, r.dest_ip, r.app, r.rule, ruleLine(r, rules), ...r.chain].some((v) => v?.toLowerCase().includes(needle))) : all),
-    [all, needle, rules],
-  );
+  // Every word must match; -word must not; "a phrase" is one word.
+  const terms = useMemo(() => parseQuery(qd), [qd]);
+  const needle = terms.length > 0;
+  const bySearch = useMemo(() => (needle ? all.filter((r) => matchQuery(terms, r, ruleLine(r, rules))) : all), [all, terms, needle, rules]);
   const keep = (r: Request, skip: string) =>
     (skip === "state" || state === "all" || stateOf(r) === state) &&
     (skip === "app" || app === "all" || (r.app ?? "") === app) &&
@@ -194,6 +198,9 @@ export default function Requests() {
   return (
     <>
       <PageHeader title={t("req.title")} subtitle={t("req.subtitle")}>
+        <button className="btn-ghost whitespace-nowrap" aria-pressed={paused} onClick={() => setPaused(!paused)} data-testid="req-pause">
+          {paused ? <Play size={14} /> : <Pause size={14} />} {paused ? t("req.resume") : t("req.pause")}
+        </button>
         <button className="btn-ghost whitespace-nowrap" disabled={!running || !anyActive} onClick={() => close()}>
           {t("req.closeAll")}
         </button>
@@ -229,7 +236,12 @@ export default function Requests() {
           </FilterPopover>
         </div>
         <ActiveFilters items={active} />
-        <FilterSummary active={state !== "all" || active.length > 0 || needle !== ""} onClear={clear} text={t("req.shown", { n: rows.length, total: all.length })} />
+        <FilterSummary active={state !== "all" || active.length > 0 || needle} onClear={clear} text={t("req.shown", { n: rows.length, total: all.length })} />
+        {paused && (
+          <div className="text-[12px] text-muted" role="status" data-testid="req-paused">
+            {t("req.pausedNote")}
+          </div>
+        )}
       </div>
       <div className="relative flex min-h-0 flex-1 gap-3 px-10 pb-4">
         <div className={open && wide ? "w-[clamp(340px,40%,420px)] min-w-0 shrink-0" : "min-w-0 flex-1"}>

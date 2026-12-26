@@ -40,8 +40,32 @@
     ],
     "servers": [
       {
-        "tag": "dns-direct",
+        "tag": "dns-direct-net-dhcp",
         "type": "dhcp"
+      },
+      {
+        "server": "223.5.5.5",
+        "tag": "dns-direct-net-fallback1",
+        "type": "udp"
+      },
+      {
+        "server": "1.1.1.1",
+        "tag": "dns-direct-net-fallback2",
+        "type": "udp"
+      },
+      {
+        "servers": [
+          "dns-direct-net-dhcp",
+          "dns-direct-net-fallback1",
+          "dns-direct-net-fallback2"
+        ],
+        "tag": "dns-direct-net",
+        "type": "linker-dns-fallback"
+      },
+      {
+        "tag": "dns-direct",
+        "type": "linker-dns-system",
+        "upstream": "dns-direct-net"
       },
       {
         "detour": "Proxy",
@@ -134,12 +158,15 @@
     "find_process": true,
     "rule_set": [
       {
-        "download_detour": "DIRECT",
-        "format": "binary",
+        "rules": [
+          {
+            "domain": [
+              "linker.invalid"
+            ]
+          }
+        ],
         "tag": "geoip-cn",
-        "type": "remote",
-        "update_interval": "72h",
-        "url": "https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set/geoip-cn.srs"
+        "type": "inline"
       }
     ],
     "rules": [

@@ -37,6 +37,25 @@ export function changeText(ch: Pick<Change, "summary" | "summary_code" | "summar
   return s;
 }
 
+// proposedText is a change not made yet (an assistant's card), worded as
+// what applying it will do. Rule positions use the Rules page's numbers;
+// position 0 reads "at the top".
+export function proposedText(ch: Pick<Change, "summary" | "summary_code" | "summary_args">, t: T): string {
+  return plannedText(ch, t) ?? t("asst.will.other", { what: changeText(ch, t) });
+}
+
+// plannedText is proposedText without its fallback: undefined for a change
+// that has no words of its own for "will do".
+export function plannedText(ch: Pick<Change, "summary_code" | "summary_args">, t: T): string | undefined {
+  const args = ch.summary_args ?? {};
+  let code = ch.summary_code ?? "";
+  if ((code === "rule.added" || code === "rule.added_replacing") && args.pos === "0") code += "_top";
+  let s = code ? known(t, `asst.will.${code}`, args) : undefined;
+  if (s === undefined) return undefined;
+  if (args.until) s += t("chg.until", { until: whenText(args.until) });
+  return s;
+}
+
 // reasonText is a known problem in the app's language, with a next step.
 export function reasonText(code: string | undefined, args: Args | undefined, raw: string, t: T): Human | undefined {
   if (!code) return undefined;

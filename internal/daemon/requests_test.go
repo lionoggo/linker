@@ -2,7 +2,12 @@ package daemon
 
 import (
 	"encoding/json"
+	"fmt"
+	"net/netip"
 	"net/url"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -45,6 +50,7 @@ func newHistService(t *testing.T) (*Service, *histCore) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	s.readNeighbors = func() (map[netip.Addr]string, error) { return map[netip.Addr]string{}, nil }
 	return s, h
 }
 
@@ -84,6 +90,13 @@ func TestRequestsHistory(t *testing.T) {
 	if l := reqs(t, s, "q=us-1"); l.Total != 1 || l.Requests[0].ID != "c" {
 		t.Fatalf("q = %+v", l)
 	}
+	if l := reqs(t, s, "q=github+-chrome"); l.Total != 0 {
+		t.Fatalf("exclude = %+v", l)
+	}
+	if l := reqs(t, s, "q=com+-baidu"); l.Total != 2 {
+		t.Fatalf("and/exclude = %+v", l)
+	}
+
 	if l := reqs(t, s, "limit=1"); l.Total != 3 || len(l.Requests) != 1 {
 		t.Fatalf("limit = %+v", l)
 	}
@@ -98,7 +111,7 @@ func TestRequestsHistory(t *testing.T) {
 		t.Fatalf("after restart = %+v", l)
 	}
 
-	for _, bad := range []string{"via=tunnel", "state=gone", "limit=x"} {
+	for _, bad := range []string{"via=tunnel", "state=gone", "limit=x", "collapse=maybe"} {
 		v, _ := url.ParseQuery(bad)
 		if _, err := s.Requests(v); err == nil {
 			t.Errorf("%s: no error", bad)
@@ -152,5 +165,83 @@ func TestRequestsFailures(t *testing.T) {
 	b, _ = json.Marshal(reqs(t, s, "state=failed").Requests[1])
 	if !strings.Contains(string(b), `"error":"jp-1: connection refused","error_code":"conn.refused"`) {
 		t.Fatalf("json = %s", b)
+	}
+}
+
+// The search rules, shared with the Requests page (web/src/lib/requests.ts
+// reads the same cases in its check).
+func TestRequestQuery(t *testing.T) {
+	b, err := os.ReadFile(filepath.Join("testdata", "request_query.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var tc struct {
+		Requests []api.Request `json:"requests"`
+		Cases    []struct {
+			Q    string   `json:"q"`
+			Want []string `json:"want"`
+		} `json:"cases"`
+	}
+	if err := json.Unmarshal(b, &tc); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range tc.Cases {
+		got := []string{}
+		for _, r := range tc.Requests {
+			if matchQuery(parseQuery(c.Q), r) {
+				got = append(got, r.ID)
+			}
+		}
+		if !slices.Equal(got, c.Want) {
+			t.Errorf("q %q: %v, want %v", c.Q, got, c.Want)
+		}
+	}
+}
+
+func TestCollapseRequests(t *testing.T) {
+	r := func(id, host, via string, active bool, errCode string) api.Request {
+		x := api.Request{Connection: core.Connection{ID: id, Host: host, DestPort: "443", Process: "/Applications/Chrome.app/Contents/MacOS/Chrome", Chain: []string{"Proxy", via}}, Active: active}
+		if errCode != "" {
+			x.Error, x.ErrorCode = "failed", errCode
+		}
+		return x
+	}
+	in := []api.Request{
+		r("1", "a.example", "hk", false, ""),
+		r("2", "a.example", "hk", false, ""),
+		r("3", "a.example", "hk", false, ""),
+		r("4", "a.example", "jp", false, ""),                    // another line
+		r("5", "a.example", "jp", true, ""),                     // still open
+		r("6", "a.example", "jp", false, api.ReasonConnTimeout), // failed
+		r("7", "a.example", "jp", false, api.ReasonConnTimeout),
+		r("8", "a.example", "jp", false, api.ReasonConnRefused), // another failure
+		r("9", "b.example", "hk", false, ""),
+		r("10", "a.example", "hk", false, ""), // not next to 1-3
+	}
+	var got []string
+	for _, x := range collapseRequests(in) {
+		got = append(got, fmt.Sprintf("%s×%d", x.ID, x.Count))
+	}
+	want := []string{"1×3", "4×0", "5×0", "6×2", "8×0", "9×0", "10×0"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+}
+
+// collapse=true folds repeats, counts rows after folding and keeps the
+// newest of each run.
+func TestRequestsCollapse(t *testing.T) {
+	s, h := newHistService(t)
+	t0 := time.Unix(1000, 0)
+	for i := range 5 {
+		h.closed = append(h.closed, core.Connection{ID: fmt.Sprint(i), Host: "a.example", DestPort: "443", Process: "/usr/bin/curl", Chain: []string{"DIRECT"}, Start: t0.Add(time.Duration(i) * time.Second)})
+	}
+	h.closed = append(h.closed, core.Connection{ID: "b", Host: "b.example", DestPort: "443", Process: "/usr/bin/curl", Chain: []string{"DIRECT"}, Start: t0.Add(time.Minute)})
+	if l := reqs(t, s, ""); l.Total != 6 || l.Requests[0].Count != 0 {
+		t.Fatalf("plain = %+v", l)
+	}
+	l := reqs(t, s, "collapse=true")
+	if l.Total != 2 || len(l.Requests) != 2 || l.Requests[0].ID != "b" || l.Requests[1].ID != "4" || l.Requests[1].Count != 5 {
+		t.Fatalf("collapsed = %+v", l)
 	}
 }

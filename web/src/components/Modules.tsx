@@ -303,7 +303,7 @@ export function Modules({ onChanged }: { onChanged?: () => void }) {
         return (
           <div key={m.name} className="border-b border-line/60 last:border-0">
             <div className="flex flex-wrap items-center gap-x-4 gap-y-2 px-5 py-3">
-              <button className="btn-icon -ml-1.5 h-6 w-6 shrink-0" aria-expanded={expanded} aria-label={t("mod.showRules", { name: m.name })} onClick={() => setOpen(expanded ? undefined : m.name)}>
+              <button className="btn-icon -ms-1.5 h-6 w-6 shrink-0" aria-expanded={expanded} aria-label={t("mod.showRules", { name: m.name })} onClick={() => setOpen(expanded ? undefined : m.name)}>
                 {expanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
               </button>
               <div className="min-w-[12rem] flex-1">
@@ -334,7 +334,7 @@ export function Modules({ onChanged }: { onChanged?: () => void }) {
               </div>
             </div>
             {expanded && (
-              <div className="space-y-2 px-5 pb-3 pl-12 text-[12px]">
+              <div className="space-y-2 px-5 pb-3 ps-12 text-[12px]">
                 {m.description && <div className="text-muted">{m.description}</div>}
                 <div className="max-h-48 overflow-y-auto rounded-lg bg-fg/[0.03] px-2.5 py-1.5 font-mono text-[11.5px]">
                   {m.rules.map((r, i) => (

@@ -7,7 +7,6 @@
     <string name="not_connected">Not connected</string>
     <string name="connect">Connect</string>
     <string name="disconnect">Disconnect</string>
-    <string name="tap_to_connect">Tap the button to connect</string>
     <string name="home_using">You\'re online through %1$s</string>
     <string name="home_using_direct">Online directly, without a line</string>
     <string name="home_using_unknown">You\'re online through Linker</string>
@@ -23,6 +22,69 @@
     <string name="home_no_line">No line chosen</string>
     <string name="home_no_line_hint">Direct for now: pick one</string>
     <string name="home_welcome">Welcome to Linker</string>
+    <string name="home_how">How should Linker work?</string>
+    <string name="home_turn_on">Turn on</string>
+    <string name="home_turn_off">Turn off</string>
+    <string name="page_loading">Loading…</string>
+    <string name="page_load_failed">Couldn\'t load this page: %1$s</string>
+    <string name="page_retry">Try again</string>
+    <string name="nav_advanced">Advanced</string>
+    <string name="home_paused">Direct mode</string>
+    <string name="home_fastest">Fastest lines</string>
+    <string name="home_fastest_empty">Test speeds on the Lines page to see the fastest here.</string>
+    <string name="home_welcome_hint">Don\'t have one? Ask your provider for a \"subscription link\" or a \"Clash link\".</string>
+    <string name="nav_apps">Apps</string>
+    <string name="apps_title">Apps</string>
+    <string name="apps_subtitle">Choose which apps go through Linker.</string>
+    <string name="apps_follow">Current line</string>
+    <string name="apps_fastest">Fastest</string>
+    <string name="apps_country">Country / line</string>
+    <string name="apps_direct">Direct</string>
+    <string name="apps_pick_country">Always leave from</string>
+    <string name="apps_pick_line">Or always this line</string>
+    <string name="apps_now">Now:</string>
+    <string name="apps_via_direct">direct</string>
+    <string name="apps_empty">No apps yet</string>
+    <string name="apps_empty_on">Use your apps for a moment; they appear here as they go online.</string>
+    <string name="apps_empty_off">Connect first; apps appear here as they go online.</string>
+    <string name="apps_mode_global">Global mode: every app goes through the current line, so the choices below are set aside until you switch back to Rule.</string>
+    <string name="apps_mode_direct">Direct mode: nothing goes through a line, so the choices below are set aside until you switch back to Rule.</string>
+    <string name="apps_back_to_rule">Switch to Rule</string>
+    <string name="apps_back_to_rule_done">Rule mode: per-app choices apply again.</string>
+    <string name="apps_set_follow">%1$s follows the current line</string>
+    <string name="apps_set_auto">%1$s now takes the fastest line</string>
+    <string name="apps_set_country">%1$s now always leaves from %2$s</string>
+    <string name="apps_set_direct">%1$s now goes direct</string>
+    <string name="stats_title">Data usage</string>
+    <string name="stats_today">Today</string>
+    <string name="stats_this_month">This month</string>
+    <string name="stats_down_up">download, upload</string>
+    <string name="stats_per_day">per day</string>
+    <string name="stats_by_app">By app</string>
+    <string name="stats_by_line">By line</string>
+    <string name="stats_yesterday">Yesterday</string>
+    <string name="stats_per_hour">per hour</string>
+    <string name="stats_all">All traffic</string>
+    <string name="stats_other">Other</string>
+    <string name="stats_show_all">Show all</string>
+    <string name="stats_ranking">Ranking</string>
+    <string name="stats_per_month">Per month</string>
+    <string name="stats_month">Month</string>
+    <string name="stats_total">Total</string>
+    <string name="stats_none">Nothing used in this period.</string>
+    <string name="stats_empty">Nothing counted yet</string>
+    <string name="stats_empty_hint">Linker counts data from now on while it is on; check back after browsing a while.</string>
+    <string name="set_theme">Appearance</string>
+    <string name="set_theme_system">System</string>
+    <string name="set_theme_light">Light</string>
+    <string name="set_theme_dark">Dark</string>
+    <string name="set_accent">Accent colour</string>
+    <string name="set_accent_hint">The one colour on top of black, white and grey. Linker keeps it, so its web page uses it too.</string>
+    <string name="set_accent_mist">Mist blue</string>
+    <string name="set_accent_sage">Sage</string>
+    <string name="set_accent_mint">Mint</string>
+    <string name="set_accent_clay">Clay</string>
+    <string name="set_accent_mono">Black and white only</string>
     <string name="home_welcome_body">To get started, add the link or subscription your provider gave you. Linker does the rest.</string>
     <string name="upload">Upload</string>
     <string name="download">Download</string>
@@ -30,6 +92,11 @@
     <string name="quality_ok">Connection is OK</string>
     <string name="quality_slow">Connection is slow</string>
     <string name="quality_down">Not reachable</string>
+    <string name="quality_timeout">Timed out</string>
+    <string name="delay_refused">Connection refused</string>
+    <string name="delay_dns">Could not find the server (DNS)</string>
+    <string name="delay_tls">TLS handshake failed</string>
+    <string name="delay_closed">The server closed the connection</string>
     <string name="latency_ms">%1$s ms</string>
     <string name="all">All</string>
     <string name="lines_subtitle">Pick where your traffic goes out. Closer usually means faster.</string>
@@ -74,6 +141,13 @@
     <string name="lines_auto_using">Auto is using</string>
     <string name="lines_exit_now">Exit now</string>
     <string name="lines_auto_body">Linker picks the fastest place and switches if it slows down</string>
+    <string name="lines_auto_add">Add</string>
+    <string name="lines_auto_add_label">Add an automatic group (fastest line)</string>
+    <string name="lines_auto_name">Auto</string>
+    <string name="lines_auto_added">Added. Click it to use the fastest line</string>
+    <string name="lines_lost_title">Your lines are all still here</string>
+    <string name="lines_lost_body">The group you choose lines in was made automatic, so there is nothing to choose from on this page. Bring the list back: Linker keeps picking a line by itself until you choose one.</string>
+    <string name="lines_lost_action">Show my lines</string>
     <string name="lines_no_match">No lines match these filters.</string>
     <string name="lines_not_tested">Not tested yet</string>
     <string name="lines_clear">Clear filters</string>
@@ -88,7 +162,7 @@
     <string name="req_empty_off">Turn Linker on to record requests.</string>
     <string name="req_empty_on">Browse something — requests show up here as they happen.</string>
     <string name="req_no_match">No matching requests</string>
-    <string name="req_filter">Filter by host, app or line</string>
+    <string name="req_filter">Search (-word excludes)</string>
     <string name="req_error">Error</string>
     <string name="req_rule">Rule</string>
     <string name="req_target">Address</string>
@@ -113,7 +187,7 @@
     <string name="sub_update_all">Update all</string>
     <string name="sub_update_one">Update %1$s now</string>
     <string name="sub_empty">No subscriptions</string>
-    <string name="sub_empty_body">Add your provider\'s subscription link. Clash, base64 and plain link lists all work.</string>
+    <string name="sub_empty_body">Add your provider\'s subscription link. Clash, sing-box, base64 and plain link lists all work.</string>
     <string name="sub_add_title">Add subscription</string>
     <string name="sub_name">Name</string>
     <string name="sub_name_placeholder">e.g. My provider</string>
@@ -170,6 +244,11 @@
     <string name="pol_detail_ms">Average time (ms) when it worked: %1$s.</string>
     <string name="pol_detail_no_ms">Nothing has worked recently, so there is no average time.</string>
     <string name="pol_last_switch">%1$s: %2$s → %3$s</string>
+    <string name="pol_first_pick">%1$s: chose %2$s</string>
+    <string name="pol_first_health">it answered the health check first</string>
+    <string name="pol_first_connect">it was first to connect at start</string>
+    <string name="pol_switch_tested">%1$s was not tested yet; %2$s tested good</string>
+    <string name="pol_switch_speed_test">%1$s was fastest in a speed test</string>
     <string name="pol_switch_better">%1$s scored clearly better than %2$s</string>
     <string name="pol_switch_down_check">%1$s was down: its health check failed</string>
     <string name="pol_switch_down">%1$s was down</string>
@@ -234,6 +313,281 @@
     <string name="ovr_warn_no_diff">Cannot compare with the saved profile</string>
     <string name="ovr_mark_from">From override %1$s</string>
     <string name="ovr_mark_removed">Removed by override %1$s</string>
+    <string name="ag_title">AI assistant</string>
+    <string name="chg_device_name">Device %1$s name: %2$s</string>
+    <string name="asst_tab_chat">Chat</string>
+    <string name="asst_tab_connect">Connect an agent</string>
+    <string name="asst_subtitle">Ask about your network, or say what you want changed. You confirm every change.</string>
+    <string name="asst_setup_title">Set up the assistant</string>
+    <string name="asst_setup_body">It uses a model service you choose, with your own API key. You pay the service for what it uses.</string>
+    <string name="asst_provider_anthropic">Anthropic (Claude)</string>
+    <string name="asst_provider_open_ai">OpenAI-compatible</string>
+    <string name="asst_provider_claude_code">Claude Code</string>
+    <string name="asst_cc_body">Hands chats to Claude Code on this computer. It uses your Claude Code sign-in and plan, so Linker needs no key. Claude Code gets only Linker\'s tools (no shell, no files), and every change is still a card you apply.</string>
+    <string name="asst_cc_found">Found at %1$s</string>
+    <string name="asst_cc_missing">Claude Code is not installed on this computer. Install it with its own installer, sign in by running claude in a terminal, then come back.</string>
+    <string name="asst_cc_model_default">Claude Code\'s default</string>
+    <string name="asst_cc_privacy">What you type and Linker\'s state (names of lines and groups, rules, the sites in your request history, latencies, logs) go to Anthropic through Claude Code. Passwords, keys, server addresses and subscription addresses never do. Claude Code also loads your own hooks, CLAUDE.md files and plugins.</string>
+    <string name="asst_base_url">Address</string>
+    <string name="asst_base_url_hint">For example https://api.deepseek.com/v1, or http://127.0.0.1:11434/v1 for Ollama on this computer.</string>
+    <string name="asst_model">Model</string>
+    <string name="asst_model_hint">The id as the service lists it, e.g. gpt-5, deepseek-chat or qwen-plus. Several ids, separated by commas: the first is used, the next only when the service says it has no model by the earlier name.</string>
+    <string name="asst_per_m_tok">per million tokens</string>
+    <string name="asst_key">API key</string>
+    <string name="asst_key_placeholder">Paste the key</string>
+    <string name="asst_key_optional">Paste the key (not needed for a model on this computer)</string>
+    <string name="asst_key_saved">A key is saved. Paste a new one to replace it.</string>
+    <string name="asst_key_store">Kept in the system keychain on this computer. Linker never shows it again.</string>
+    <string name="asst_key_store_phone">Kept encrypted in Linker\'s storage on this phone. Linker never shows it again.</string>
+    <string name="asst_key_store_i_phone">Kept in this iPhone\'s Keychain. Linker never shows it again.</string>
+    <string name="asst_key_store_android">Kept encrypted with a key in this phone\'s Android Keystore. Linker never shows it again.</string>
+    <string name="asst_budget">Monthly budget (US dollars)</string>
+    <string name="asst_budget_hint">New questions are refused once this month\'s estimate reaches it. Empty: no budget.</string>
+    <string name="asst_budget_bad">The budget must be a number of dollars.</string>
+    <string name="asst_privacy">What you type and Linker\'s state (names of lines and groups, rules, the sites in your request history, latencies, logs) go to the model service. Passwords, keys, server addresses and subscription addresses never do.</string>
+    <string name="asst_check_key">Check key</string>
+    <string name="asst_save">Save</string>
+    <string name="asst_remove_key">Remove key</string>
+    <string name="asst_cancel">Cancel</string>
+    <string name="asst_settings">Assistant settings</string>
+    <string name="asst_history">History</string>
+    <string name="asst_history_empty">No earlier chats.</string>
+    <string name="asst_delete_all">Delete all chats</string>
+    <string name="asst_delete_chat">Delete chat</string>
+    <string name="asst_pending">%1$s waiting for you</string>
+    <string name="asst_new_chat">New chat</string>
+    <string name="asst_empty">What can I help with?</string>
+    <string name="asst_ex1">Why is ChatGPT slow right now?</string>
+    <string name="asst_ex2">Which line is fastest for me?</string>
+    <string name="asst_ex3">Send github.com and Cursor through Japan</string>
+    <string name="asst_ex4">What changed in my setup recently?</string>
+    <string name="asst_placeholder">Ask about your network…</string>
+    <string name="asst_send">Send</string>
+    <string name="asst_stop">Stop</string>
+    <string name="asst_thinking">Looking into it…</string>
+    <string name="asst_month">about $%1$s this month</string>
+    <string name="asst_budget_of">budget $%1$s</string>
+    <string name="asst_tool_status">Checked Linker\'s status</string>
+    <string name="asst_tool_explain_route">Checked where it goes</string>
+    <string name="asst_tool_list_requests">Read your request history</string>
+    <string name="asst_tool_list_connections">Looked at open connections</string>
+    <string name="asst_tool_get_delays">Read the latest latencies</string>
+    <string name="asst_tool_test_latency">Tested latency</string>
+    <string name="asst_tool_list_groups">Read the policy groups</string>
+    <string name="asst_tool_list_nodes">Read your lines</string>
+    <string name="asst_tool_list_rules">Read your rules</string>
+    <string name="asst_tool_list_sites">Read your site routes</string>
+    <string name="asst_tool_list_apps">Read your app routes</string>
+    <string name="asst_tool_get_network">Checked the network</string>
+    <string name="asst_tool_list_subscriptions">Read your subscriptions</string>
+    <string name="asst_tool_preview_subscription">Previewed a subscription</string>
+    <string name="asst_tool_get_logs">Read the log</string>
+    <string name="asst_tool_list_profile_backups">Read the recovery points</string>
+    <string name="asst_tool_find_tools">Looked for more tools</string>
+    <string name="asst_tool_other">Used %1$s</string>
+    <string name="asst_act_add">Add</string>
+    <string name="asst_act_remove">Remove</string>
+    <string name="asst_act_update">Change</string>
+    <string name="asst_act_move">Move</string>
+    <string name="asst_card_apply">Apply</string>
+    <string name="asst_card_apply_destructive">Apply anyway</string>
+    <string name="asst_card_not_now">Not now</string>
+    <string name="asst_card_applied">Applied</string>
+    <string name="asst_will_rule_added">Add a rule as rule %1$s</string>
+    <string name="asst_will_rule_added_top">Add a rule at the top</string>
+    <string name="asst_will_rule_added_replacing">Add a rule as rule %1$s, replacing the old one</string>
+    <string name="asst_will_rule_added_replacing_top">Add a rule at the top, replacing the old one</string>
+    <string name="asst_will_rule_added_temp">Add a temporary rule before your rules</string>
+    <string name="asst_will_rule_moved">Move a rule to position %1$s</string>
+    <string name="asst_will_rule_removed">Remove a rule</string>
+    <string name="asst_will_rule_replaced">Change rule %1$s</string>
+    <string name="asst_will_site_domain">Send %1$s through %2$s</string>
+    <string name="asst_will_site_domain_clear">Remove the rule of its own for %1$s</string>
+    <string name="asst_will_site_category">Send %1$s through %2$s</string>
+    <string name="asst_will_site_category_clear">Remove the rule of its own for %1$s</string>
+    <string name="asst_will_site_list">Send rule list %1$s through %2$s</string>
+    <string name="asst_will_site_list_off">Turn off rule list %1$s</string>
+    <string name="asst_will_site_final">Send everything else through %1$s</string>
+    <string name="asst_will_app_route">Send %1$s through %2$s</string>
+    <string name="asst_will_app_follow">Let %1$s follow the current line</string>
+    <string name="asst_will_group_selected">Use %1$s in %2$s</string>
+    <string name="asst_will_group_set">Save policy group %1$s</string>
+    <string name="asst_will_group_removed">Remove policy group %1$s</string>
+    <string name="asst_will_mode_set">Change the mode to %1$s</string>
+    <string name="asst_will_sub_added">Add subscription %1$s</string>
+    <string name="asst_will_sub_added_nodes">Add subscription %1$s</string>
+    <string name="asst_will_sub_changed">Save subscription %1$s</string>
+    <string name="asst_will_sub_changed_renamed">Save subscription %1$s</string>
+    <string name="asst_will_sub_removed">Remove subscriptions: %1$s</string>
+    <string name="asst_will_override_set">Save override %1$s</string>
+    <string name="asst_will_override_removed">Remove override %1$s</string>
+    <string name="asst_will_override_enabled">Switch on override %1$s</string>
+    <string name="asst_will_override_disabled">Switch off override %1$s</string>
+    <string name="asst_will_module_added">Add module %1$s</string>
+    <string name="asst_will_module_set">Change module %1$s</string>
+    <string name="asst_will_module_enabled">Turn on module %1$s</string>
+    <string name="asst_will_module_disabled">Turn off module %1$s</string>
+    <string name="asst_will_module_removed">Remove module %1$s</string>
+    <string name="asst_will_restore_done">Restore the configuration</string>
+    <string name="asst_will_tun_on">Turn on enhanced mode</string>
+    <string name="asst_will_tun_off">Turn off enhanced mode</string>
+    <string name="asst_will_sysproxy_on">Set the system proxy</string>
+    <string name="asst_will_sysproxy_off">Turn off the system proxy</string>
+    <string name="asst_will_core_started">Turn Linker on</string>
+    <string name="asst_will_core_started_proxy">Turn Linker on and set the system proxy</string>
+    <string name="asst_will_core_stopped">Turn Linker off</string>
+    <string name="asst_will_core_stopped_proxy">Turn Linker off and restore the system proxy</string>
+    <string name="asst_will_other">Proposed: %1$s</string>
+    <string name="asst_card_rejected">Declined</string>
+    <string name="asst_card_expired">Expired: ask again if you still want it</string>
+    <string name="asst_card_failed">Couldn\'t apply</string>
+    <string name="asst_card_more">and %1$s more</string>
+    <string name="asst_card_no_preview">This change has no preview. It runs with these settings:</string>
+    <string name="asst_card_untrusted">Suggested after reading data from your subscriptions, history or logs. Check it\'s what you asked for.</string>
+    <string name="asst_note_applied">You applied the change</string>
+    <string name="asst_note_rejected">You declined the suggestion</string>
+    <string name="asst_note_failed">The change couldn\'t be applied</string>
+    <string name="asst_undone">Undone</string>
+    <string name="asst_ask">Ask the assistant</string>
+    <string name="asst_ask_request">Explain this request: %1$s connected to %2$s, matched rule %3$s, went %4$s. Is that right, and is it the best route?</string>
+    <string name="asst_lan_off">The assistant is off on this web page. To allow it, run this on the router:</string>
+    <string name="chg_app_follow">%1$s follows the current line</string>
+    <string name="chg_app_route">%1$s now goes through %2$s</string>
+    <string name="chg_app_block">%1$s gets no network unless Linker carries it</string>
+    <string name="chg_app_unblock">%1$s is no longer blocked when Linker is off</string>
+    <string name="chg_app_block_sync">%1$s programs are blocked when Linker is off</string>
+    <string name="chg_app_block_clear">No app is blocked when Linker is off</string>
+    <string name="chg_conn_closed">Connection closed</string>
+    <string name="chg_conn_closed_all">All connections closed</string>
+    <string name="chg_core_started">Linker is on, at %1$s</string>
+    <string name="chg_core_started_proxy">Linker is on, at %1$s, and the system proxy is set</string>
+    <string name="chg_core_stopped">Linker is off</string>
+    <string name="chg_core_stopped_proxy">Linker is off, and the system proxy is restored</string>
+    <string name="chg_device_follow">Device %1$s follows the other rules</string>
+    <string name="chg_device_route">Device %1$s now goes through %2$s (new connections)</string>
+    <string name="chg_gateway_on">Router mode on: Linker takes the traffic of every device on %1$s</string>
+    <string name="chg_gateway_off">Router mode off: LAN devices are no longer taken</string>
+    <string name="chg_lan_gateway_power">Gateway sleep preferences updated</string>
+    <string name="chg_lan_gateway_on">Gateway mode on: LAN devices that use this computer as gateway go through Linker</string>
+    <string name="chg_lan_gateway_off">Gateway mode off: LAN devices no longer go through this computer</string>
+    <string name="chg_group_selected">%1$s now uses %2$s</string>
+    <string name="chg_tailscale_exit_node">The tailnet exits through %1$s</string>
+    <string name="chg_tailscale_exit_node_off">The tailnet uses no exit node</string>
+    <string name="chg_tailscale_login">Logging in to the tailnet</string>
+    <string name="chg_tailscale_logout">This computer left the tailnet</string>
+    <string name="chg_tailscale_settings">The tailnet\'s settings were saved</string>
+    <string name="chg_tailscale_off">The built-in tailnet was removed from the profile (this computer\'s node identity is kept until you log out)</string>
+    <string name="chg_taildrop_sent">Sent %1$s to %2$s</string>
+    <string name="chg_taildrop_deleted">Deleted %1$s</string>
+    <string name="chg_taildrop_cancelled">Stopped receiving %1$s</string>
+    <string name="chg_group_set">Policy group %1$s saved</string>
+    <string name="chg_listener_set">Listener %1$s saved on %2$s</string>
+    <string name="chg_listener_removed">Listener %1$s removed</string>
+    <string name="chg_subrules_removed">Sub-rule table %1$s removed</string>
+    <string name="chg_override_set">Override %1$s saved</string>
+    <string name="chg_override_removed">Override %1$s removed</string>
+    <string name="chg_override_enabled">Override %1$s switched on</string>
+    <string name="chg_override_disabled">Override %1$s switched off</string>
+    <string name="chg_override_moved">Override %1$s moved to position %2$s</string>
+    <string name="chg_group_removed">Policy group %1$s removed</string>
+    <string name="chg_group_auto_added">Automatic group %1$s added to %2$s</string>
+    <string name="chg_group_main_auto">%1$s now picks its line by itself, with %2$s</string>
+    <string name="chg_group_renamed">Policy group %1$s renamed to %2$s</string>
+    <string name="chg_mode_set">Mode changed to %1$s</string>
+    <string name="chg_netpolicy_set">Network policy %1$s saved</string>
+    <string name="chg_netpolicy_removed">Network policy %1$s removed</string>
+    <string name="chg_nodes_located">Line regions updated</string>
+    <string name="chg_node_nickname">%1$s is shown as %2$s</string>
+    <string name="chg_node_nickname_clear">%1$s is shown by its own name</string>
+    <string name="chg_node_via">%1$s now connects via %2$s</string>
+    <string name="chg_node_via_direct">%1$s now connects directly</string>
+    <string name="chg_profile_replaced">Configuration replaced</string>
+    <string name="chg_profile_valid">The configuration is valid</string>
+    <string name="chg_profile_clash">Configuration replaced from the Clash config</string>
+    <string name="chg_profile_surge">Surge config imported</string>
+    <string name="chg_restore_valid">The recovery point can be restored</string>
+    <string name="chg_restore_unchanged">Nothing to restore: the configuration is the same</string>
+    <string name="chg_restore_done">Configuration restored</string>
+    <string name="chg_rule_added">Rule added at position %1$s</string>
+    <string name="chg_rule_added_replacing">Rule added at position %1$s, replacing the old one</string>
+    <string name="chg_rule_moved">Rule moved to position %1$s</string>
+    <string name="chg_rule_removed">Rule removed</string>
+    <string name="chg_rule_replaced">Rule %1$s changed</string>
+    <string name="chg_rule_unchanged">Rule %1$s unchanged</string>
+    <string name="chg_rulelist_added_kind">Rule list %1$s added, going through %2$s</string>
+    <string name="chg_rulelist_subscribed">Rule list %1$s subscribed; add a rule to choose its route</string>
+    <string name="chg_rulelist_removed">Rule lists removed: %1$s</string>
+    <string name="chg_rulelist_updated">Rule lists downloaded</string>
+    <string name="chg_settings_saved">Settings saved</string>
+    <string name="chg_settings_login_on">Settings saved; Linker opens at login</string>
+    <string name="chg_settings_login_off">Settings saved; Linker does not open at login</string>
+    <string name="chg_settings_unchanged">Nothing changed</string>
+    <string name="chg_site_category">%1$s now goes through %2$s</string>
+    <string name="chg_site_category_clear">%1$s has no rule of its own now</string>
+    <string name="chg_site_domain">%1$s now goes through %2$s</string>
+    <string name="chg_site_domain_clear">%1$s has no rule of its own now</string>
+    <string name="chg_site_list">Rule list %1$s now goes through %2$s</string>
+    <string name="chg_site_list_off">Rule list %1$s is off</string>
+    <string name="chg_site_final">Everything else now goes through %1$s</string>
+    <string name="chg_sub_added">Subscription %1$s added</string>
+    <string name="chg_sub_changed">Subscription %1$s saved</string>
+    <string name="chg_sub_renamed">Subscription %1$s renamed to %2$s</string>
+    <string name="chg_sub_removed">Subscriptions removed: %1$s</string>
+    <string name="chg_lines_all">Using lines from every source again</string>
+    <string name="chg_lines_sub_on">The lines of %1$s are in use again</string>
+    <string name="chg_lines_sub_off">The lines of %1$s are left out</string>
+    <string name="chg_lines_sub_off_moved">The lines of %1$s are left out; now on %2$s</string>
+    <string name="chg_lines_manual_on">The lines added by hand are in use again</string>
+    <string name="chg_lines_manual_off">The lines added by hand are left out</string>
+    <string name="chg_lines_manual_off_moved">The lines added by hand are left out; now on %1$s</string>
+    <string name="chg_lines_manual">Using only the lines added by hand</string>
+    <string name="chg_lines_manual_moved">Using only the lines added by hand; now on %1$s</string>
+    <string name="chg_lines_sub">Using only the lines of %1$s</string>
+    <string name="chg_lines_sub_moved">Using only the lines of %1$s; now on %2$s</string>
+    <string name="chg_lines_deduped">Removed %1$s hand-added lines that a subscription also has</string>
+    <string name="chg_sub_updated">Subscriptions updated</string>
+    <string name="chg_sysproxy_on">System proxy set to %1$s</string>
+    <string name="chg_sysproxy_off">System proxy off</string>
+    <string name="chg_tun_on">Enhanced mode on: every app\'s traffic goes through Linker</string>
+    <string name="chg_tun_off">Enhanced mode off: back to the system proxy</string>
+    <string name="chg_tun_fallback">Enhanced mode could not start; back to normal mode</string>
+    <string name="chg_selected">; %1$s now uses %2$s</string>
+    <string name="chg_new_group"> (new group %1$s)</string>
+    <string name="reason_assistant_not_setup">The assistant has no API key or model yet</string>
+    <string name="reason_assistant_not_setup_hint">Set it up on the AI assistant page.</string>
+    <string name="reason_assistant_disabled">The assistant is turned off</string>
+    <string name="reason_assistant_lan_off">The assistant is off for this web page</string>
+    <string name="reason_assistant_lan_off_hint">Turn it on on the router: linker assistant set --lan-web</string>
+    <string name="reason_assistant_key_invalid">The model service refused the API key (HTTP %1$s)</string>
+    <string name="reason_assistant_key_invalid_hint">Check the key in the assistant\'s settings.</string>
+    <string name="reason_assistant_provider">The model service answered with an error (HTTP %1$s)</string>
+    <string name="reason_assistant_network">Can\'t reach the model service</string>
+    <string name="reason_assistant_budget">This month\'s budget of $%1$s is used up</string>
+    <string name="reason_assistant_limit">The assistant stopped at its limit for one answer</string>
+    <string name="reason_assistant_refused">The model declined to answer</string>
+    <string name="reason_assistant_busy">The assistant is still answering</string>
+    <string name="reason_assistant_model_changed">This chat used another model. Start a new chat.</string>
+    <string name="reason_assistant_preview_stale">Linker\'s settings changed since this was checked. Look at the new preview and apply again.</string>
+    <string name="reason_assistant_proposal_gone">This suggestion can\'t be applied any more</string>
+    <string name="reason_assistant_self_apply">Only you can apply the assistant\'s suggestions</string>
+    <string name="reason_assistant_delegate">Claude Code couldn\'t answer</string>
+    <string name="reason_assistant_delegate_hint">Run claude in a terminal to check that it works and is signed in.</string>
+    <string name="reason_assistant_model_bad">Linker refused the model id “%1$s”: it is too long or has a character model ids don\'t have</string>
+    <string name="reason_assistant_model_bad_hint">Copy the ids from the service\'s model list; separate several with commas.</string>
+    <string name="reason_assistant_model_missing">The model service says it has no model named %1$s (HTTP %2$s: %3$s)</string>
+    <string name="reason_assistant_model_missing_hint">Check the service\'s model list and copy the id exactly.</string>
+    <string name="chg_until"> until %1$s</string>
+    <string name="chg_rule_added_temp">Temporary rule added before your rules</string>
+    <string name="chg_temp_extended">Temporary rule for %1$s now ends %2$s</string>
+    <string name="chg_temp_removed">Temporary rule for %1$s ended</string>
+    <string name="chg_assistant_saved">Assistant settings saved</string>
+    <string name="chg_assistant_key_set">API key saved</string>
+    <string name="chg_assistant_key_ok">The API key works</string>
+    <string name="chg_assistant_key_removed">API key removed</string>
+    <string name="chg_module_enabled">Module %1$s turned on</string>
+    <string name="chg_module_disabled">Module %1$s turned off</string>
+    <string name="chg_module_removed">Module %1$s removed</string>
+    <string name="chg_module_set">Module %1$s changed</string>
     <plurals name="imp_done">
         <item quantity="one">Added %1$d line</item>
         <item quantity="other">Added %1$d lines</item>
@@ -249,6 +603,18 @@
     <plurals name="loc_test_n">
         <item quantity="one">Test %1$d line</item>
         <item quantity="other">Test %1$d lines</item>
+    </plurals>
+    <plurals name="apps_nodes">
+        <item quantity="one">%1$d line</item>
+        <item quantity="other">%1$d lines</item>
+    </plurals>
+    <plurals name="stats_days">
+        <item quantity="one">%1$d day</item>
+        <item quantity="other">%1$d days</item>
+    </plurals>
+    <plurals name="stats_in_range">
+        <item quantity="one">Last day</item>
+        <item quantity="other">Last %1$d days</item>
     </plurals>
     <plurals name="pol_members">
         <item quantity="one">%1$d member</item>
@@ -302,5 +668,122 @@
         <item quantity="one">%1$d group change</item>
         <item quantity="other">%1$d group changes</item>
     </plurals>
+    <plurals name="asst_handles">
+        <item quantity="one">%1$d link or key kept on this computer; the assistant sees a placeholder</item>
+        <item quantity="other">%1$d links or keys kept on this computer; the assistant sees a placeholder</item>
+    </plurals>
+    <plurals name="asst_steps">
+        <item quantity="one">%1$d step</item>
+        <item quantity="other">%1$d steps</item>
+    </plurals>
+    <plurals name="asst_steps_running">
+        <item quantity="one">%1$d step…</item>
+        <item quantity="other">%1$d steps…</item>
+    </plurals>
     <string name="mod_counts" formatted="false">{rules, plural, one {# rule} other {# rules}} · {hosts, plural, one {# host} other {# hosts}} · {dns, plural, one {# DNS server} other {# DNS servers}}</string>
+    <string name="chg_device_name__args" translatable="false">device,name</string>
+    <string name="asst_will_rule_added__args" translatable="false">pos</string>
+    <string name="asst_will_rule_added_replacing__args" translatable="false">pos</string>
+    <string name="asst_will_rule_moved__args" translatable="false">to</string>
+    <string name="asst_will_rule_replaced__args" translatable="false">index</string>
+    <string name="asst_will_site_domain__args" translatable="false">domain,via</string>
+    <string name="asst_will_site_domain_clear__args" translatable="false">domain</string>
+    <string name="asst_will_site_category__args" translatable="false">category,via</string>
+    <string name="asst_will_site_category_clear__args" translatable="false">category</string>
+    <string name="asst_will_site_list__args" translatable="false">list,via</string>
+    <string name="asst_will_site_list_off__args" translatable="false">list</string>
+    <string name="asst_will_site_final__args" translatable="false">via</string>
+    <string name="asst_will_app_route__args" translatable="false">app,via</string>
+    <string name="asst_will_app_follow__args" translatable="false">app</string>
+    <string name="asst_will_group_selected__args" translatable="false">member,group</string>
+    <string name="asst_will_group_set__args" translatable="false">name</string>
+    <string name="asst_will_group_removed__args" translatable="false">name</string>
+    <string name="asst_will_mode_set__args" translatable="false">mode</string>
+    <string name="asst_will_sub_added__args" translatable="false">name</string>
+    <string name="asst_will_sub_added_nodes__args" translatable="false">name</string>
+    <string name="asst_will_sub_changed__args" translatable="false">name</string>
+    <string name="asst_will_sub_changed_renamed__args" translatable="false">name</string>
+    <string name="asst_will_sub_removed__args" translatable="false">names</string>
+    <string name="asst_will_override_set__args" translatable="false">name</string>
+    <string name="asst_will_override_removed__args" translatable="false">name</string>
+    <string name="asst_will_override_enabled__args" translatable="false">name</string>
+    <string name="asst_will_override_disabled__args" translatable="false">name</string>
+    <string name="asst_will_module_added__args" translatable="false">name</string>
+    <string name="asst_will_module_set__args" translatable="false">name</string>
+    <string name="asst_will_module_enabled__args" translatable="false">name</string>
+    <string name="asst_will_module_disabled__args" translatable="false">name</string>
+    <string name="asst_will_module_removed__args" translatable="false">name</string>
+    <string name="asst_will_other__args" translatable="false">what</string>
+    <string name="chg_app_follow__args" translatable="false">app</string>
+    <string name="chg_app_route__args" translatable="false">app,via</string>
+    <string name="chg_app_block__args" translatable="false">app</string>
+    <string name="chg_app_unblock__args" translatable="false">app</string>
+    <string name="chg_app_block_sync__args" translatable="false">programs</string>
+    <string name="chg_core_started__args" translatable="false">listen</string>
+    <string name="chg_core_started_proxy__args" translatable="false">listen</string>
+    <string name="chg_device_follow__args" translatable="false">ip</string>
+    <string name="chg_device_route__args" translatable="false">ip,via</string>
+    <string name="chg_gateway_on__args" translatable="false">interfaces</string>
+    <string name="chg_group_selected__args" translatable="false">group,member</string>
+    <string name="chg_tailscale_exit_node__args" translatable="false">peer</string>
+    <string name="chg_taildrop_sent__args" translatable="false">name,peer</string>
+    <string name="chg_taildrop_deleted__args" translatable="false">name</string>
+    <string name="chg_taildrop_cancelled__args" translatable="false">name</string>
+    <string name="chg_group_set__args" translatable="false">name</string>
+    <string name="chg_listener_set__args" translatable="false">name,listen</string>
+    <string name="chg_listener_removed__args" translatable="false">name</string>
+    <string name="chg_subrules_removed__args" translatable="false">name</string>
+    <string name="chg_override_set__args" translatable="false">name</string>
+    <string name="chg_override_removed__args" translatable="false">name</string>
+    <string name="chg_override_enabled__args" translatable="false">name</string>
+    <string name="chg_override_disabled__args" translatable="false">name</string>
+    <string name="chg_override_moved__args" translatable="false">name,to</string>
+    <string name="chg_group_removed__args" translatable="false">name</string>
+    <string name="chg_group_auto_added__args" translatable="false">name,group</string>
+    <string name="chg_group_main_auto__args" translatable="false">group,name</string>
+    <string name="chg_group_renamed__args" translatable="false">name,to</string>
+    <string name="chg_mode_set__args" translatable="false">mode</string>
+    <string name="chg_netpolicy_set__args" translatable="false">name</string>
+    <string name="chg_netpolicy_removed__args" translatable="false">name</string>
+    <string name="chg_node_nickname__args" translatable="false">name,nickname</string>
+    <string name="chg_node_nickname_clear__args" translatable="false">name</string>
+    <string name="chg_node_via__args" translatable="false">name,via</string>
+    <string name="chg_node_via_direct__args" translatable="false">name</string>
+    <string name="chg_rule_added__args" translatable="false">pos</string>
+    <string name="chg_rule_added_replacing__args" translatable="false">pos</string>
+    <string name="chg_rule_moved__args" translatable="false">to</string>
+    <string name="chg_rule_replaced__args" translatable="false">index</string>
+    <string name="chg_rule_unchanged__args" translatable="false">index</string>
+    <string name="chg_rulelist_added_kind__args" translatable="false">name,via</string>
+    <string name="chg_rulelist_subscribed__args" translatable="false">name</string>
+    <string name="chg_rulelist_removed__args" translatable="false">names</string>
+    <string name="chg_site_category__args" translatable="false">category,via</string>
+    <string name="chg_site_category_clear__args" translatable="false">category</string>
+    <string name="chg_site_domain__args" translatable="false">domain,via</string>
+    <string name="chg_site_domain_clear__args" translatable="false">domain</string>
+    <string name="chg_site_list__args" translatable="false">list,via</string>
+    <string name="chg_site_list_off__args" translatable="false">list</string>
+    <string name="chg_site_final__args" translatable="false">via</string>
+    <string name="chg_sub_added__args" translatable="false">name</string>
+    <string name="chg_sub_changed__args" translatable="false">name</string>
+    <string name="chg_sub_renamed__args" translatable="false">name,to</string>
+    <string name="chg_sub_removed__args" translatable="false">names</string>
+    <string name="chg_lines_sub_on__args" translatable="false">name</string>
+    <string name="chg_lines_sub_off__args" translatable="false">name</string>
+    <string name="chg_lines_sub_off_moved__args" translatable="false">name,node</string>
+    <string name="chg_lines_manual_off_moved__args" translatable="false">node</string>
+    <string name="chg_lines_manual_moved__args" translatable="false">node</string>
+    <string name="chg_lines_sub__args" translatable="false">name</string>
+    <string name="chg_lines_sub_moved__args" translatable="false">name,node</string>
+    <string name="chg_lines_deduped__args" translatable="false">count</string>
+    <string name="chg_sysproxy_on__args" translatable="false">addr</string>
+    <string name="chg_selected__args" translatable="false">group,member</string>
+    <string name="chg_new_group__args" translatable="false">group</string>
+    <string name="chg_until__args" translatable="false">until</string>
+    <string name="chg_temp_extended__args" translatable="false">subject,until</string>
+    <string name="chg_temp_removed__args" translatable="false">subject</string>
+    <string name="chg_module_enabled__args" translatable="false">name</string>
+    <string name="chg_module_disabled__args" translatable="false">name</string>
+    <string name="chg_module_removed__args" translatable="false">name</string>
+    <string name="chg_module_set__args" translatable="false">name</string>
 </resources>

@@ -12,6 +12,7 @@ import (
 
 	"github.com/chenhg5/linker/internal/api"
 	"github.com/chenhg5/linker/internal/core"
+	"github.com/chenhg5/linker/internal/neighbor"
 )
 
 // usageDays is how many days of usage stats.json keeps.
@@ -41,7 +42,8 @@ const (
 type usageLog struct {
 	sample sync.Mutex // one sampleUsage at a time
 	// last is the byte count already counted for each open connection.
-	last map[string][2]int64
+	last           map[string][2]int64
+	deviceIdentity map[string]string
 
 	mu    sync.Mutex
 	path  string
@@ -215,18 +217,30 @@ func (s *Service) sampleUsage(now time.Time) {
 	if u.last == nil {
 		u.last = map[string][2]int64{}
 	}
+	if u.deviceIdentity == nil {
+		u.deviceIdentity = map[string]string{}
+	}
 	day, hour := now.Format(time.DateOnly), now.Format(usageHourLayout)
 	locals := u.localAddrs()
-	gateway := s.gatewayOn.Load()
+	gateway := s.gatewayOn.Load() || s.lanGatewayOn.Load()
 	step := func(c core.Connection) {
 		prev := u.last[c.ID]
-		u.countAt(day, hour, usageApp(c), usageVia(c), c.Upload-prev[0], c.Download-prev[1], sourceDeviceIP(c, locals, gateway))
+		dev, known := u.deviceIdentity[c.ID]
+		if !known {
+			dev = sourceDeviceIP(c, locals, gateway)
+			if mac, ok := neighbor.MAC(c.SourceMAC); ok && dev != "" {
+				dev = "mac:" + mac
+			}
+			u.deviceIdentity[c.ID] = dev
+		}
+		u.countAt(day, hour, usageApp(c), usageVia(c), c.Upload-prev[0], c.Download-prev[1], dev)
 	}
 	open := map[string]bool{}
 	sampled := false
 	if st, ok := s.core.(core.Stats); ok && s.core.Running() {
 		if conns, err := st.Connections(); err == nil {
 			sampled = true
+			s.connSpeed.observe(conns, now)
 			for _, c := range conns {
 				step(c)
 				u.last[c.ID] = [2]int64{max(c.Upload, u.last[c.ID][0]), max(c.Download, u.last[c.ID][1])}
@@ -234,20 +248,31 @@ func (s *Service) sampleUsage(now time.Time) {
 			}
 		}
 	}
-	for _, c := range s.pollClosed() {
+	closed := s.pollClosed()
+	for _, c := range closed {
 		step(c)
 		delete(u.last, c.ID)
+		delete(u.deviceIdentity, c.ID)
+	}
+	if s.platform == PlatformAndroid {
+		// A phone's apps make many short connections the Apps page's own
+		// samples miss: closed ones count as seen too.
+		s.apps.observe(closed, now)
 	}
 	// A failed snapshot must not discard counters: the next successful
 	// sample would count all of an open connection again.
 	if !sampled && s.core.Running() {
 		return
 	}
+	if !sampled {
+		s.connSpeed.forgetAll() // the core is off: nothing is open
+	}
 	// Connections gone without a close report (the core stopped) are
 	// counted up to their last sample.
 	for id := range u.last {
 		if !open[id] {
 			delete(u.last, id)
+			delete(u.deviceIdentity, id)
 		}
 	}
 }

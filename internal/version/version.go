@@ -4,3 +4,7 @@ package version
 
 // Version is the Linker version.
 var Version = "dev"
+
+// NoSelfUpdate says why this build neither looks for releases nor installs
+// them (daemon.Config.NoUpdates; the app and the daemon show it).
+const NoSelfUpdate = "this is a customized build; official releases would replace it"

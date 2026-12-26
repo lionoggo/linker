@@ -7,6 +7,7 @@ import { changeText, delayFailure, reasonText } from "../../errors";
 import { countryName, placeOf } from "../../region";
 import { autoMember, exitPath, mainGroup } from "../../simple";
 import { ago, Modal, PageHeader, Segmented, Switch, usePoll, useToast } from "../../components/ui";
+import { subsChanged } from "../../subs";
 import { ActiveFilters, count, CurrentTag, DelayCell, FilterChips, FilterPopover, FilterSection, FilterSummary, popoverClass, SearchToggle, useDebounced, usePopover, useStored } from "../../components/filters";
 import { Flag } from "../../components/Flag";
 import { AddSubscriptionDialog, ImportDialog } from "../../components/dialogs";
@@ -58,7 +59,7 @@ export default function NodesTab({ tabs }: { tabs: ReactNode }) {
   const ovr = usePoll(api.overrides, 30000);
   const nodes = nodesPoll.data?.nodes;
   const subs = subsPoll.data;
-  const reloadAll = () => (nodesPoll.reload(), subsPoll.reload(), refresh());
+  const reloadAll = () => (nodesPoll.reload(), subsPoll.reload(), refresh(), subsChanged());
 
   const [dialog, setDialog] = useState<"import" | "sub" | "export">();
   const [subURL, setSubURL] = useState("");
@@ -713,7 +714,7 @@ export default function NodesTab({ tabs }: { tabs: ReactNode }) {
         <AddSubscriptionDialog initialURL={subURL} onClose={() => (setDialog(undefined), setSubURL(""))} onDone={() => (setDialog(undefined), setSubURL(""), reloadAll())} />
       )}
       {dialog === "export" && <ExportDialog onClose={() => setDialog(undefined)} />}
-      {editing && <SubscriptionEditor sub={editing} onClose={() => setEditing(undefined)} onDone={() => (setEditing(undefined), reloadAll())} />}
+      {editing && <SubscriptionEditor sub={editing} onClose={() => setEditing(undefined)} onDone={(again) => (setEditing(undefined), again ? update(again) : reloadAll())} />}
       {scope && ovr.data && (
         <OverridesDialog
           scope={scope}

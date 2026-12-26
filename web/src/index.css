@@ -7,6 +7,10 @@
      data-accent on <html>). Greys are neutral: no warm or blue tint. */
   --bg: 246 246 247;
   --panel: 255 255 255;
+  /* What floats (.floating): its ground, its lines and its quiet text. */
+  --float: var(--panel);
+  --float-line: var(--line);
+  --float-muted: 104 104 112;
   --sidebar: 239 239 241;
   --line: 226 226 230;
   --fg: 18 18 20;
@@ -38,6 +42,10 @@
   :root:not([data-theme="light"]) {
     --bg: 10 10 11;
     --panel: 22 22 24;
+    /* A step up from the cards; what is on it steps up too. */
+    --float: var(--line);
+    --float-line: var(--soft);
+    --float-muted: 161 161 170;
     --sidebar: 15 15 17;
     --line: 40 40 44;
     --fg: 236 236 238;
@@ -58,6 +66,10 @@
 :root[data-theme="dark"] {
   --bg: 10 10 11;
   --panel: 22 22 24;
+  /* A step up from the cards; what is on it steps up too. */
+  --float: var(--line);
+  --float-line: var(--soft);
+  --float-muted: 161 161 170;
   --sidebar: 15 15 17;
   --line: 40 40 44;
   --fg: 236 236 238;
@@ -99,8 +111,33 @@ body,
   overscroll-behavior: none;
 }
 
-.sidebar-scroll {
-  scrollbar-width: thin;
+/* The sidebar list scrolls only in a short window: a thin bar without
+   arrows, shown while the pointer is over it (Windows otherwise draws its
+   classic scrollbar). */
+.sidebar-scroll::-webkit-scrollbar {
+  width: 6px;
+}
+.sidebar-scroll::-webkit-scrollbar-button {
+  display: none;
+}
+.sidebar-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.sidebar-scroll::-webkit-scrollbar-thumb {
+  border-radius: 3px;
+  background: transparent;
+}
+.sidebar-scroll:hover::-webkit-scrollbar-thumb {
+  background: rgb(128 128 128 / 0.35);
+}
+@supports not selector(::-webkit-scrollbar) {
+  .sidebar-scroll {
+    scrollbar-width: thin;
+    scrollbar-color: transparent transparent;
+  }
+  .sidebar-scroll:hover {
+    scrollbar-color: rgb(128 128 128 / 0.35) transparent;
+  }
 }
 
 body {
@@ -157,11 +194,36 @@ select,
 }
 
 @layer components {
+  /* Settings while its search is on: cards without a row it found go, and
+     so do intros. */
+  [data-finding] > .card:not(:has([data-find-row]:not(.hidden))),
+  [data-finding] [data-find-hide] {
+    display: none;
+  }
+  [data-finding] [data-find-row]:not(:has(~ [data-find-row]:not(.hidden))) {
+    border-bottom-width: 0;
+  }
   .card {
     @apply bg-panel rounded-2xl shadow-card;
   }
+  /* What floats over the page: toasts, popovers, menus and hover notes. A
+     ring strong enough to see on the cards under it and a deep shadow, and
+     in dark, where shadows hardly show, a lighter ground. (.card with
+     shadow-lg would have no ring: the shadow replaces shadow-card.) */
+  .floating {
+    @apply rounded-2xl;
+    background: rgb(var(--float));
+    box-shadow: 0 0 0 1px rgb(var(--fg) / 0.22), 0 2px 6px rgb(0 0 0 / 0.14), 0 10px 28px rgb(0 0 0 / 0.26);
+    --line: var(--float-line);
+    --muted: var(--float-muted);
+  }
   .btn {
     @apply inline-flex items-center gap-1.5 rounded-lg px-3.5 h-8 text-[13px] font-medium transition-colors disabled:opacity-50;
+  }
+  /* Off with a reason to show (ReasonButton): looks like a disabled one. */
+  .btn[aria-disabled="true"],
+  .btn-ghost[aria-disabled="true"] {
+    @apply cursor-default opacity-50 hover:bg-panel;
   }
   .btn-primary {
     @apply btn bg-accent text-bg;
@@ -177,6 +239,61 @@ select,
   }
   .field {
     @apply h-8 rounded-lg border border-line bg-panel px-3 text-[13px] outline-none focus:border-accent focus:ring-2 focus:ring-accent/20 placeholder:text-muted/70;
+  }
+  /* A drop-down is a field with the app's own arrow, not the system's. The
+     list it opens stays the system's: it can leave the window and has type
+     to select. The arrow's grey reads on the panel in both themes. */
+  select.field {
+    appearance: none;
+    padding-right: 28px;
+    text-overflow: ellipsis;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' fill='none' stroke='%2380808a' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m3 4.5 3 3 3-3'/%3E%3C/svg%3E");
+    background-repeat: no-repeat;
+    background-position: right 9px center;
+  }
+  select.field:disabled {
+    @apply opacity-50;
+  }
+  /* Checkbox and Radio (components/ui.tsx). The mark is a mask, so it takes
+     the theme's colour: bg on the accent, like a primary button. */
+  .check {
+    @apply relative inline-block h-4 w-4 shrink-0 cursor-pointer appearance-none rounded border border-muted/70 bg-panel align-middle transition-colors;
+  }
+  .check:hover:not(:disabled) {
+    @apply border-accent;
+  }
+  .check[type="radio"] {
+    @apply rounded-full;
+  }
+  .check:checked {
+    @apply border-accent bg-accent;
+  }
+  .check:disabled {
+    @apply cursor-not-allowed opacity-50;
+  }
+  .check:checked::after {
+    content: "";
+    @apply absolute inset-0 bg-bg;
+  }
+  .check[type="checkbox"]:checked::after {
+    -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 14 14' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m3.4 7.3 2.4 2.4 4.8-5.2'/%3E%3C/svg%3E") center / 14px no-repeat;
+    mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 14 14' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m3.4 7.3 2.4 2.4 4.8-5.2'/%3E%3C/svg%3E") center / 14px no-repeat;
+  }
+  .check[type="radio"]:checked::after {
+    inset: 4px;
+    border-radius: 9999px;
+  }
+  /* Forced colours (Windows high contrast) drop backgrounds: use the
+     system's own controls there. */
+  @media (forced-colors: active) {
+    .check,
+    select.field {
+      appearance: auto;
+      background-image: none;
+    }
+    .check::after {
+      display: none;
+    }
   }
   .label {
     @apply text-[11px] font-semibold uppercase tracking-wide text-muted;
@@ -201,13 +318,73 @@ select,
    cover its buttons: centred above a dialog, at the left beside a side
    panel. They stay above the dialog layer, so a dialog's errors show. */
 body:has([aria-modal="true"]) .toast-stack {
-  top: 1rem;
+  top: 0;
   bottom: auto;
   right: 50%;
   transform: translateX(50%);
 }
 body:has([aria-modal="true"][data-side]) .toast-stack {
   right: auto;
-  left: 1rem;
+  left: 0;
   transform: none;
+}
+
+/* A page fades in when it is opened, and so does its skeleton; nothing
+   moves. Not from 0: the window would go blank for a frame. No fill: once done, the page is no stacking context of its own. */
+@keyframes page-in {
+  from {
+    opacity: 0.4;
+  }
+}
+.page-in {
+  animation: page-in 120ms ease-out;
+}
+/* A piece of a skeleton (PageLoad), with a soft light that runs across it;
+   --i is its row, so the light runs down the page. */
+@keyframes bone-light {
+  60%, 100% {
+    transform: translateX(100%);
+  }
+}
+.bone {
+  position: relative;
+  overflow: hidden;
+  border-radius: 6px;
+  background: rgb(var(--line) / 0.75);
+}
+.bone::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  transform: translateX(-100%);
+  background: linear-gradient(90deg, transparent, rgb(var(--muted) / 0.2), transparent);
+  animation: bone-light 1.8s ease-in-out calc(var(--i, 0) * 90ms) infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .page-in,
+  .bone::after {
+    animation: none;
+  }
+}
+
+/* A setting reached from a link on Home (goTo with an anchor): a short
+   accent glow that fades, in both themes. */
+@keyframes anchor-flash {
+  0%, 35% {
+    background-color: rgb(var(--accent) / 0.16);
+    box-shadow: inset 3px 0 0 rgb(var(--accent));
+  }
+  100% {
+    background-color: transparent;
+    box-shadow: inset 3px 0 0 transparent;
+  }
+}
+.anchor-flash {
+  animation: anchor-flash 1.8s ease-out;
+}
+@media (prefers-reduced-motion: reduce) {
+  .anchor-flash {
+    animation-duration: 2.4s;
+    animation-timing-function: steps(1, end);
+  }
 }

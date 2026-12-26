@@ -1,11 +1,14 @@
 package daemon
 
 import (
+	"errors"
 	"fmt"
 	"maps"
+	"os"
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/chenhg5/linker/internal/api"
 	"github.com/chenhg5/linker/internal/profile"
@@ -50,7 +53,46 @@ func edited(sub profile.Subscription, req api.SubscriptionSet) (profile.Subscrip
 	if req.Flag != nil {
 		sub.Flag = *req.Flag
 	}
+	if req.UserAgent != nil {
+		ua, err := checkUA(*req.UserAgent)
+		if err != nil {
+			return sub, err
+		}
+		sub.UserAgent = ua
+	}
+	if req.UpdateVia != nil {
+		v, err := checkUpdateVia(*req.UpdateVia)
+		if err != nil {
+			return sub, err
+		}
+		sub.UpdateVia = v
+	}
 	return sub, nil
+}
+
+// checkUpdateVia takes a subscription's update_via; "automatic" and
+// "auto" are the default, written as "".
+func checkUpdateVia(v string) (string, error) {
+	v = strings.ToLower(strings.TrimSpace(v))
+	switch v {
+	case "auto", "automatic":
+		v = profile.UpdateViaAuto
+	case "system-proxy", "system":
+		v = profile.UpdateViaSystemProxy
+	}
+	if err := profile.CheckUpdateVia(v); err != nil {
+		return "", errorf(api.CodeBadRequest, "automatic, or system_proxy", "%v", err)
+	}
+	return v, nil
+}
+
+// checkUA trims a subscription's User-Agent and checks it can be sent.
+func checkUA(ua string) (string, error) {
+	ua = strings.TrimSpace(ua)
+	if err := profile.CheckUserAgent(ua); err != nil {
+		return "", errorf(api.CodeBadRequest, `one line, e.g. "clash-verge/v2.0.0"; leave it empty for Linker's own`, "%v", err)
+	}
+	return ua, nil
 }
 
 // subMapping compares how a subscription's cached nodes are named before
@@ -86,6 +128,25 @@ func (s *Service) subMapping(before, after profile.Subscription) (view []profile
 	return view, renamed, dropped, nil
 }
 
+// listenerRefs lists the listeners and sub-rule table rules that send
+// traffic to policy n.
+func listenerRefs(p *profile.Profile, n string) []string {
+	var where []string
+	for _, l := range p.Listeners {
+		if l.Policy == n {
+			where = append(where, "listener "+l.Name)
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(p.SubRules)) {
+		for _, line := range p.SubRules[name] {
+			if r, err := profile.ParseRule(line); err == nil && r.Policy == n {
+				where = append(where, "sub-rule table "+name+": "+line)
+			}
+		}
+	}
+	return where
+}
+
 // nodeRefs lists where p names node n: groups, rules, the global policy,
 // nicknames, network policies, chains (n goes via another, or others via
 // n).
@@ -101,6 +162,7 @@ func nodeRefs(p *profile.Profile, n string) []string {
 			where = append(where, "rule "+line)
 		}
 	}
+	where = append(where, listenerRefs(p, n)...)
 	if p.Global == n {
 		where = append(where, "global policy")
 	}
@@ -131,8 +193,9 @@ func nodeRefs(p *profile.Profile, n string) []string {
 }
 
 // renameRefs points p's references to renamed nodes at their new names:
-// group members, rule policies, the global policy, nicknames, network
-// policies, and chains (via) on either side.
+// group members, rule policies (sub-rule tables' too), listeners'
+// policies, the global policy, nicknames, network policies, and chains
+// (via) on either side.
 func renameRefs(p *profile.Profile, renamed map[string]string) {
 	for i := range p.Groups {
 		for j, m := range p.Groups[i].Proxies {
@@ -141,13 +204,24 @@ func renameRefs(p *profile.Profile, renamed map[string]string) {
 			}
 		}
 	}
-	for i, line := range p.Rules {
-		r, err := profile.ParseRule(line)
-		if err != nil {
-			continue
+	renameRules := func(lines []string) {
+		for i, line := range lines {
+			r, err := profile.ParseRule(line)
+			if err != nil {
+				continue
+			}
+			if n, ok := renamed[r.Policy]; ok {
+				lines[i] = replacePolicy(line, r.Policy, n)
+			}
 		}
-		if n, ok := renamed[r.Policy]; ok {
-			p.Rules[i] = replacePolicy(line, r.Policy, n)
+	}
+	renameRules(p.Rules)
+	for _, lines := range p.SubRules {
+		renameRules(lines)
+	}
+	for i := range p.Listeners {
+		if n, ok := renamed[p.Listeners[i].Policy]; ok {
+			p.Listeners[i].Policy = n
 		}
 	}
 	if n, ok := renamed[p.Global]; ok {
@@ -275,11 +349,26 @@ func (s *Service) SetSubscription(req api.SubscriptionSet) (api.Change, error) {
 	if err != nil {
 		return api.Change{}, err
 	}
+	newName := ""
+	if req.NewName != nil && strings.TrimSpace(*req.NewName) != req.Name {
+		newName = strings.TrimSpace(*req.NewName)
+		if err := checkSubName(p, newName); err != nil {
+			return api.Change{}, err
+		}
+		after.Name = newName
+		renameSubRefs(p, req.Name, newName)
+	}
 	p.Subscriptions[i] = after
 	if p.Nicknames != nil {
 		p.Nicknames = maps.Clone(p.Nicknames)
 	}
 	renameRefs(p, renamed)
+	if newName != "" {
+		// The profile names the subscription anew before it is applied:
+		// its cached nodes must answer to the new name for the reload, and
+		// go back if the change fails or was only a dry run.
+		s.subs[newName] = s.loadSub(req.Name)
+	}
 	var lost []string
 	for _, old := range dropped {
 		if where := s.refsWithSelection(old); len(where) > 0 {
@@ -290,9 +379,22 @@ func (s *Service) SetSubscription(req api.SubscriptionSet) (api.Change, error) {
 	if len(renamed) > 0 {
 		sm = sum(api.SumSubChangedRenamed, "subscription %s changed; %d node(s) renamed", "name", req.Name, "count", len(renamed))
 	}
+	if newName != "" {
+		sm = sum(api.SumSubRenamed, "subscription %s renamed to %s", "name", req.Name, "to", newName)
+	}
 	ch, err := s.apply(p, req.DryRun, sm)
+	if newName != "" && (err != nil || req.DryRun) {
+		delete(s.subs, newName) // not renamed (after all)
+	}
 	if err != nil {
 		return ch, err
+	}
+	if newName != "" && !req.DryRun {
+		// Saved: the cache file follows the name too.
+		if err := os.Rename(s.subPath(req.Name), s.subPath(newName)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			ch.Warnings = append(ch.Warnings, "the cached nodes could not be moved; `linker sub update` fetches them again")
+		}
+		delete(s.subs, req.Name)
 	}
 	if !req.DryRun {
 		// Selections are the person's picks: they follow the new names
@@ -318,4 +420,44 @@ func (s *Service) SetSubscription(req api.SubscriptionSet) (api.Change, error) {
 	}
 	ch.Warnings = append(ch.Warnings, lost...)
 	return ch, nil
+}
+
+// checkSubName: name can be a subscription's new name in p.
+func checkSubName(p *profile.Profile, name string) error {
+	if name == "" {
+		return errorf(api.CodeBadRequest, "give the subscription a name", "empty subscription name")
+	}
+	if strings.ContainsAny(name, "\n\r") || utf8.RuneCountInString(name) > 64 {
+		return errorf(api.CodeBadRequest, "one line, at most 64 characters", "subscription name %q", name)
+	}
+	if slices.ContainsFunc(p.Subscriptions, func(x profile.Subscription) bool { return x.Name == name }) {
+		return errorf(api.CodeConflict, "pick another name", "a subscription is already named %q", name)
+	}
+	return nil
+}
+
+// renameSubRefs points p's references to subscription old at name: groups
+// that use it, the current subscription (lines_from), the sources turned
+// off (lines_off) and overrides scoped to it.
+func renameSubRefs(p *profile.Profile, old, name string) {
+	for i := range p.Groups {
+		for j, u := range p.Groups[i].Use {
+			if u == old {
+				p.Groups[i].Use[j] = name
+			}
+		}
+	}
+	if p.LinesFrom == profile.LinesFromSubscription+old {
+		p.LinesFrom = profile.LinesFromSubscription + name
+	}
+	for i, src := range p.LinesOff {
+		if src == profile.LinesFromSubscription+old {
+			p.LinesOff[i] = profile.LinesFromSubscription + name
+		}
+	}
+	for i := range p.Overrides {
+		if p.Overrides[i].Scope == profile.OverrideScopeSubscription+old {
+			p.Overrides[i].Scope = profile.OverrideScopeSubscription + name
+		}
+	}
 }

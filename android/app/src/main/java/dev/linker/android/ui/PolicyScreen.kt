@@ -1,7 +1,5 @@
 package dev.linker.android.ui
 
-import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -12,22 +10,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -35,9 +21,13 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -77,27 +67,29 @@ fun LazyListScope.policyGroupItems(status: Status, onOpen: (String) -> Unit) {
     val groups = otherGroups(status)
     if (groups.isEmpty()) return
     item(key = "pol:header") {
-        Text(
-            stringResource(R.string.pol_title),
-            style = MaterialTheme.typography.titleMedium,
-            modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 24.dp, bottom = 4.dp),
-        )
+        SectionLabel(stringResource(R.string.pol_title), Modifier.padding(start = PageGutter + 4.dp, end = PageGutter, top = 28.dp, bottom = 8.dp))
     }
-    items(groups, key = { "pol:" + it.name }) { g ->
-        Row(
-            Modifier.fillMaxWidth().clickable { onOpen(g.name) }.padding(horizontal = 20.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(g.name, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-                    Tag(kindText(g), MaterialTheme.colorScheme.onSurfaceVariant)
+    itemsIndexed(groups, key = { _, g -> "pol:" + g.name }) { i, g ->
+        val c = linkerColors
+        Column(Modifier.padding(horizontal = PageGutter).cardItem(i == 0, i == groups.lastIndex, c.panel, c.line)) {
+            Row(
+                Modifier.fillMaxWidth().clickable { onOpen(g.name) }.padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                IconBadge(R.drawable.lc_layers, tint = c.muted, size = 34.dp)
+                Column(Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(g.name, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f, fill = false))
+                        Tag(kindText(g), c.muted)
+                    }
+                    currentText(g)?.let {
+                        Text(it, style = MaterialTheme.typography.bodySmall, color = c.muted)
+                    }
                 }
-                currentText(g)?.let {
-                    Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
+                Icon(painterResource(R.drawable.lc_chevron_right), contentDescription = null, tint = c.soft, modifier = Modifier.size(18.dp))
             }
-            Text("›", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (i != groups.lastIndex) RowDivider(start = 64.dp)
         }
     }
 }
@@ -115,7 +107,7 @@ fun GroupScreen(
     onSelect: (group: String, member: String) -> Unit,
     onTest: (group: String) -> Unit,
 ) {
-    BackHandler(onBack = onBack)
+    val c = linkerColors
     var query by rememberSaveable(name) { mutableStateOf("") }
     var byLatency by rememberSaveable(name) { mutableStateOf(false) }
     var searching by rememberSaveable(name) { mutableStateOf(false) }
@@ -124,9 +116,7 @@ fun GroupScreen(
 
     LazyColumn(contentPadding = PaddingValues(bottom = 24.dp)) {
         item {
-            Row(Modifier.padding(start = 4.dp, end = 20.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.close)) }
-                Text(name, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            SubpageHeader(name, onBack) {
                 SearchButton(stringResource(R.string.pol_search_group, name)) { searching = true }
                 FilterMenu(
                     listOf(
@@ -140,14 +130,10 @@ fun GroupScreen(
                     ),
                     filtered = false,
                 )
-                OutlinedButton(onClick = { onTest(name) }, enabled = !testing && g != null && g.members.isNotEmpty()) {
-                    if (testing) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
-                    else Text(stringResource(R.string.pol_test))
-                }
             }
         }
         if (g == null) {
-            item { Text(stringResource(R.string.pol_empty), Modifier.padding(20.dp)) }
+            item { EmptyState(R.drawable.lc_layers, stringResource(R.string.pol_empty), modifier = Modifier.padding(PageGutter)) }
             return@LazyColumn
         }
         if (searching || query.isNotEmpty()) {
@@ -155,15 +141,17 @@ fun GroupScreen(
                 SearchField(
                     query, { query = it }, stringResource(R.string.pol_search_group, name),
                     onClose = { query = ""; searching = false },
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+                    modifier = Modifier.padding(horizontal = PageGutter, vertical = 8.dp),
                 )
             }
         }
-        item { Summary(g) }
+        item {
+            Summary(g, testing, onTest = { onTest(name) })
+        }
         val members = shownMembers(g, query, byLatency, delays)
         // A load balancer has no one choice: each connection picks.
         val current = if (g.type == "load-balance") null else g.selected
-        items(members, key = { "m:$it" }) { m ->
+        itemsIndexed(members, key = { _, m -> "m:$m" }) { i, m ->
             val sc = g.scores?.get(m)
             val detailText = if (g.scores != null) scoreDetail(sc) else null
             MemberRow(
@@ -173,6 +161,8 @@ fun GroupScreen(
                 kind = nodeKinds[m] ?: if (m == "DIRECT" || m == "REJECT") stringResource(R.string.pol_builtin) else stringResource(R.string.pol_group),
                 delay = delays[m],
                 enabled = !busy,
+                first = i == 0,
+                last = i == members.lastIndex,
                 onClick = when {
                     // Only a select group is picked by hand.
                     g.type == "select" -> { -> if (m != g.selected) onSelect(g.name, m) }
@@ -181,61 +171,63 @@ fun GroupScreen(
                     else -> null
                 },
             )
-            HorizontalDivider()
         }
         if (query.isNotBlank() && members.size != g.members.size) {
             item {
                 Text(
                     pluralStringResource(R.plurals.pol_shown, g.members.size, g.members.size, members.size.toString()),
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(20.dp),
+                    color = c.muted,
+                    modifier = Modifier.padding(horizontal = PageGutter + 4.dp, vertical = 12.dp),
                 )
             }
         }
     }
 
     detail?.let { text ->
-        AlertDialog(
-            onDismissRequest = { detail = null },
-            text = { Text(text) },
-            confirmButton = { TextButton(onClick = { detail = null }) { Text(stringResource(R.string.close)) } },
-        )
+        // A smart member's score in full sentences, in a sheet.
+        LinkerSheet(onDismiss = { detail = null }, title = text.substringBefore("\n\n")) {
+            Text(text.substringAfter("\n\n"), style = MaterialTheme.typography.bodyMedium)
+        }
     }
 }
 
-/** Kind, members, the member in use, a fallback's backup and a smart group's last switch. */
+/** Kind, members, the member in use, a fallback's backup and a smart group's last switch; Test. */
 @Composable
-private fun Summary(g: Group) {
-    val tones = LocalTones.current
-    Card(
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
-    ) {
+private fun Summary(g: Group, testing: Boolean, onTest: () -> Unit) {
+    val c = linkerColors
+    LinkerCard(Modifier.fillMaxWidth().padding(horizontal = PageGutter, vertical = 8.dp)) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(
-                pluralStringResource(R.plurals.pol_members, g.members.size, g.members.size) + " · " + kindText(g),
-                style = MaterialTheme.typography.bodyMedium,
-            )
-            currentText(g)?.let {
-                Text("${stringResource(R.string.lines_current)}: $it", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        pluralStringResource(R.plurals.pol_members, g.members.size, g.members.size) + " · " + kindText(g),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = c.muted,
+                    )
+                    currentText(g)?.let {
+                        Text("${stringResource(R.string.lines_current)}: $it", style = MaterialTheme.typography.titleSmall)
+                    }
+                }
+                GhostButton(stringResource(R.string.pol_test), onTest, enabled = g.members.isNotEmpty(), busy = testing, icon = R.drawable.lc_gauge)
             }
             if (onBackup(g)) {
-                Text(stringResource(R.string.pol_on_backup), style = MaterialTheme.typography.labelLarge, color = tones.warn)
-                Text(stringResource(R.string.pol_backup_using, g.selected), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(stringResource(R.string.pol_on_backup), style = MaterialTheme.typography.labelLarge, color = c.warn)
+                Text(stringResource(R.string.pol_backup_using, g.selected), style = MaterialTheme.typography.bodySmall, color = c.muted)
                 for (m in skippedMembers(g)) {
                     Text(
                         stringResource(R.string.pol_backup_why, m, downText(downReason(g.unhealthy[m]))),
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = c.muted,
                     )
                 }
             }
             g.lastSwitch?.let { sw ->
                 Text(
-                    stringResource(R.string.pol_last_switch, shortTime(sw.at), sw.from, sw.to) + " · " + switchText(sw),
+                    (if (sw.from.isEmpty()) stringResource(R.string.pol_first_pick, shortTime(sw.at), sw.to)
+                    else stringResource(R.string.pol_last_switch, shortTime(sw.at), sw.from, sw.to)) + " · " + switchText(sw),
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = c.muted,
                 )
             }
         }
@@ -243,29 +235,38 @@ private fun Summary(g: Group) {
 }
 
 @Composable
-private fun MemberRow(group: Group, member: String, current: Boolean, kind: String, delay: Delay?, enabled: Boolean, onClick: (() -> Unit)?) {
+private fun MemberRow(group: Group, member: String, current: Boolean, kind: String, delay: Delay?, enabled: Boolean, first: Boolean, last: Boolean, onClick: (() -> Unit)?) {
+    val c = linkerColors
     val sc = group.scores?.get(member)
-    Surface(
-        color = if (current) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
-        modifier = Modifier.fillMaxWidth().let { if (onClick != null) it.clickable(enabled = enabled, onClick = onClick) else it },
-    ) {
-        Row(Modifier.padding(horizontal = 20.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+    Column(Modifier.padding(horizontal = PageGutter).cardItem(first, last, if (current) c.tint(0.08f) else c.panel, c.line)) {
+        Row(
+            Modifier.fillMaxWidth()
+                .semantics { selected = current }
+                .let { if (onClick != null) it.clickable(enabled = enabled, onClick = onClick) else it }
+                .drawBehind { if (current) drawRect(c.accent, size = Size(3.dp.toPx(), size.height)) }
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    // The whole name, as on the Lines page (V2EX #346).
                     Text(
-                        member, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        fontWeight = if (current) FontWeight.SemiBold else FontWeight.Normal, modifier = Modifier.weight(1f, fill = false),
+                        member, style = MaterialTheme.typography.bodyLarge,
+                        fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f, fill = false),
                     )
-                    if (current) Tag(stringResource(R.string.lines_current), MaterialTheme.colorScheme.primary)
+                    if (current) CurrentTag(stringResource(R.string.lines_current))
                     if (group.scores != null) ScoreBadge(sc)
                 }
-                Text(kind, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(kind, style = MaterialTheme.typography.bodySmall, color = c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                DelayCause(delay)
                 scoreLine(sc)?.let {
-                    Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                    Text(it, style = MaterialTheme.typography.bodySmall.merge(Numeric), color = c.muted, maxLines = 1)
                 }
             }
             DelayText(delay)
         }
+        if (!last) RowDivider()
     }
 }
 
@@ -276,21 +277,10 @@ private fun ScoreBadge(sc: MemberScore?) {
     val text = if (untested(sc)) stringResource(R.string.pol_score_untested) else stringResource(R.string.pol_score, sc!!.score.toString())
     val tone = when {
         sc?.down == true -> tones.bad
-        untested(sc) || sc?.few == true -> MaterialTheme.colorScheme.onSurfaceVariant
-        else -> MaterialTheme.colorScheme.primary
+        untested(sc) || sc?.few == true -> linkerColors.muted
+        else -> linkerColors.accentInk
     }
     Tag(text, tone)
-}
-
-@Composable
-internal fun Tag(text: String, tone: Color) {
-    Text(
-        text,
-        style = MaterialTheme.typography.labelSmall,
-        color = tone,
-        maxLines = 1,
-        modifier = Modifier.background(tone.copy(alpha = 0.12f), RoundedCornerShape(4.dp)).padding(horizontal = 6.dp, vertical = 2.dp),
-    )
 }
 
 /** "manual", "auto", "load balance · round-robin", ... */
@@ -320,6 +310,10 @@ private fun downText(r: DownReason): String = when (r) {
 
 @Composable
 private fun switchText(sw: GroupSwitch): String = when (val w = switchWhy(sw)) {
+    SwitchWhy.SpeedTest -> stringResource(R.string.pol_switch_speed_test, sw.to)
+    SwitchWhy.FirstConnect -> stringResource(R.string.pol_first_connect)
+    SwitchWhy.FirstHealth -> stringResource(R.string.pol_first_health)
+    SwitchWhy.Tested -> stringResource(R.string.pol_switch_tested, sw.from, sw.to)
     SwitchWhy.Better -> stringResource(R.string.pol_switch_better, sw.to, sw.from)
     is SwitchWhy.DownFailures -> pluralStringResource(R.plurals.pol_switch_down_failures, w.n, w.n, sw.from)
     SwitchWhy.DownCheck -> stringResource(R.string.pol_switch_down_check, sw.from)

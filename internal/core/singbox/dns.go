@@ -14,7 +14,6 @@ import (
 	"github.com/sagernet/sing-box/option"
 	"github.com/sagernet/sing/service"
 
-	"github.com/chenhg5/linker/internal/compile"
 	"github.com/chenhg5/linker/internal/core"
 )
 
@@ -40,11 +39,11 @@ func (r namedDNSRegistry) CreateDNSTransport(ctx context.Context, logger log.Con
 	if ulaFilterEnabled(ctx) {
 		t = wrapULA(t)
 	}
-	if !strings.HasPrefix(tag, compile.TagDNSResolver) {
+	if !strings.HasPrefix(tag, core.TagDNSResolver) {
 		return t, nil
 	}
 	switch typ {
-	case C.DNSTypeUDP, C.DNSTypeTCP, C.DNSTypeTLS, C.DNSTypeHTTPS, C.DNSTypeQUIC, C.DNSTypeHTTP3, compile.TypeTailscaleDNS:
+	case C.DNSTypeUDP, C.DNSTypeTCP, C.DNSTypeTLS, C.DNSTypeHTTPS, C.DNSTypeQUIC, C.DNSTypeHTTP3, core.TypeTailscaleDNS:
 		return &namedDNSTransport{DNSTransport: t, logger: logger}, nil
 	default:
 		return t, nil
@@ -54,6 +53,20 @@ func (r namedDNSRegistry) CreateDNSTransport(ctx context.Context, logger log.Con
 type namedDNSTransport struct {
 	adapter.DNSTransport
 	logger log.ContextLogger
+}
+
+func (t *namedDNSTransport) unwrapDNS() adapter.DNSTransport { return t.DNSTransport }
+
+// unwrapDNS is the transport under namedDNSRegistry's wrappers, for code
+// that needs to know which one it is.
+func unwrapDNS(t adapter.DNSTransport) adapter.DNSTransport {
+	for {
+		w, ok := t.(interface{ unwrapDNS() adapter.DNSTransport })
+		if !ok {
+			return t
+		}
+		t = w.unwrapDNS()
+	}
 }
 
 // The idle-connection hooks are optional in sing-box; forward them so the
@@ -104,7 +117,7 @@ func dnsDetours(opts option.Options) map[string]string {
 	detours := map[string]string{}
 	if opts.DNS != nil {
 		for _, server := range opts.DNS.Servers {
-			if !strings.HasPrefix(server.Tag, compile.TagDNSResolver) {
+			if !strings.HasPrefix(server.Tag, core.TagDNSResolver) {
 				continue
 			}
 			if dialer, ok := server.Options.(option.DialerOptionsWrapper); ok {

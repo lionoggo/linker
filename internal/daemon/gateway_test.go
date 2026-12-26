@@ -55,7 +55,7 @@ func TestGatewayToggleAndLeases(t *testing.T) {
 	s.usage.noLocals = true
 
 	// A computer: no router mode in /v1/lan, and it cannot be turned on.
-	if lan, _ := s.LAN(); lan.Gateway != nil {
+	if lan, _ := s.LAN(false); lan.Gateway != nil {
 		t.Fatalf("gateway on a computer: %+v", lan.Gateway)
 	}
 	if _, err := s.SetGateway(api.GatewaySet{Enabled: true}); err == nil || err.(*api.Error).Code != api.CodeUnsupported {
@@ -71,7 +71,7 @@ func TestGatewayToggleAndLeases(t *testing.T) {
 		names = append(names, d.IP+"="+d.Name+"/"+d.MAC)
 	}
 	slices.Sort(names)
-	if err != nil || !slices.Equal(names, []string{"192.168.1.20=phone/aa:bb:cc:dd:ee:01", "192.168.1.21=/aa:bb:cc:dd:ee:02"}) {
+	if err != nil || !slices.Equal(names, []string{"192.168.1.20=phone/", "192.168.1.21=/"}) {
 		t.Fatalf("devices: %v %v", names, err)
 	}
 
@@ -84,7 +84,7 @@ func TestGatewayToggleAndLeases(t *testing.T) {
 	if ch, err = s.SetGateway(api.GatewaySet{Enabled: true}); err != nil || ch.SummaryArgs["interfaces"] != "br-lan" {
 		t.Fatalf("on: %+v %v", ch, err)
 	}
-	lan, _ := s.LAN()
+	lan, _ := s.LAN(false)
 	if g := lan.Gateway; g == nil || !g.Supported || !g.Enabled || !slices.Equal(g.Interfaces, []string{"br-lan"}) || g.DNSListen != "127.0.0.1:1053" || !g.LANDNS {
 		t.Fatalf("gateway status: %+v", lan.Gateway)
 	}
@@ -96,7 +96,8 @@ func TestGatewayToggleAndLeases(t *testing.T) {
 		ips = append(ips, d.IP+"="+d.Name+"/"+d.MAC)
 	}
 	slices.Sort(ips)
-	want := []string{"192.168.1.20=phone/aa:bb:cc:dd:ee:01", "192.168.1.21=/aa:bb:cc:dd:ee:02", "192.168.1.30=/"}
+	want := []string{"192.168.1.20=phone/", "192.168.1.21=/", "192.168.1.30=/", "=phone/aa:bb:cc:dd:ee:01", "=/aa:bb:cc:dd:ee:02"}
+	slices.Sort(want) // DHCP identities remain separate from unattributed historical IP counters.
 	if !slices.Equal(ips, want) {
 		t.Fatalf("router devices %v, want %v", ips, want)
 	}

@@ -7,7 +7,11 @@ import Foundation
 /// The app's language for place names: "zh" (Simplified), "zh-TW"
 /// (Traditional) or "en", as the app shows its texts.
 enum PlaceLanguage {
+    /// Set by Words.useLanguage (screenshot tests).
+    static var override: String?
+
     static var current: String {
+        if let override { return override }
         let first = Bundle.main.preferredLocalizations.first ?? "en"
         if first.hasPrefix("zh-Hant") || first == "zh-TW" || first == "zh-HK" { return "zh-TW" }
         if first.hasPrefix("zh") { return "zh" }

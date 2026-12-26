@@ -26,6 +26,14 @@ Each line gets one result per service:
 | `gemini ?` | the service answered in a way Linker does not recognise; Linker never guesses |
 | `chatgpt ! timeout` | no answer: the line failed or timed out, or the service asked to slow down (`rate_limited`: try again later) |
 
+## On the Policy groups page
+
+Each group has **Check services** beside **Test speed**. It checks the group's lines, those of the groups in it included, with the same results, pacing and limit as `linker node unlock --group` (at most 100 lines), and each member shows its last results as the same tags as on the Lines page. One check runs at a time: while one runs, the group that started it shows **Stop check**.
+
+## Choosing a line for AI services
+
+Check ChatGPT, Claude and Gemini through your lines, then send the AI category through one that works with them: `linker node unlock --group Proxy --target chatgpt --target claude --target gemini`, then `linker site route --category ai --via "node:JP 01"`.
+
 ## Not getting lines blocked
 
 Services do not like many quick requests from one address, so Linker spaces the checks out: at most four requests at once, at most two to the same service, 300 to 800 ms apart. A service that answers "too many requests" is not asked again in that run. A result is reused for 6 hours (a failed one for 10 minutes); `--force` asks again, but never about a line and service checked in the last 10 minutes. One check covers at most 100 lines (pick lines with `--node` or `--group`) and runs for at most 10 minutes, one at a time, and Linker must be on. Checking many lines takes a few minutes. The check goes on if the command that started it is stopped or times out: `linker unlock list` shows the results as they come, and `linker unlock cancel` stops it. When a check is stopped or reaches its 10 minutes, what it had not checked yet is not kept. A reload (a subscription or rule update, a network change, and the like) stops a check in progress too; just run it again.

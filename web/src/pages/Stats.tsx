@@ -17,14 +17,16 @@ function localDate(offset = 0): string {
 // bucketLabel: 2006-01-02T15 -> 15:00, 2006-01-02 -> 01-02.
 const bucketLabel = (b: string) => (b.includes("T") ? `${b.slice(11, 13)}:00` : b.slice(5));
 
+const lastMonth = () => api.stats(31);
+
 export default function Stats() {
   const { t } = useT();
   const [range, setRange] = useState<UsageRange>("7d");
   const [by, setBy] = useState<UsageBy>("app");
   const [picked, setPicked] = useState<string>();
   // Days (for the tiles) and months; the series follows range and dimension.
-  const usage = usePoll(() => api.stats(31), 30000);
-  const series = usePoll(() => api.statsSeries(by, range), 30000);
+  const usage = usePoll(lastMonth, 30000);
+  const series = usePoll(() => api.statsSeries(by, range), 30000, false, api.statsSeries);
   const reloadSeries = series.reload;
   useEffect(() => {
     setPicked(undefined);
@@ -64,7 +66,7 @@ export default function Stats() {
       </PageHeader>
       <div className="flex-1 space-y-4 overflow-y-auto px-10 pb-10">
         {!data ? (
-          <PageLoad error={usage.error} onRetry={usage.reload} />
+          <PageLoad shape="tiles" error={usage.error} onRetry={usage.reload} />
         ) : data.months.length === 0 ? (
           <Empty icon={<BarChart3 size={28} />} title={t("stats.empty")}>
             {t("stats.emptyHint")}
@@ -190,6 +192,7 @@ function Chart({ title, sub, buckets, points, onClear }: { title: string; sub: s
           </span>
         </span>
       </div>
+      {/* Time runs left to right in every language, like the curves. */}
       <div className="relative">
         <div className="flex items-end gap-[2px]" style={{ height: H }} onMouseLeave={() => setHover(undefined)}>
           {points.map((r, i) => {
@@ -212,7 +215,8 @@ function Chart({ title, sub, buckets, points, onClear }: { title: string; sub: s
         </div>
         {h && (
           <div
-            className="card pointer-events-none absolute top-0 z-10 whitespace-nowrap px-3 py-2 text-[12px] shadow-lg"
+            data-chart-note
+            className="floating pointer-events-none absolute top-0 z-10 whitespace-nowrap rounded-lg px-3 py-2 text-[12px]"
             style={
               hover! < points.length / 2
                 ? { left: `${((hover! + 1) / points.length) * 100}%` }
@@ -271,12 +275,12 @@ function Ranking({ s, picked, onPick }: { s: UsageSeries; picked?: string; onPic
               data-item={it.name}
               title={`↓ ${bytes(it.down)} · ↑ ${bytes(it.up)}`}
               onClick={() => onPick(on ? undefined : it.name)}
-              className={`grid w-full grid-cols-[minmax(0,1fr)_96px_minmax(64px,140px)_72px] items-center gap-4 rounded-lg px-2.5 py-2 text-left max-[960px]:grid-cols-[minmax(0,1fr)_72px_minmax(48px,96px)_68px] max-[960px]:gap-3 ${
+              className={`grid w-full grid-cols-[minmax(0,1fr)_96px_minmax(64px,140px)_72px] items-center gap-4 rounded-lg px-2.5 py-2 text-start max-[960px]:grid-cols-[minmax(0,1fr)_72px_minmax(48px,96px)_68px] max-[960px]:gap-3 ${
                 on ? "bg-accent/[0.12]" : "hover:bg-fg/[0.04]"
               }`}
             >
               <span className="min-w-0">
-                <span className={`block truncate text-[13px] ${it.other ? "text-muted" : ""}`}>{name}</span>
+                <span dir="auto" className={`block truncate text-[13px] ${it.other ? "text-muted" : ""}`}>{name}</span>
                 {s.by === "device" && it.label && <span className="block truncate font-mono text-[11px] text-muted">{it.name}</span>}
               </span>
               <Spark points={it.series.slice(0, upTo)} />
@@ -289,9 +293,9 @@ function Ranking({ s, picked, onPick }: { s: UsageSeries; picked?: string; onPic
                     }}
                   />
                 </span>
-                <span className="w-9 shrink-0 text-right font-mono text-[11px] tabular-nums text-muted">{share < 1 ? "<1" : Math.round(share)}%</span>
+                <span className="w-9 shrink-0 text-end font-mono text-[11px] tabular-nums text-muted">{share < 1 ? "<1" : Math.round(share)}%</span>
               </span>
-              <span className="text-right font-mono text-[12px] tabular-nums">{bytes(total(it))}</span>
+              <span className="text-end font-mono text-[12px] tabular-nums">{bytes(total(it))}</span>
             </button>
           </li>
         );
@@ -322,20 +326,20 @@ function Months({ months }: { months: UsageDay[] }) {
       <div className="px-4 pb-1 pt-4 text-[12px] font-medium">{t("stats.perMonth")}</div>
       <table className="w-full text-[13px]">
         <thead>
-          <tr className="border-b border-line text-left">
+          <tr className="border-b border-line text-start">
             <th className="label px-4 py-2">{t("stats.month")}</th>
-            <th className="label px-2 py-2 text-right">{t("ov.download")}</th>
-            <th className="label px-2 py-2 text-right">{t("ov.upload")}</th>
-            <th className="label px-4 py-2 text-right">{t("stats.total")}</th>
+            <th className="label px-2 py-2 text-end">{t("ov.download")}</th>
+            <th className="label px-2 py-2 text-end">{t("ov.upload")}</th>
+            <th className="label px-4 py-2 text-end">{t("stats.total")}</th>
           </tr>
         </thead>
         <tbody>
           {[...months].reverse().map((m) => (
             <tr key={m.date} className="border-b border-line/60 last:border-0">
               <td className="px-4 py-1.5 font-mono">{m.date}</td>
-              <td className="px-2 py-1.5 text-right font-mono tabular-nums text-muted">{bytes(m.down)}</td>
-              <td className="px-2 py-1.5 text-right font-mono tabular-nums text-muted">{bytes(m.up)}</td>
-              <td className="px-4 py-1.5 text-right font-mono font-medium tabular-nums">{bytes(total(m))}</td>
+              <td className="px-2 py-1.5 text-end font-mono tabular-nums text-muted">{bytes(m.down)}</td>
+              <td className="px-2 py-1.5 text-end font-mono tabular-nums text-muted">{bytes(m.up)}</td>
+              <td className="px-4 py-1.5 text-end font-mono font-medium tabular-nums">{bytes(total(m))}</td>
             </tr>
           ))}
         </tbody>

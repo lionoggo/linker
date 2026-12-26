@@ -7,11 +7,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.Search
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.res.painterResource
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.DropdownMenu
@@ -20,7 +18,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -47,7 +44,7 @@ import dev.linker.android.R
  */
 @Composable
 fun SearchButton(description: String, onClick: () -> Unit) {
-    IconButton(onClick = onClick) { Icon(Icons.Filled.Search, contentDescription = description) }
+    IconAction(description, R.drawable.lc_search, onClick = onClick)
 }
 
 /**
@@ -60,16 +57,18 @@ fun SearchField(query: String, onQuery: (String) -> Unit, placeholder: String, o
     val focus = remember { FocusRequester() }
     val focusManager = LocalFocusManager.current
     LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
-    OutlinedTextField(
+    LinkerTextField(
         value = query,
         onValueChange = onQuery,
         singleLine = true,
         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
         keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus() }),
-        placeholder = { Text(placeholder) },
-        leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+        placeholder = placeholder,
+        leadingIcon = { Icon(painterResource(R.drawable.lc_search), contentDescription = null, modifier = Modifier.size(20.dp)) },
         trailingIcon = {
-            IconButton(onClick = onClose) { Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.clear_search)) }
+            IconButton(onClick = onClose) {
+                Icon(painterResource(R.drawable.lc_x), contentDescription = stringResource(R.string.clear_search), modifier = Modifier.size(20.dp))
+            }
         },
         modifier = modifier.fillMaxWidth().focusRequester(focus),
     )
@@ -89,28 +88,38 @@ data class MenuSection(val title: String?, val choices: List<MenuChoice>)
 @Composable
 fun FilterMenu(sections: List<MenuSection>, filtered: Boolean) {
     var open by remember { mutableStateOf(false) }
+    val colors = linkerColors
     Box {
-        IconButton(onClick = { open = true }) {
-            BadgedBox(badge = { if (filtered) Badge(Modifier.size(6.dp)) }) {
-                Icon(Icons.Filled.MoreVert, contentDescription = stringResource(R.string.filters))
+        IconAction(stringResource(R.string.filters), R.drawable.lc_sliders_horizontal, onClick = { open = true }) {
+            BadgedBox(badge = { if (filtered) Badge(Modifier.size(7.dp), containerColor = colors.accent) }) {
+                Icon(painterResource(R.drawable.lc_sliders_horizontal), contentDescription = null, modifier = Modifier.size(22.dp))
             }
         }
-        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+        // The desktop's filter popover: the panel, a hairline ring, small
+        // uppercase section labels, the chosen option ticked in the accent.
+        DropdownMenu(
+            expanded = open,
+            onDismissRequest = { open = false },
+            shape = RoundedCornerShape(14.dp),
+            containerColor = colors.panel,
+            tonalElevation = 0.dp,
+            shadowElevation = 6.dp,
+            border = BorderStroke(1.dp, colors.line),
+        ) {
             sections.forEachIndexed { i, s ->
-                if (i > 0) HorizontalDivider()
+                if (i > 0) HorizontalDivider(Modifier.padding(vertical = 4.dp), color = colors.line)
                 s.title?.let {
-                    Text(
-                        it,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                    )
+                    SectionLabel(it, Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 4.dp))
                 }
                 for (c in s.choices) {
                     DropdownMenuItem(
-                        text = { Text(c.label) },
+                        text = { Text(c.label, style = MaterialTheme.typography.bodyMedium, color = if (c.checked) colors.fg else colors.fg.copy(alpha = 0.8f)) },
                         leadingIcon = {
-                            if (c.checked) Icon(Icons.Filled.Check, contentDescription = null) else Spacer(Modifier.size(24.dp))
+                            if (c.checked) {
+                                Icon(painterResource(R.drawable.lc_check), contentDescription = null, tint = colors.accent, modifier = Modifier.size(18.dp))
+                            } else {
+                                Spacer(Modifier.size(18.dp))
+                            }
                         },
                         onClick = {
                             c.onClick()

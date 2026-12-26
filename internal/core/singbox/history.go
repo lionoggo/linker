@@ -10,9 +10,7 @@ import (
 	"github.com/gofrs/uuid/v5"
 	"github.com/sagernet/sing-box/common/trafficcontrol"
 
-	"github.com/chenhg5/linker/internal/compile"
 	"github.com/chenhg5/linker/internal/core"
-	"github.com/chenhg5/linker/internal/profile"
 )
 
 var _ core.History = (*Core)(nil)
@@ -32,6 +30,8 @@ type closedLog struct {
 	last    uuid.UUID // newest tracker entry already numbered
 	hasLast bool
 	items   []closedItem // oldest first, at most closedLimit
+	// lastRefused is when each refusal was last added (refused).
+	lastRefused map[string]time.Time
 }
 
 type closedItem struct {
@@ -140,8 +140,8 @@ func trackerConnection(m *trafficcontrol.TrackerMetadata, closed bool) core.Conn
 	}
 	// Routing identity is an immutable tracker fact, independent of bounded
 	// diagnostic notes, which may expire while a connection is still open.
-	if m.OutboundType == compile.TypeTailscaleDirect && len(chain) > 0 {
-		chain[len(chain)-1] = profile.PolicyDirect
+	if m.OutboundType == core.TypeTailscaleDirect && len(chain) > 0 {
+		chain[len(chain)-1] = core.PolicyDirect
 	}
 	var up, down int64
 	if m.Upload != nil {
@@ -162,7 +162,7 @@ func trackerConnection(m *trafficcontrol.TrackerMetadata, closed bool) core.Conn
 		end = m.ClosedAt
 	}
 	return core.Connection{
-		SourceIP: sourceIP, SourcePort: sourcePort, SourceName: md.SourceHostname,
+		SourceIP: sourceIP, SourcePort: sourcePort, SourceName: md.SourceHostname, SourceMAC: md.SourceMACAddress.String(),
 		ID: m.ID.String(), Network: md.Network, Host: host, DestIP: ip, DestPort: port,
 		Process: process, Inbound: inbound, Rule: cleanRule(rule), Chain: chain,
 		Upload: up, Download: down, Start: m.CreatedAt, End: end,

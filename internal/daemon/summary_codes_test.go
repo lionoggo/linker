@@ -119,7 +119,7 @@ func TestSubscriptionFetchReasons(t *testing.T) {
 		args       map[string]string
 	}{
 		{"/gone", api.ReasonSubHTTP, map[string]string{"status": "404"}},
-		{"/page", api.ReasonSubFormat, nil},
+		{"/page", api.ReasonSubFormatHTML, nil}, // what came back
 	} {
 		_, err := s.AddSubscription(ctx, api.SubscriptionAdd{Subscription: profile.Subscription{Name: "x", URL: srv.URL + c.path}, Update: true})
 		var e *api.Error

@@ -3,7 +3,7 @@ import { useState } from "react";
 import { Cable, Check, Plus, Trash2, Wifi, WifiOff } from "lucide-react";
 import { api, type Change, type NetworkInfo, type NetworkPolicy } from "../api";
 import { useApp } from "../state";
-import { useT } from "../i18n";
+import { chain, useT } from "../i18n";
 import { Segmented, usePoll, useToast } from "./ui";
 
 type ModeChoice = "keep" | "rule" | "global" | "direct";
@@ -11,7 +11,7 @@ type ModeChoice = "keep" | "rule" | "global" | "direct";
 // NetworkPolicies: switch mode or lines by network (network_policies),
 // with the network the computer is on now and a one-click "this network".
 export function NetworkPolicies() {
-  const { t } = useT();
+  const { t, lang } = useT();
   const toast = useToast();
   const { status, refresh } = useApp();
   const { data, reload } = usePoll(api.network, 5000);
@@ -36,7 +36,7 @@ export function NetworkPolicies() {
   const n = data?.network;
   const online = !!data?.known && !!n?.interface;
   const canHere = online && !!(n?.router_mac || n?.gateway);
-  const label = (p: NetworkPolicy) => describe(p, t);
+  const label = (p: NetworkPolicy) => describe(p, { t, lang });
 
   return (
     <section className="card overflow-hidden">
@@ -72,7 +72,7 @@ export function NetworkPolicies() {
         <div key={p.name} className="flex items-center gap-3 border-b border-line/60 px-5 py-3 last:border-0">
           <div className="w-4 shrink-0 text-accent">{p.name === data?.policy && <Check size={14} aria-label={t("np.active")} />}</div>
           <div className="min-w-0 flex-1">
-            <div className="truncate font-medium">{p.name}</div>
+            <div dir="auto" className="truncate font-medium">{p.name}</div>
             <div className="truncate text-[12px] text-muted" title={label(p).when}>
               {label(p).when} → {label(p).does}
             </div>
@@ -99,12 +99,12 @@ function CurrentNetwork({ info }: { info: NetworkInfo }) {
   return (
     <span>
       {t("np.now", { kind })}
-      {details.length > 0 && <span className="ml-2 font-mono text-[12px] font-normal text-muted">{details.join(" · ")}</span>}
+      {details.length > 0 && <span className="ms-2 font-mono text-[12px] font-normal text-muted">{details.join(" · ")}</span>}
     </span>
   );
 }
 
-function describe(p: NetworkPolicy, t: ReturnType<typeof useT>["t"]) {
+function describe(p: NetworkPolicy, { t }: Pick<ReturnType<typeof useT>, "t" | "lang">) {
   const m = p.match;
   const when = [
     ...(m.router ?? []).map((x) => t("np.router", { mac: x })),
@@ -115,7 +115,7 @@ function describe(p: NetworkPolicy, t: ReturnType<typeof useT>["t"]) {
   ].join(t("np.or"));
   const does = [
     ...(p.mode ? [t(`np.mode.${p.mode as "rule" | "global" | "direct"}`)] : []),
-    ...Object.entries(p.select ?? {}).map(([g, v]) => `${g} → ${v}`),
+    ...Object.entries(p.select ?? {}).map(([g, v]) => chain([g, v])),
   ].join(t("np.and"));
   return { when, does };
 }

@@ -1,9 +1,11 @@
 package singbox
 
 import (
+	"crypto/ecdh"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/base64"
@@ -73,6 +75,29 @@ func TestEndToEndProtocols(t *testing.T) {
 		return m
 	}
 	const uuid = "b831381d-6324-4d53-ad4f-8cda48b30811"
+	// A REALITY server borrows the handshake of a real TLS site.
+	site := httptest.NewUnstartedServer(http.NotFoundHandler())
+	site.TLS = &tls.Config{MinVersion: tls.VersionTLS13, NextProtos: []string{"h2", "http/1.1"}}
+	site.StartTLS()
+	defer site.Close()
+	sitePort := site.Listener.Addr().(*net.TCPAddr).Port
+	priv, err := ecdh.X25519().GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	realityPub := base64.RawURLEncoding.EncodeToString(priv.PublicKey().Bytes())
+	// Vision too, except under the race detector: its pointer check stops
+	// at how sing-vmess reaches into the TLS connection (an address kept
+	// as a number, vless/vision.go), which other builds run as meant.
+	vision, visionLink, visionRocket := "xtls-rprx-vision", "&flow=xtls-rprx-vision", "&xtls=2"
+	if raceEnabled {
+		vision, visionLink, visionRocket = "", "", ""
+	}
+	realityIn := func(int) map[string]any {
+		return map[string]any{"type": "vless", "users": []any{map[string]any{"uuid": uuid, "flow": vision}},
+			"tls": map[string]any{"enabled": true, "server_name": "localhost", "reality": map[string]any{"enabled": true,
+				"handshake": map[string]any{"server": "127.0.0.1", "server_port": sitePort}, "private_key": base64.RawURLEncoding.EncodeToString(priv.Bytes()), "short_id": []any{"ab12"}}}}
+	}
 	key16 := base64.StdEncoding.EncodeToString([]byte("0123456789abcdef"))
 	vmessLink := func(port int) string {
 		b, _ := json.Marshal(map[string]any{"v": "2", "ps": "VMESS-WS", "add": "127.0.0.1", "port": port, "id": uuid, "aid": 0,
@@ -104,6 +129,14 @@ func TestEndToEndProtocols(t *testing.T) {
 		}, func(p int) string {
 			return fmt.Sprintf("vless://%s@127.0.0.1:%d?security=tls&sni=localhost&allowInsecure=1&type=tcp#VLESS-TLS", uuid, p)
 		}},
+		// REALITY, through the link forms people paste: the usual one, and
+		// Shadowrocket's.
+		{"REALITY", realityIn, func(p int) string {
+			return fmt.Sprintf("vless://%s@127.0.0.1:%d?encryption=none&security=reality&sni=localhost&fp=chrome&pbk=%s&sid=ab12&type=tcp%s#REALITY", uuid, p, realityPub, visionLink)
+		}},
+		{"REALITY-ROCKET", realityIn, func(p int) string {
+			return fmt.Sprintf("vless://%s?remarks=REALITY-ROCKET&obfs=none&tls=1&peer=localhost%s&pbk=%s&sid=ab12", base64.StdEncoding.EncodeToString([]byte(fmt.Sprintf("auto:%s@127.0.0.1:%d", uuid, p))), visionRocket, realityPub)
+		}},
 		{"VLESS-WS", func(p int) map[string]any {
 			return map[string]any{"type": "vless", "users": []any{map[string]any{"uuid": uuid}}, "transport": map[string]any{"type": "ws", "path": "/ws"}}
 		}, func(p int) string {
@@ -112,6 +145,17 @@ func TestEndToEndProtocols(t *testing.T) {
 		{"VMESS-WS", func(p int) map[string]any {
 			return map[string]any{"type": "vmess", "users": []any{map[string]any{"uuid": uuid, "alterId": 0}}, "transport": map[string]any{"type": "ws", "path": "/vm"}}
 		}, vmessLink},
+		// VMess over TLS and ws with security auto, as 3x-ui/v2rayN
+		// subscriptions give it (#356). Left to itself sing-box would send
+		// "zero" over TLS, which Xray-family servers refuse; the compiler
+		// sends aes-128-gcm (checked below). sing-box's own server accepts
+		// both, so this shows that the cipher sent works end to end.
+		{"VMESS-TLS-WS", func(int) map[string]any {
+			return map[string]any{"type": "vmess", "users": []any{map[string]any{"uuid": uuid, "alterId": 0}}, "tls": tlsIn(),
+				"transport": map[string]any{"type": "ws", "path": "/vm"}}
+		}, func(p int) string {
+			return fmt.Sprintf(`{name: VMESS-TLS-WS, type: vmess, server: 127.0.0.1, port: %d, uuid: %s, security: auto, tls: {enabled: true, sni: localhost, insecure: true}, transport: {type: ws, path: /vm, host: localhost}}`, p, uuid)
+		}},
 		{"HY2", func(p int) map[string]any {
 			return map[string]any{"type": "hysteria2", "users": []any{map[string]any{"password": "pw"}},
 				"obfs": map[string]any{"type": "salamander", "password": "ob"}, "tls": tlsIn("h3")}
@@ -172,6 +216,11 @@ func TestEndToEndProtocols(t *testing.T) {
 			mixed := freePort(t)
 			y := fmt.Sprintf("mode: rule\nlisten: 127.0.0.1:%d\ndns: {remote: [], direct: [system]}\nproxies:\n  - %s\ngroups:\n  - {name: Proxy, type: select, proxies: [%s]}\nrules:\n  - MATCH,Proxy\n", mixed, entry, tc.name)
 			cfg := compileProfile(t, y, compile.Options{})
+			if tc.name == "VMESS-TLS-WS" {
+				if sec := outboundField(t, cfg, tc.name, "security"); sec != "aes-128-gcm" {
+					t.Fatalf("vmess over TLS with auto: security %v, want aes-128-gcm", sec)
+				}
+			}
 			c := New()
 			if err := c.Start(cfg); err != nil {
 				t.Fatalf("client: %v\n%s", err, cfg)
@@ -210,4 +259,22 @@ func TestEndToEndProtocols(t *testing.T) {
 			}
 		})
 	}
+}
+
+// outboundField is a field of the compiled outbound tagged tag.
+func outboundField(t *testing.T, cfg []byte, tag, field string) any {
+	t.Helper()
+	var c struct {
+		Outbounds []map[string]any `json:"outbounds"`
+	}
+	if err := json.Unmarshal(cfg, &c); err != nil {
+		t.Fatal(err)
+	}
+	for _, o := range c.Outbounds {
+		if o["tag"] == tag {
+			return o[field]
+		}
+	}
+	t.Fatalf("no outbound %q", tag)
+	return nil
 }

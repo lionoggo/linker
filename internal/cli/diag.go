@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/chenhg5/linker/internal/api"
@@ -21,7 +22,9 @@ type diagWritten struct {
 	Logs    int    `json:"logs"`
 	Events  int    `json:"events"`
 	Version string `json:"version"`
-	DryRun  bool   `json:"dry_run"`
+	// Profile is how many seconds of CPU profile the zip holds (--profile).
+	Profile int  `json:"profile_seconds,omitempty"`
+	DryRun  bool `json:"dry_run"`
 }
 
 // exportDiagnostics fetches the report and writes it as a zip
@@ -33,6 +36,15 @@ func exportDiagnostics(ctx context.Context, e *Env) (any, error) {
 	if out != "" && out != "-" {
 		if err := checkOutputPath(out); err != nil {
 			return nil, err
+		}
+	}
+	secs := e.Int("profile")
+	if secs != 0 {
+		if secs < 1 || secs > daemon.ProfileMax {
+			return nil, &api.Error{Code: api.CodeBadRequest, Message: fmt.Sprintf("--profile %d: use 1 to %d seconds", secs, daemon.ProfileMax), Suggestion: "for example --profile 15"}
+		}
+		if out == "-" || strings.EqualFold(filepath.Ext(out), ".json") {
+			return nil, &api.Error{Code: api.CodeBadRequest, Message: "--profile adds files to the .zip report", Suggestion: "leave out --output, or name a .zip file"}
 		}
 	}
 	var d api.Diagnostics
@@ -61,13 +73,21 @@ func exportDiagnostics(ctx context.Context, e *Env) (any, error) {
 		}
 		data = append(b, '\n')
 	} else {
-		b, err := daemon.DiagnosticsZip(d)
+		var extra []daemon.ZipFile
+		if secs > 0 && !dry(e) {
+			var p api.CPUReport
+			if err := call(ctx, e, http.MethodGet, "/v1/diagnostics/profile?seconds="+strconv.Itoa(secs), nil, &p); err != nil {
+				return nil, err
+			}
+			extra = daemon.ProfileFiles(p)
+		}
+		b, err := daemon.DiagnosticsZip(d, extra...)
 		if err != nil {
 			return nil, err
 		}
 		data = b
 	}
-	res := diagWritten{Output: out, Format: format, Bytes: len(data), Logs: len(d.Logs), Events: len(d.Events), Version: d.Version, DryRun: dry(e)}
+	res := diagWritten{Output: out, Format: format, Bytes: len(data), Logs: len(d.Logs), Events: len(d.Events), Version: d.Version, Profile: secs, DryRun: dry(e)}
 	if dry(e) {
 		return res, nil
 	}
@@ -85,6 +105,9 @@ func humanDiag(w io.Writer, v any) {
 			verb = "would write"
 		}
 		fmt.Fprintf(w, "%s %s (%s, %d bytes): %d log lines, %d events; no passwords, UUIDs, tokens or subscription URLs\n", verb, r.Output, r.Format, r.Bytes, r.Logs, r.Events)
+		if r.Profile > 0 {
+			fmt.Fprintf(w, "with %ds of CPU profile (cpu.pprof), the goroutine stacks (goroutines.txt) and a heap profile (heap.pprof): code locations only\n", r.Profile)
+		}
 	default:
 		b, _ := json.MarshalIndent(v, "", "  ")
 		fmt.Fprintln(w, string(b))

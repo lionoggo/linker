@@ -178,4 +178,7 @@ type OverrideCVRResult struct {
 	Override profile.Override        `json:"override"`
 	RuleSets []profile.RuleSet       `json:"rule_sets,omitempty"`
 	Skipped  []profile.ImportWarning `json:"skipped,omitempty"`
+	// UserAgentSet names the subscriptions a Merge file's global-ua became
+	// the User-Agent of (those in its scope without their own).
+	UserAgentSet []string `json:"user_agent_set,omitempty"`
 }

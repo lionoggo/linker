@@ -3,13 +3,17 @@ name: Release
 # Pushing a tag such as v0.1.0, or running this workflow by hand with a
 # version, builds and publishes a GitHub release: the linker CLI for macOS,
 # Windows and Linux, the Linux app (.deb, AppImage), the Mac app (universal DMG and per-architecture zips)
-# and the Windows app (.exe for x64 and ARM). Release notes are
+# the Windows app (.exe for x64 and ARM) and the Android app (APKs per ABI
+# and a universal one, when the signing secrets are set). Release notes are
 # that version's section of CHANGELOG.md. A manual run creates the tag on
 # the commit it ran from.
 #
+# Before publishing, attest signs a build provenance attestation for every
+# file as it will be published (after the Mac app's signing and
+# notarization, the APKs' signing); publish refuses bytes that differ.
 # After publishing, verify downloads the packages on Linux, Windows and
 # macOS and checks them (scripts/verify-release.sh): checksums, versions,
-# and the Mac app's notarization when it was signed. A manual run with
+# attestations, and the Mac app's notarization when it was signed. A manual run with
 # verify_only checks an existing release without building anything.
 # report lists how long every job waited and ran, and why one did not
 # finish (scripts/release-jobs-report.sh).
@@ -29,10 +33,14 @@ on:
         description: "With verify_only: the release's Mac app was signed with the Developer ID (require notarization)"
         type: boolean
         default: true
+      attested:
+        description: "With verify_only: the release has build attestations (require them; releases before v0.7.0 have none)"
+        type: boolean
+        default: true
       mac_runner:
-        description: "Where the macOS jobs run: GitHub's machines, or the maintainer's Mac registered as a self-hosted runner with the label linker-release"
+        description: "Where the macOS jobs run: GitHub's Apple-silicon machines, GitHub's Intel machines (github-intel, when Apple-silicon ones are short), or the maintainer's Mac registered as a self-hosted runner with the label linker-release"
         type: choice
-        options: [github, self-hosted]
+        options: [github, github-intel, self-hosted]
         default: github
 
 env:
@@ -118,7 +126,7 @@ jobs:
     # GitHub's macOS machines can queue for hours; mac_runner self-hosted
     # uses the maintainer's Mac instead (label linker-release, used by this
     # manually started workflow only, never by pull requests).
-    runs-on: ${{ inputs.mac_runner == 'self-hosted' && fromJSON('["self-hosted","macOS","linker-release"]') || 'macos-latest' }}
+    runs-on: ${{ inputs.mac_runner == 'self-hosted' && fromJSON('["self-hosted","macOS","linker-release"]') || inputs.mac_runner == 'github-intel' && 'macos-15-intel' || 'macos-latest' }}
     timeout-minutes: 60
     env:
       SIGN: ${{ secrets.MAC_CERT_P12_BASE64 != '' }}
@@ -195,11 +203,13 @@ jobs:
             mkdir -p "check/$a" && unzip -q "dist/Linker_${{ env.VERSION }}_macos_$a.zip" -d "check/$a"
             codesign --verify --strict --deep "check/$a/Linker.app"
           done
-          for a in universal arm64; do
+          # The universal app and the one for this runner's architecture run;
+          # the other one is checked, not run.
+          case "$(uname -m)" in arm64) host=arm64 other=amd64 otherarch=x86_64 ;; *) host=amd64 other=arm64 otherarch=arm64 ;; esac
+          for a in universal $host; do
             "check/$a/Linker.app/Contents/Resources/linker" version
           done
-          # The runner is Apple silicon: the Intel app is checked, not run.
-          test "$(lipo -archs check/amd64/Linker.app/Contents/MacOS/linker-app)" = x86_64
+          test "$(lipo -archs check/$other/Linker.app/Contents/MacOS/linker-app)" = "$otherarch"
           lipo -archs check/universal/Linker.app/Contents/MacOS/linker-app
           hdiutil attach -nobrowse -readonly -mountpoint "$RUNNER_TEMP/dmg" "dist/Linker_${{ env.VERSION }}_macos.dmg"
           test -d "$RUNNER_TEMP/dmg/Linker.app" && test -L "$RUNNER_TEMP/dmg/Applications"
@@ -282,8 +292,9 @@ jobs:
           name: linux-app-${{ matrix.arch }}
           path: dist/*
 
-  # OpenWrt routers: an ipk per CPU (arm64, armv7, amd64), checked by
-  # installing the amd64 one in the official OpenWrt image.
+  # OpenWrt routers: an ipk (opkg, OpenWrt 24.10 and older) and an apk (apk,
+  # OpenWrt 25.12 and later) per CPU (arm64, armv7, amd64), checked by
+  # installing the amd64 ones in the official OpenWrt images.
   openwrt:
     if: ${{ !inputs.verify_only }}
     runs-on: ubuntu-latest
@@ -294,33 +305,149 @@ jobs:
           go-version-file: go.mod
       - name: Build packages
         run: |
-          make openwrt VERSION=${{ env.VERSION }}
+          make openwrt VERSION=${{ env.VERSION }} OPENWRT_APK=required
           ls -l dist
-      - name: Install and run in OpenWrt 24.10
+      - name: Install and run in OpenWrt 24.10 and 25.12
         run: |
           mkdir -p check
-          OPENWRT_DEPENDS=libc sh scripts/openwrt-package.sh ${{ env.VERSION }}-check amd64 bin/openwrt/linker-amd64
-          mv dist/linker_${{ env.VERSION }}-check_openwrt_amd64.ipk check/
+          OPENWRT_APK=required OPENWRT_DEPENDS=libc sh scripts/openwrt-package.sh ${{ env.VERSION }}-check amd64 bin/openwrt/linker-amd64
+          mv dist/linker_${{ env.VERSION }}-check_openwrt_amd64.ipk dist/linker_${{ env.VERSION }}-check_openwrt_amd64.apk check/
           sh scripts/openwrt-package-test.sh check/linker_${{ env.VERSION }}-check_openwrt_amd64.ipk
+          sh scripts/openwrt-package-test.sh check/linker_${{ env.VERSION }}-check_openwrt_amd64.apk
       - uses: actions/upload-artifact@v4
         with:
           name: openwrt
-          path: dist/*.ipk
+          path: |
+            dist/*.ipk
+            dist/*.apk
+
+  # The Android app: an APK per ABI and a universal one, signed with the
+  # release key from repository secrets (docs/android-plan.md §6). The key
+  # is written to the runner's temporary directory and removed after. With
+  # no key set, the release goes out without APKs and the run says so.
+  android:
+    if: ${{ !inputs.verify_only }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Release signing key
+        id: key
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [ -z "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "::warning::No ANDROID_KEYSTORE_BASE64 secret: this release has no Android APKs (docs/android-plan.md §6)"
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          f="$RUNNER_TEMP/linker-release.jks"
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$f"
+          chmod 600 "$f"
+          echo "ANDROID_KEYSTORE_FILE=$f" >> "$GITHUB_ENV"
+          echo "signed=true" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        if: steps.key.outputs.signed == 'true'
+      - uses: actions/setup-go@v5
+        if: steps.key.outputs.signed == 'true'
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-java@v4
+        if: steps.key.outputs.signed == 'true'
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        if: steps.key.outputs.signed == 'true'
+      - name: Android SDK platform and NDK
+        if: steps.key.outputs.signed == 'true'
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.1" "ndk;27.3.13750724"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.3.13750724" >> "$GITHUB_ENV"
+      - name: Build linkerkit.aar
+        if: steps.key.outputs.signed == 'true'
+        run: make android-aar VERSION=${{ env.VERSION }}
+      - name: Build the signed APKs
+        if: steps.key.outputs.signed == 'true'
+        working-directory: android
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          v="${VERSION#v}"
+          IFS=. read -r major minor patch <<< "${v%%-*}"
+          code=$((major * 1000000 + minor * 1000 + patch))
+          ./gradlew --no-daemon assembleRelease -PlinkerVersion="$v" -PlinkerVersionCode="$code" -PlinkerSplits
+      - name: Check the signatures and name the files
+        if: steps.key.outputs.signed == 'true'
+        run: |
+          mkdir -p dist
+          apksigner="$ANDROID_HOME/build-tools/35.0.1/apksigner"
+          for abi in arm64-v8a x86_64 universal; do
+            src="android/app/build/outputs/apk/release/app-$abi-release.apk"
+            "$apksigner" verify --min-sdk-version 26 "$src"
+            cp "$src" "dist/Linker_${{ env.VERSION }}_android_$abi.apk"
+          done
+          ls -l dist
+      - name: Remove the signing key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/linker-release.jks"
+      - uses: actions/upload-artifact@v4
+        if: steps.key.outputs.signed == 'true'
+        with:
+          name: android-app
+          path: dist/*.apk
+
+  # Build provenance (SLSA, signed through Sigstore) for every file the
+  # release will carry and for SHA256SUMS, made from the final bytes: the
+  # build jobs' artifacts, after signing and notarization. Only this job
+  # may mint the OIDC token and write attestations. It runs before
+  # publish: when it fails, nothing is published. Check one with
+  # `gh attestation verify FILE --repo chenhg5/linker`.
+  attest:
+    needs: [test, cli, mac-app, windows-app, linux-app, openwrt, android]
+    if: ${{ !inputs.verify_only }}
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Checksums
+        # A SHA256SUMS from an earlier attempt of this job is not a build.
+        run: cd dist && rm -f SHA256SUMS && sha256sum * > ../SHA256SUMS && mv ../SHA256SUMS . && cat SHA256SUMS
+      - uses: actions/attest@v4
+        with:
+          subject-path: dist/*
+      # publish checks its files against these before it publishes.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: attested-sha256sums
+          path: dist/SHA256SUMS
+          overwrite: true
 
   publish:
-    needs: [test, cli, mac-app, windows-app, linux-app, openwrt]
+    needs: [attest]
     if: ${{ !inputs.verify_only }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v4
+      # Every build's files, and attest's SHA256SUMS.
       - uses: actions/download-artifact@v4
         with:
           path: dist
           merge-multiple: true
-      - name: Checksums
-        run: cd dist && sha256sum * > SHA256SUMS && cat SHA256SUMS
+      - name: Checksums, the same as the attested ones
+        run: |
+          mv dist/SHA256SUMS attested-SHA256SUMS
+          cd dist && sha256sum * > SHA256SUMS && cat SHA256SUMS
+          diff -u ../attested-SHA256SUMS SHA256SUMS || { echo "::error::these files are not the ones attest attested"; exit 1; }
       - name: Release notes from CHANGELOG.md
         run: |
           awk -v v="## ${{ env.VERSION }}" '
@@ -342,11 +469,14 @@ jobs:
   verify:
     needs: [publish, mac-app]
     if: ${{ always() && (inputs.verify_only || needs.publish.result == 'success') }}
+    permissions:
+      contents: read
+      attestations: read # gh attestation verify
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, windows-latest, macos-latest]
-    runs-on: ${{ matrix.os == 'macos-latest' && inputs.mac_runner == 'self-hosted' && fromJSON('["self-hosted","macOS","linker-release"]') || matrix.os }}
+    runs-on: ${{ matrix.os == 'macos-latest' && inputs.mac_runner == 'self-hosted' && fromJSON('["self-hosted","macOS","linker-release"]') || matrix.os == 'macos-latest' && inputs.mac_runner == 'github-intel' && 'macos-15-intel' || matrix.os }}
     timeout-minutes: 30
     defaults:
       run:
@@ -360,12 +490,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           SIGNED: ${{ inputs.verify_only && format('{0}', inputs.signed) || needs.mac-app.outputs.signed || 'true' }}
-        run: scripts/verify-release.sh "${{ env.VERSION }}" --signed "$SIGNED"
+          ATTESTED: ${{ inputs.verify_only && format('{0}', inputs.attested) || 'true' }}
+        run: scripts/verify-release.sh "${{ env.VERSION }}" --signed "$SIGNED" --attested "$ATTESTED"
 
   # How long each job waited for a runner and ran, and why one did not
   # finish; runs whatever happened to the others.
   report:
-    needs: [test, cli, mac-app, windows-app, linux-app, publish]
+    needs: [test, cli, mac-app, windows-app, linux-app, android, attest, publish]
     if: ${{ always() && !inputs.verify_only }}
     runs-on: ubuntu-latest
     permissions:

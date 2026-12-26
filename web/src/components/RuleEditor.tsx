@@ -7,7 +7,7 @@ import { processRuleName } from "../format";
 import { useApp } from "../state";
 import { RuleSamples, RuleShadowNote, RuleWarnings } from "./RulePreview";
 import { useRuleFeedback } from "./RuleFeedback";
-import { Modal, Segmented, useToast } from "./ui";
+import { Checkbox, Modal, Segmented, useToast } from "./ui";
 
 // A condition of the editor: a plain rule part (TYPE,VALUE) or an AND, OR
 // or NOT holding more conditions.
@@ -76,7 +76,8 @@ const kindOf = (type: string): Kind => (type === "DOMAIN" || type === "DOMAIN-SU
 
 function TypeSelect({ value, types, omit = [], wide, onChange }: { value: string; types: RuleTypes; omit?: string[]; wide?: boolean; onChange: (v: string) => void }) {
   const { t } = useT();
-  const have = types.types.map((x) => x.type).filter((x) => x !== "MATCH" && !omit.includes(x));
+  // SUB-RULE is written as text: a condition and a table, not a policy.
+  const have = types.types.map((x) => x.type).filter((x) => x !== "MATCH" && x !== "SUB-RULE" && !omit.includes(x));
   const rest = have.filter((x) => !named.has(x));
   return (
     <select className={`field shrink-0 text-[12px] ${wide ? "w-[270px] max-w-[60%]" : "w-[190px] max-w-[55%]"}`} value={value} onChange={(e) => onChange(e.target.value)} aria-label={t("rules.type")}>
@@ -175,7 +176,7 @@ function CondEditor({
         )}
       </div>
       {isLogical(cond.type) && (
-        <div className="ml-3 mt-2 space-y-2 border-l-2 border-accent/30 pl-3">
+        <div className="ms-3 mt-2 space-y-2 border-s-2 border-accent/30 ps-3">
           {cond.children.map((c, i) => (
             <CondEditor
               key={i}
@@ -292,8 +293,9 @@ export function RuleForm({ rule, index, types, adding, onCheck, onSubmit, simple
   const { t } = useT();
   const toast = useToast();
   const isFinal = rule?.type === "MATCH";
-  const [mode, setMode] = useState<Mode>(rule?.error ? "text" : "form");
-  const [draft, setDraft] = useState<Draft>(() => rule && !rule.error ? draftOf(rule) : { ...blank("DOMAIN-SUFFIX"), policy: types.groups.find((g) => !g.startsWith("App: ")) ?? "DIRECT", noResolve: false });
+  const textOnly = rule?.type === "SUB-RULE";
+  const [mode, setMode] = useState<Mode>(rule?.error || textOnly ? "text" : "form");
+  const [draft, setDraft] = useState<Draft>(() => rule && !rule.error && !textOnly ? draftOf(rule) : { ...blank("DOMAIN-SUFFIX"), policy: types.groups.find((g) => !g.startsWith("App: ")) ?? "DIRECT", noResolve: false });
   // The Service tab is open; category is the one picked there.
   const [picking, setPicking] = useState(false);
   const [category, setCategory] = useState("");
@@ -341,7 +343,7 @@ export function RuleForm({ rule, index, types, adding, onCheck, onSubmit, simple
   const switchMode = (next: Mode) => {
     if (next === mode) return;
     if (next === "text") { setText(formLine); setPicking(false); setCategory(""); }
-    else if (current?.ok && current.rule) setDraft(draftOf(current.rule));
+    else if (current?.ok && current.rule && current.rule.type !== "SUB-RULE") setDraft(draftOf(current.rule));
     else { toast.fail(new Error(t("rules.fixFirst"))); return; }
     setMode(next);
   };
@@ -361,7 +363,7 @@ export function RuleForm({ rule, index, types, adding, onCheck, onSubmit, simple
     }
     setDraft({ ...draft, ...c });
   };
-  const toggle = !isFinal && <Segmented compact value={mode} onChange={switchMode} options={[{ value: "form", label: t("rules.modeForm") }, { value: "text", label: t("rules.modeText") }]} />;
+  const toggle = !isFinal && !textOnly && <Segmented compact value={mode} onChange={switchMode} options={[{ value: "form", label: t("rules.modeForm") }, { value: "text", label: t("rules.modeText") }]} />;
   const heading = "text-[13px] font-semibold";
   return <form className={panel ? "space-y-6" : "space-y-4"} onSubmit={(e) => { e.preventDefault(); onSubmit(); }}>
     {panel ? modeSlot && toggle && createPortal(toggle, modeSlot) : toggle}
@@ -371,7 +373,7 @@ export function RuleForm({ rule, index, types, adding, onCheck, onSubmit, simple
         <Segmented full value={kind} onChange={setKind} label={t("ruleedit.matchBy")} options={kinds.map((k) => ({ value: k, label: t(`ruleedit.kind.${k}` as Key) }))} />
         {kind === "site" && <div className="space-y-2">
           <input className="field h-9 w-full font-mono text-[13px]" value={draft.value} placeholder={t("ruleedit.sitePlaceholder")} onChange={(e) => setDraft({ ...draft, value: e.target.value })} aria-label={t("ruleedit.website")} spellCheck={false} autoCapitalize="off" autoFocus={adding} />
-          <label className="flex items-center gap-2 text-[12px]"><input type="checkbox" checked={draft.type === "DOMAIN-SUFFIX"} onChange={(e) => setDraft({ ...draft, type: e.target.checked ? "DOMAIN-SUFFIX" : "DOMAIN" })} /><span>{t("ruleedit.subdomains")}</span><span className="min-w-0 truncate text-muted">{t("ruleedit.subdomainsEg", { host: `api.${hostOf(draft.value) || "example.com"}` })}</span></label>
+          <label className="flex items-center gap-2 text-[12px]"><Checkbox checked={draft.type === "DOMAIN-SUFFIX"} onChange={(e) => setDraft({ ...draft, type: e.target.checked ? "DOMAIN-SUFFIX" : "DOMAIN" })} /><span>{t("ruleedit.subdomains")}</span><span className="min-w-0 truncate text-muted">{t("ruleedit.subdomainsEg", { host: `api.${hostOf(draft.value) || "example.com"}` })}</span></label>
         </div>}
         {kind === "app" && <div className="space-y-2">
           <input className="field h-9 w-full text-[13px]" value={draft.value} placeholder={t("ruleedit.appPlaceholder")} onChange={(e) => setDraft({ ...draft, value: e.target.value })} aria-label={t("ruleedit.app")} spellCheck={false} autoCapitalize="off" autoFocus={adding} />
@@ -383,7 +385,7 @@ export function RuleForm({ rule, index, types, adding, onCheck, onSubmit, simple
         </div>}
         {kind === "other" && <div>
           <CondEditor cond={draft} types={types} depth={0} omit={tabTypes} onChange={condition} />
-          {info?.no_resolve && <label className="mt-2 flex items-center gap-2 text-[12px]"><input type="checkbox" checked={draft.noResolve} onChange={(e) => setDraft({ ...draft, noResolve: e.target.checked })} /><span>no-resolve</span><span className="text-muted">{t("rules.noResolveHint")}</span></label>}
+          {info?.no_resolve && <label className="mt-2 flex items-center gap-2 text-[12px]"><Checkbox checked={draft.noResolve} onChange={(e) => setDraft({ ...draft, noResolve: e.target.checked })} /><span>no-resolve</span><span className="text-muted">{t("rules.noResolveHint")}</span></label>}
           {adding && draft.type === "SRC-IP-CIDR" && <p className="mt-2 text-[12px] text-muted">{t("rules.deviceHint")}</p>}
         </div>}
       </section>}

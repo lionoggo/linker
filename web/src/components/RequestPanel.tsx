@@ -128,7 +128,9 @@ export const RequestPanel = forwardRef<HTMLDivElement, Props>(function RequestPa
       ? t("layer.override", { name: r.layer.slice("override:".length) })
       : r.layer.startsWith("module:")
         ? t("layer.module", { name: r.layer.slice("module:".length) })
-        : t("layer.temporary");
+        : r.layer.startsWith("sub_rules:")
+          ? t("layer.subRules", { name: r.layer.slice("sub_rules:".length) })
+          : t("layer.temporary");
   const source = r.source_ip
     ? [fromHere(r.source_ip) ? t("reqd.self") : device, r.source_port ? `${r.source_ip.includes(":") ? `[${r.source_ip}]` : r.source_ip}:${r.source_port}` : r.source_ip].filter(Boolean).join(" · ")
     : r.source_name;

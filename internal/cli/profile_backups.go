@@ -17,9 +17,24 @@ func exportProfileBackup(ctx context.Context, e *Env) (any, error) {
 			return nil, err
 		}
 	}
-	var out api.BackupExport
-	if err := call(ctx, e, http.MethodPost, "/v1/profile/backup", api.BackupExportRequest{IncludeSecrets: e.Bool("include-secrets"), BackupID: e.Str("backup")}, &out); err != nil {
+	req := api.BackupExportRequest{IncludeSecrets: e.Bool("include-secrets"), BackupID: e.Str("backup"), UseSavedPassphrase: e.Bool("saved-passphrase")}
+	var stdinUsed bool
+	pass, err := secretInput(e, "passphrase", &stdinUsed)
+	if err != nil {
 		return nil, err
+	}
+	if pass != nil {
+		req.Passphrase = *pass
+	}
+	var out api.BackupExport
+	if err := call(ctx, e, http.MethodPost, "/v1/profile/backup", req, &out); err != nil {
+		return nil, err
+	}
+	// A daemon that does not know the passphrase fields (an older one
+	// still running after an upgrade) answers a plain file: never write
+	// it where an encrypted one was asked for.
+	if (req.Passphrase != "" || req.UseSavedPassphrase) && (!out.Encrypted || !backup.IsEncrypted([]byte(out.Data))) {
+		return nil, &api.Error{Code: api.CodeInternal, Message: "the daemon did not encrypt the backup; nothing was written", Suggestion: "restart Linker so the daemon is this version, then try again"}
 	}
 	path := e.Str("file")
 	if path == "" {
@@ -36,8 +51,11 @@ func exportProfileBackup(ctx context.Context, e *Env) (any, error) {
 			return nil, &api.Error{Code: api.CodeInternal, Message: "cannot write backup file", Suggestion: "choose a new writable path; existing files are never overwritten"}
 		}
 	}
-	result := map[string]any{"file": path, "includes_secrets": out.IncludesSecrets, "dry_run": dry(e)}
-	if out.IncludesSecrets {
+	result := map[string]any{"file": path, "includes_secrets": out.IncludesSecrets, "encrypted": out.Encrypted, "dry_run": dry(e)}
+	switch {
+	case out.Encrypted:
+		result["warning"] = "Encrypted with the passphrase: keep it, the file cannot be restored without it."
+	case out.IncludesSecrets:
 		result["warning"] = "This unencrypted file contains credentials and subscription URLs."
 	}
 	return result, nil
@@ -52,6 +70,9 @@ func restoreProfileBackup(ctx context.Context, e *Env) (any, error) {
 	if e.Str("preview") != "" {
 		return nil, &api.Error{Code: api.CodeBadRequest, Message: "--preview is used with --apply"}
 	}
+	if e.Str("file") == "" && (e.Str("passphrase") != "" || e.Str("passphrase-file") != "") {
+		return nil, &api.Error{Code: api.CodeBadRequest, Message: "--passphrase opens an encrypted --file; recovery points are not encrypted", Suggestion: "drop --passphrase, or use --file <path>"}
+	}
 	req := api.RestorePreviewRequest{BackupID: e.Str("backup"), ExpectRevision: e.Str("expect-revision"), ExpectBase: e.Str("expect-base")}
 	if path := e.Str("file"); path != "" {
 		if path == "-" {
@@ -62,11 +83,20 @@ func restoreProfileBackup(ctx context.Context, e *Env) (any, error) {
 			return nil, &api.Error{Code: api.CodeBadRequest, Message: "cannot open backup file"}
 		}
 		defer f.Close()
-		b, err := io.ReadAll(io.LimitReader(f, backup.MaxSize+1))
-		if err != nil || len(b) > backup.MaxSize {
+		// An encrypted backup is bigger than the backup it holds.
+		b, err := io.ReadAll(io.LimitReader(f, 2*backup.MaxSize+1))
+		if err != nil || len(b) > 2*backup.MaxSize || (len(b) > backup.MaxSize && !backup.IsEncrypted(b)) {
 			return nil, &api.Error{Code: api.CodeBadRequest, Message: "cannot read backup within 8 MiB"}
 		}
 		req.Data = string(b)
+		var stdinUsed bool
+		pass, err := secretInput(e, "passphrase", &stdinUsed)
+		if err != nil {
+			return nil, err
+		}
+		if pass != nil {
+			req.Passphrase = *pass
+		}
 	}
 	return do[api.RestorePreview](ctx, e, http.MethodPost, "/v1/profile/restore/preview", req)
 }

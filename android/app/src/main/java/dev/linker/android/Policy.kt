@@ -46,8 +46,12 @@ fun downReason(r: String?): DownReason {
     return DownReason.Other(r)
 }
 
-/** Why a smart group last moved. */
+/** Why a smart group last moved, or made its first choice. */
 sealed interface SwitchWhy {
+    data object SpeedTest : SwitchWhy
+    data object FirstConnect : SwitchWhy
+    data object FirstHealth : SwitchWhy
+    data object Tested : SwitchWhy
     data object Better : SwitchWhy
     data class DownFailures(val n: Int) : SwitchWhy
     data object DownCheck : SwitchWhy
@@ -57,6 +61,9 @@ sealed interface SwitchWhy {
 private val switchFailures = Regex("is down \\((\\d+) connection failures in a row\\)")
 
 fun switchWhy(sw: GroupSwitch): SwitchWhy {
+    if (" was fastest in a speed test" in sw.reason) return SwitchWhy.SpeedTest
+    if (sw.from.isEmpty()) return if ("first to connect" in sw.reason) SwitchWhy.FirstConnect else SwitchWhy.FirstHealth
+    if ("is not tested yet" in sw.reason) return SwitchWhy.Tested
     if (!sw.failover) return SwitchWhy.Better
     switchFailures.find(sw.reason)?.let { return SwitchWhy.DownFailures(it.groupValues[1].toInt()) }
     if ("is down (health check failed)" in sw.reason) return SwitchWhy.DownCheck

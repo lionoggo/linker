@@ -106,3 +106,25 @@ func TestClosedConnectionsFollowsCurrentCore(t *testing.T) {
 		t.Fatalf("remote: %+v", c)
 	}
 }
+
+type logFake struct {
+	fake
+	logs core.HelperLogs
+}
+
+func (f *logFake) HelperLogs(context.Context) (core.HelperLogs, error) { return f.logs, nil }
+
+// HelperLogs reaches the Helper whichever core is in use; without a Helper
+// that keeps logs (none, or the Windows app's own process) ErrNoHelper.
+func TestHelperLogs(t *testing.T) {
+	r := &logFake{logs: core.HelperLogs{Crash: "fatal error"}}
+	if l, err := New(&fake{}, r).HelperLogs(context.Background()); err != nil || l.Crash != "fatal error" {
+		t.Fatalf("got %+v, %v", l, err)
+	}
+	if _, err := New(&fake{}, nil).HelperLogs(context.Background()); !errors.Is(err, ErrNoHelper) {
+		t.Fatalf("no remote: %v", err)
+	}
+	if _, err := New(&fake{}, &fake{}).HelperLogs(context.Background()); !errors.Is(err, ErrNoHelper) {
+		t.Fatalf("remote without logs: %v", err)
+	}
+}

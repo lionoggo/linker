@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/chenhg5/linker/internal/core"
 	"github.com/chenhg5/linker/internal/profile"
 )
 
@@ -153,12 +154,11 @@ func ExplainDNS(r *profile.Resolved, name, qtype string) (*DNSExplanation, error
 	}
 
 	for _, pol := range r.DNS.Policy {
-		kind, v := pol.SplitMatch()
-		if kind != profile.DNSMatchSuffix {
+		if kind, _ := pol.SplitMatch(); kind != profile.DNSMatchSuffix && kind != profile.DNSMatchWildcard {
 			ex.Uncertain = append(ex.Uncertain, "dns.policy "+pol.Match+" (needs rule-set data)")
 			continue
 		}
-		if hasSuffix(name, v) {
+		if pol.Matches(name) {
 			ex.Step, ex.Match = DNSStepPolicy, pol.Match
 			reason(DNSReasonPolicy, "dns.policy sends "+pol.Match+" to its own server", "match", pol.Match)
 			if pol.Resolver != "" {
@@ -166,7 +166,10 @@ func ExplainDNS(r *profile.Resolved, name, qtype string) (*DNSExplanation, error
 				if !ok {
 					return nil, fmt.Errorf("dns.policy selects an unknown resolver")
 				}
-				ex.Server, ex.Resolver, ex.Address, ex.Via = s.Name, s.Name, s.URL, s.Via
+				ex.Server, ex.Resolver, ex.Address, ex.Via = s.Name, s.Name, s.URL, r.DNSServerVia(s)
+				if ex.Via != s.Via {
+					ex.Reason += fmt.Sprintf("; the line it asks through (%s) is gone, so queries fail until it is back", s.Via)
+				}
 				return withAlias(ex), nil
 			}
 			switch pol.Server {
@@ -271,10 +274,14 @@ func directAddress(r *profile.Resolved) string {
 		d = r.DNS.Direct[0]
 	}
 	if r.TUN && (d == "system" || d == "local") {
-		return "the network's DNS server (DHCP)"
+		return dhcpWithFallback
 	}
 	return d
 }
+
+// dhcpWithFallback is what "system" means in enhanced mode: the network's
+// DNS server, with public servers answering when it does not (#290).
+var dhcpWithFallback = "the network's DNS server (DHCP), with " + core.FallbackDNS1 + " and " + core.FallbackDNS2 + " when it does not answer"
 
 // remoteServer is the final resolver: remote when configured (and not in
 // direct mode), else direct.
@@ -284,10 +291,13 @@ func remoteServer(r *profile.Resolved) (server, address, via string) {
 	}
 	a := r.DNS.Remote[0]
 	if r.TUN && (a == "system" || a == "local") {
-		return "remote", "the network's DNS server (DHCP)", ""
+		return "remote", dhcpWithFallback, ""
 	}
 	if a == "system" || a == "local" {
 		return "remote", a, ""
+	}
+	if r.DNS.RemoteDirect() || profile.IsLoopbackDNS(profile.DNSServerHost(a)) {
+		return "remote", a, "" // asked from this computer
 	}
 	via = r.GlobalPolicy()
 	if r.Mode == profile.ModeRule {

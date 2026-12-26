@@ -1,0 +1,96 @@
+# A Linker Preview app signed with the Developer ID and notarized, for
+# testing on a real Mac what needs a properly signed app (the Linker Helper
+# registered with SMAppService, docs/enhanced-mode.md). Started by hand;
+# uploads the app as a zip artifact and publishes nothing. Needs the same
+# secrets as the release's Mac job.
+name: Signed Mac preview
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  preview:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - name: The signing secrets are set
+        env:
+          SIGN: ${{ secrets.MAC_CERT_P12_BASE64 != '' && secrets.NOTARY_APPLE_ID != '' }}
+        run: test "$SIGN" = true || { echo "::error::MAC_CERT_P12_BASE64 and the notary secrets are needed"; exit 1; }
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Signing identity and notary profile
+        env:
+          MAC_CERT_P12_BASE64: ${{ secrets.MAC_CERT_P12_BASE64 }}
+          MAC_CERT_PASSWORD: ${{ secrets.MAC_CERT_PASSWORD }}
+          NOTARY_APPLE_ID: ${{ secrets.NOTARY_APPLE_ID }}
+          NOTARY_TEAM_ID: ${{ secrets.NOTARY_TEAM_ID }}
+          NOTARY_PASSWORD: ${{ secrets.NOTARY_PASSWORD }}
+        run: |
+          # A keychain of this job's own; the runner is thrown away after.
+          kc="$RUNNER_TEMP/sign.keychain-db"
+          kcpw=$(openssl rand -hex 16)
+          security create-keychain -p "$kcpw" "$kc"
+          security set-keychain-settings -lut 21600 "$kc"
+          security unlock-keychain -p "$kcpw" "$kc"
+          p12="$RUNNER_TEMP/cert.p12"
+          printf '%s' "$MAC_CERT_P12_BASE64" | base64 --decode > "$p12"
+          if ! security import "$p12" -k "$kc" -P "$MAC_CERT_PASSWORD" -T /usr/bin/codesign >/dev/null; then
+            # A .p12 from a newer macOS may use algorithms this runner cannot
+            # import: OpenSSL 3 packs it again in the older format.
+            ossl="$(brew --prefix openssl@3)/bin/openssl"
+            { "$ossl" pkcs12 -in "$p12" -passin env:MAC_CERT_PASSWORD -nodes -out "$RUNNER_TEMP/id.pem" 2>/dev/null ||
+              "$ossl" pkcs12 -legacy -in "$p12" -passin env:MAC_CERT_PASSWORD -nodes -out "$RUNNER_TEMP/id.pem" 2>/dev/null; } || {
+              echo "::error::MAC_CERT_PASSWORD does not open the .p12 in MAC_CERT_P12_BASE64"; exit 1; }
+            "$ossl" pkcs12 -export -legacy -in "$RUNNER_TEMP/id.pem" -passout env:MAC_CERT_PASSWORD -out "$p12"
+            rm -f "$RUNNER_TEMP/id.pem"
+            security import "$p12" -k "$kc" -P "$MAC_CERT_PASSWORD" -T /usr/bin/codesign >/dev/null
+          fi
+          rm -f "$p12"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$kcpw" "$kc" >/dev/null
+          # The search list as it was, put back at the end (a self-hosted
+          # Mac keeps its keychains).
+          security list-keychains -d user | tr -d '"' > "$RUNNER_TEMP/keychains.orig"
+          security list-keychains -d user -s "$kc" $(cat "$RUNNER_TEMP/keychains.orig")
+          for ca in DeveloperIDG2CA DeveloperIDCA; do
+            curl -fsSL --retry 3 -o "$RUNNER_TEMP/$ca.cer" "https://www.apple.com/certificateauthority/$ca.cer" &&
+              security import "$RUNNER_TEMP/$ca.cer" -k "$kc" >/dev/null 2>&1 || true
+          done
+          # Sign by the identity's hash, so its name stays out of the log.
+          id=$(security find-identity -v -p codesigning "$kc" | awk '/Developer ID Application/ {print $2; exit}')
+          test -n "$id" || { echo "::error::no valid Developer ID Application identity in MAC_CERT_P12_BASE64"; exit 1; }
+          team=$(security find-certificate -c "Developer ID Application" -p "$kc" |
+            openssl x509 -noout -subject -nameopt RFC2253 | grep -o 'OU=[A-Z0-9]\{10\}' | head -1 | cut -c4-)
+          team=${team:-$NOTARY_TEAM_ID}
+          echo "::add-mask::$team"
+          xcrun notarytool store-credentials linker --apple-id "$NOTARY_APPLE_ID" --team-id "$team" \
+            --password "$NOTARY_PASSWORD" --keychain "$kc" >/dev/null
+          {
+            echo "LINKER_SIGN_IDENTITY=$id"
+            echo "LINKER_NOTARY_PROFILE=linker"
+            echo "LINKER_NOTARY_KEYCHAIN=$kc"
+          } >> "$GITHUB_ENV"
+      - name: Build Linker Preview (Developer ID, hardened runtime)
+        run: make preview-app
+      - name: Notarize and staple
+        run: |
+          app="bin/Linker Preview.app"
+          ditto -c -k --norsrc --noextattr --noqtn --noacl --keepParent "$app" preview.zip
+          xcrun notarytool submit preview.zip --keychain-profile "$LINKER_NOTARY_PROFILE" \
+            --keychain "$LINKER_NOTARY_KEYCHAIN" --wait --timeout 60m
+          xcrun stapler staple "$app"
+          spctl --assess --type execute -vv "$app" 2>&1 | grep -q "source=Notarized Developer ID"
+          sh scripts/check-mac-bundle.sh "$app"
+          rm preview.zip
+          mkdir -p dist
+          ditto -c -k --norsrc --noextattr --noqtn --noacl --keepParent "$app" "dist/Linker-Preview-$(git rev-parse --short HEAD).zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linker-preview-signed
+          path: dist/*.zip
+          retention-days: 14

@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -195,15 +196,19 @@ func TestRuleSetsGeoAndLists(t *testing.T) {
 		return api.RuleSetInfo{}
 	}
 
-	// Before any download: the list waits, the core downloads the geo data.
+	// Before any download: both wait, the core runs with empty stand-ins
+	// (it never downloads anything itself, so a first start cannot hang).
 	if r := find("Ads"); r.Kind != "list" || r.Loaded != "waiting" || r.Source != "https://lists.example/…" {
 		t.Fatalf("list before: %+v", r)
 	}
-	if r := find("geoip-cn"); r.Kind != "geoip" || r.Loaded != "core" || r.Interval != "72h" {
+	if r := find("geoip-cn"); r.Kind != "geoip" || r.Loaded != "waiting" || r.Interval != "72h" {
 		t.Fatalf("geo before: %+v", r)
 	}
-	if !strings.Contains(cfg(), `"type": "remote"`) || !strings.Contains(cfg(), "geoip-cn.srs") {
-		t.Fatalf("geo should start as remote:\n%s", cfg())
+	if strings.Contains(cfg(), `"type": "remote"`) || strings.Contains(cfg(), "geoip-cn.srs") || !strings.Contains(cfg(), `"type": "inline"`) {
+		t.Fatalf("geo should start as an inline stand-in:\n%s", cfg())
+	}
+	if rd := s.Status().RuleData; rd == nil || !slices.Equal(rd.Pending, []string{"Ads", "geoip-cn"}) || rd.Error != "" || rd.Downloading {
+		t.Fatalf("status before: %+v", rd)
 	}
 	// A preview with another geo rule records nothing: only a config the
 	// core loads does.
@@ -221,7 +226,7 @@ func TestRuleSetsGeoAndLists(t *testing.T) {
 	}
 
 	// Background update while the list is unreachable: only the geo data
-	// comes, and its first copy waits for the next reload.
+	// comes, and its first copy reloads the core once.
 	mu.Lock()
 	listBody := files["/sub/SECRETTOKEN123/ads.list"]
 	delete(files, "/sub/SECRETTOKEN123/ads.list")
@@ -230,36 +235,39 @@ func TestRuleSetsGeoAndLists(t *testing.T) {
 	if _, err := s.updateRuleSets(ctx, nil, false, false); err != nil {
 		t.Fatal(err)
 	}
-	if count() != n {
-		t.Fatalf("background update reloaded the core %d times for a geo copy", count()-n)
+	if count() != n+1 {
+		t.Fatalf("background update reloaded the core %d times for a geo first copy, want 1", count()-n)
 	}
-	if r := find("geoip-cn"); r.Loaded != "core" || r.UpdatedAt.IsZero() || r.Bytes == 0 {
-		t.Fatalf("geo after background update: %+v", r)
+	geoPath := ruleListFile(s.ruleListBase("__linker_geo_geoip-cn"), "binary")
+	quoted, _ := json.Marshal(geoPath) // as the config writes it (Windows: \\)
+	inConfig := `"path": ` + string(quoted)
+	if r := find("geoip-cn"); r.Loaded != "local" || r.UpdatedAt.IsZero() || r.Bytes == 0 || !strings.Contains(cfg(), inConfig) {
+		t.Fatalf("geo after background update: %+v\n%s", r, cfg())
 	}
 	if r := find("Ads"); r.Loaded != "waiting" || r.Error == "" {
 		t.Fatalf("unreachable list: %+v", r)
 	}
+	if rd := s.Status().RuleData; rd == nil || !slices.Equal(rd.Pending, []string{"Ads"}) || rd.Error == "" || strings.Contains(rd.Error, "SECRETTOKEN123") {
+		t.Fatalf("status after a failed list: %+v", rd)
+	}
+	// It is tried again after a minute, not ten.
+	if due := s.dueRuleSets(); slices.Contains(due, "Ads") {
+		t.Fatalf("retried at once: %v", due)
+	}
+	m := s.ruleListMeta("Ads")
+	m.TriedAt = m.TriedAt.Add(-61 * time.Second)
+	s.saveRuleListMeta("Ads", m)
+	if due := s.dueRuleSets(); !slices.Contains(due, "Ads") {
+		t.Fatalf("not retried after a minute: %v", due)
+	}
 
-	// Asked for, a first copy in use: dry run says it reloads, then it does.
-	geoPath := ruleListFile(s.ruleListBase("__linker_geo_geoip-cn"), "binary")
-	quoted, _ := json.Marshal(geoPath) // as the config writes it (Windows: \\)
-	inConfig := `"path": ` + string(quoted)
-	before, _ := os.ReadFile(geoPath)
-	serve("/SagerNet/sing-geoip/rule-set/geoip-cn.srs", []byte("SRS geoip-cn v2"))
-	dry, err := s.UpdateRuleSets(ctx, api.RuleSetUpdate{Names: []string{"GEOIP-CN"}, DryRun: true})
-	if err != nil || dry.Reload != "would_reload" || !strings.Contains(dry.ReloadReason, "geoip-cn") || len(dry.ReloadFor) != 1 || dry.ReloadFor[0] != "geoip-cn" {
+	// A dry run for a set still waiting says the core would reload.
+	dry, err := s.UpdateRuleSets(ctx, api.RuleSetUpdate{Names: []string{"ads"}, DryRun: true})
+	if err != nil || dry.Reload != "would_reload" || len(dry.ReloadFor) != 1 || dry.ReloadFor[0] != "Ads" {
 		t.Fatalf("dry run: %+v %v", dry, err)
 	}
-	if now, _ := os.ReadFile(geoPath); !bytes.Equal(now, before) {
-		t.Fatal("the dry run changed the copy")
-	}
-	n = count()
-	res, err := s.UpdateRuleSets(ctx, api.RuleSetUpdate{Names: []string{"geoip-cn"}})
-	if err != nil || res.Reload != "reloaded" || len(res.Results) != 1 || !res.Results[0].Changed || count() != n+1 {
-		t.Fatalf("first copy: %+v %v (%d loads)", res, err, count()-n)
-	}
-	if !strings.Contains(cfg(), inConfig) || find("geoip-cn").Loaded != "local" {
-		t.Fatalf("geo copy not loaded:\n%s", cfg())
+	if r := find("Ads"); r.Loaded != "waiting" {
+		t.Fatal("the dry run downloaded")
 	}
 
 	// The list back: its first copy reloads the core in the background
@@ -272,11 +280,14 @@ func TestRuleSetsGeoAndLists(t *testing.T) {
 	if r := find("Ads"); r.Loaded != "local" || r.Rules != 1 || r.Error != "" || count() != n+1 {
 		t.Fatalf("list's first copy: %+v (%d loads)", r, count()-n)
 	}
+	if rd := s.Status().RuleData; rd != nil {
+		t.Fatalf("status with every copy: %+v", rd)
+	}
 
 	// Changed contents: replaced in place, no reload.
 	serve("/SagerNet/sing-geoip/rule-set/geoip-cn.srs", []byte("SRS geoip-cn v3"))
 	n = count()
-	res, err = s.UpdateRuleSets(ctx, api.RuleSetUpdate{})
+	res, err := s.UpdateRuleSets(ctx, api.RuleSetUpdate{})
 	if err != nil || res.Reload != "none" || count() != n {
 		t.Fatalf("content update: %+v %v (%d loads)", res, err, count()-n)
 	}
@@ -306,7 +317,7 @@ func TestRuleSetsGeoAndLists(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !strings.Contains(cfg(), inConfig) {
-		t.Fatal("a failed update made the config fall back to the core's download")
+		t.Fatal("a failed update made the config fall back to the empty stand-in")
 	}
 
 	// The list's token appears nowhere: API, errors, events.
@@ -777,5 +788,109 @@ func TestNamedDNSRuleSetFormatSwitchIsChecked(t *testing.T) {
 	row = update()
 	if checks != 2 || !row.Changed || row.Error != "" || s.ruleListMeta("Office").Format != ruleset.FormatSource || c.starts != starts+1 {
 		t.Fatalf("checked format switch not published and reloaded: checks=%d %+v starts %d/%d", checks, row, c.starts, starts)
+	}
+}
+
+// A first start on a network where the rule data's host does not answer
+// (a real server import hung on this): the core starts at once with empty
+// stand-ins, the direct try gives up, and the data comes through Linker's
+// own proxy, after which the core reloads with it once.
+func TestRuleDataFirstStartFallsBackToTheProxy(t *testing.T) {
+	// Direct: a host that accepts and never answers.
+	hang := make(chan struct{})
+	blocked := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { <-hang }))
+	t.Cleanup(func() { close(hang); blocked.Close() })
+	direct := &http.Client{Transport: &toServerVia{srv: blocked, rt: &http.Transport{ResponseHeaderTimeout: 200 * time.Millisecond}}}
+	// Linker's own proxy (its listen address): serves the list.
+	var proxied []string
+	var pmu sync.Mutex
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		pmu.Lock()
+		proxied = append(proxied, r.URL.Host+r.URL.Path)
+		pmu.Unlock()
+		_, _ = w.Write([]byte("DOMAIN-SUFFIX,ads.example\n"))
+	}))
+	t.Cleanup(proxy.Close)
+
+	home := t.TempDir()
+	prof := "mode: rule\nlisten: " + strings.TrimPrefix(proxy.URL, "http://") + "\ndns: {direct: [system], remote: []}\n" +
+		"rule_sets:\n  - {name: Ads, url: \"http://lists.example/ads.list\", format: list}\n" +
+		"rules:\n  - RULE-SET,Ads,REJECT\n  - MATCH,DIRECT\n"
+	if err := os.WriteFile(filepath.Join(home, "profile.yaml"), []byte(prof), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var on bool
+	var loads int
+	var last []byte
+	var cmu sync.Mutex
+	s, err := New(Config{Home: home, Core: loadCore{fakeCore{on: &on}, &cmu, &loads, &last}, SystemProxy: nopProxy{}, HTTPClient: direct})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Start(api.StartRequest{}); err != nil {
+		t.Fatal(err)
+	}
+	cmu.Lock()
+	cfg, n := string(last), loads
+	cmu.Unlock()
+	if n != 1 || !strings.Contains(cfg, `"type": "inline"`) {
+		t.Fatalf("first start: %d loads\n%s", n, cfg)
+	}
+	// Start asks the background loop to fetch the data now.
+	select {
+	case <-s.ruleKick:
+	default:
+		t.Fatal("start did not ask for the missing rule data")
+	}
+	if rd := s.Status().RuleData; rd == nil || !slices.Equal(rd.Pending, []string{"Ads"}) {
+		t.Fatalf("status before: %+v", rd)
+	}
+
+	s.fetchDueRuleSets(context.Background())
+	pmu.Lock()
+	got := slices.Clone(proxied)
+	pmu.Unlock()
+	if !slices.Equal(got, []string{"lists.example/ads.list"}) {
+		t.Fatalf("through the proxy: %v", got)
+	}
+	cmu.Lock()
+	n = loads
+	cmu.Unlock()
+	if n != 2 {
+		t.Fatalf("loads after the first copy = %d, want 2", n)
+	}
+	for _, r := range s.RuleSets().RuleSets {
+		if r.Name == "Ads" && (r.Loaded != "local" || r.Error != "") {
+			t.Fatalf("Ads: %+v", r)
+		}
+	}
+	if rd := s.Status().RuleData; rd != nil {
+		t.Fatalf("status after: %+v", rd)
+	}
+}
+
+// toServerVia is toServer with its own transport.
+type toServerVia struct {
+	srv *httptest.Server
+	rt  http.RoundTripper
+}
+
+func (t *toServerVia) RoundTrip(r *http.Request) (*http.Response, error) {
+	u, _ := url.Parse(t.srv.URL)
+	r2 := r.Clone(r.Context())
+	r2.URL.Scheme, r2.URL.Host, r2.Host = u.Scheme, u.Host, r.URL.Host
+	return t.rt.RoundTrip(r2)
+}
+
+// Without a client of its own, the daemon's direct downloads give up on a
+// server that never answers after 20 seconds.
+func TestDefaultDownloadClientTimesOut(t *testing.T) {
+	s, err := New(Config{Home: t.TempDir(), Core: fakeCore{on: new(bool)}, SystemProxy: nopProxy{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr, ok := s.http.Transport.(*http.Transport)
+	if !ok || tr.ResponseHeaderTimeout != 20*time.Second || tr.TLSHandshakeTimeout == 0 {
+		t.Fatalf("default transport: %#v", s.http.Transport)
 	}
 }

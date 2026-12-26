@@ -1,0 +1,14 @@
+{
+	"luci-app-linker": {
+		"description": "Open Linker's web page without its password (a one-time sign-in link), and choose where it is served",
+		"read": {
+			"uci": [ "linker" ]
+		},
+		"write": {
+			"ubus": {
+				"luci.linker": [ "login_link" ]
+			},
+			"uci": [ "linker" ]
+		}
+	}
+}

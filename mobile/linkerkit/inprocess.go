@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"github.com/chenhg5/linker/internal/core/singbox"
+	_ "github.com/chenhg5/linker/internal/core/singbox/srsread" // reads .srs copies for route explain
 )
 
 // NewInProcessManager is NewManager with the core in the app's own process

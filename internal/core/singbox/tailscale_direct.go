@@ -3,6 +3,7 @@ package singbox
 import (
 	"context"
 	"errors"
+	"github.com/chenhg5/linker/internal/core"
 	"net"
 	"net/netip"
 
@@ -13,9 +14,6 @@ import (
 	"github.com/sagernet/sing-box/log"
 	M "github.com/sagernet/sing/common/metadata"
 	"github.com/sagernet/sing/service"
-
-	"github.com/chenhg5/linker/internal/compile"
-	"github.com/chenhg5/linker/internal/profile"
 )
 
 type tailscaleDirectOptions struct {
@@ -25,11 +23,11 @@ type tailscaleDirectOptions struct {
 type tailscaleDirect struct{ outbound.Adapter }
 
 func newTailscaleDirect(_ context.Context, _ adapter.Router, _ log.ContextLogger, tag string, opt tailscaleDirectOptions) (adapter.Outbound, error) {
-	bound := &tailscaleDirect{outbound.NewAdapter(compile.TypeTailscaleDirect, tag, []string{"tcp", "udp"}, []string{profile.PolicyDirect})}
+	bound := &tailscaleDirect{outbound.NewAdapter(core.TypeTailscaleDirect, tag, []string{"tcp", "udp"}, []string{core.PolicyDirect})}
 	switch opt.Resolve {
 	case "":
 		return bound, nil
-	case compile.TailscaleResolveDirect, compile.TailscaleResolvePolicy:
+	case core.TailscaleResolveDirect, core.TailscaleResolvePolicy:
 		return &deferredTailscaleDirect{tailscaleDirect: bound, resolve: opt.Resolve}, nil
 	default:
 		return nil, errors.New("unknown deferred Tailscale DIRECT resolver")
@@ -143,7 +141,7 @@ func (t *tailscaleDirect) mixedDirect(ctx context.Context, network string, dest 
 	if !ok || registered != selected {
 		return nil, nil, errors.New("mixed route did not select the registered tailnet outbound")
 	}
-	direct, ok := manager.Outbound(profile.PolicyDirect)
+	direct, ok := manager.Outbound(core.PolicyDirect)
 	if !ok || direct.Type() != C.TypeDirect {
 		return nil, nil, errors.New("mixed DIRECT route requires the registered ordinary DIRECT outbound")
 	}

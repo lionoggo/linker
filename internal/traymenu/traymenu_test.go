@@ -2,8 +2,10 @@ package traymenu
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/chenhg5/linker/internal/api"
 	"github.com/chenhg5/linker/internal/core"
@@ -40,7 +42,7 @@ func find(items []Item, prefix string) (Item, bool) {
 
 func TestBuildRunning(t *testing.T) {
 	m := Build(in(status()))
-	if m.Title != "↓2.0M ↑80K" || !strings.Contains(m.Tooltip, "↓ 2.0 MB/s") {
+	if m.Title != "↓2.0M ↑ 80K" || !strings.Contains(m.Tooltip, "↓ 2.0 MB/s") {
 		t.Fatalf("title %q tooltip %q", m.Title, m.Tooltip)
 	}
 	if sp, ok := m.Find(SpeedID); !ok || sp.Label != "↓ 2.0 MB/s  ↑ 80 KB/s" {
@@ -163,6 +165,33 @@ func TestTUNItem(t *testing.T) {
 		if it.Label != c.label || it.Disabled != c.disabled || it.Checked != c.tun || it.Action != (Action{Kind: ActTUN, On: !c.tun}) {
 			t.Errorf("helper %q tun %v: %+v", c.helper, c.tun, it)
 		}
+	}
+}
+
+func TestTUNNeedsAdminItem(t *testing.T) {
+	st := status()
+	st.TUN, st.TUNNeedsAdmin, st.Helper = true, true, "missing"
+	m := Build(in(st))
+	tun, ok := find(m.Items, "Enhanced Mode (needs administrator rights)")
+	if !ok || !tun.Checked || tun.Action != (Action{Kind: ActTUN, On: false}) {
+		t.Fatalf("enhanced item = %+v", tun)
+	}
+	elev, ok := find(m.Items, "Restart as Administrator…")
+	if !ok || elev.Kind != Button || elev.Action != (Action{Kind: ActElevate}) {
+		t.Fatalf("restart item = %+v", elev)
+	}
+}
+
+func TestTUNNeedsAdminBeforeElevation(t *testing.T) {
+	st := status()
+	st.TUN, st.AdminSupported, st.Admin, st.Helper = false, true, false, "missing"
+	m := Build(in(st))
+	tun, ok := find(m.Items, "Enhanced Mode (needs administrator rights)")
+	if !ok || tun.Checked || tun.Action != (Action{Kind: ActTUN, On: true}) {
+		t.Fatalf("enhanced item = %+v", tun)
+	}
+	if _, ok := find(m.Items, "Restart as Administrator…"); ok {
+		t.Fatal("restart offered before enhanced mode was saved")
 	}
 }
 
@@ -358,21 +387,110 @@ func TestAutomaticGroupCurrent(t *testing.T) {
 	}
 }
 
-// Redrawing the macOS menu leaks memory in Wails: it must happen only
-// when the content changed.
-func TestRedraw(t *testing.T) {
-	for _, c := range []struct {
-		goos    string
-		changed bool
-		want    bool
-	}{
-		{"darwin", false, false},
-		{"darwin", true, true},
-		{"windows", false, true},
-		{"linux", false, true},
+// A latency changing relabels items in place: the shape stays, the labels
+// differ, in the order the menu is drawn.
+func TestShapeIgnoresLabels(t *testing.T) {
+	a := Model{Items: []Item{
+		{Kind: Button, Label: "Start"},
+		{Kind: Separator},
+		{Kind: Submenu, Label: "Proxy", Items: []Item{
+			{Kind: Radio, Label: "jp-01  ·  120 ms", Checked: true, Action: Action{Kind: ActSelect, Group: "Proxy", Member: "jp-01"}},
+			{Kind: Radio, Label: "us-01  ·  210 ms", Action: Action{Kind: ActSelect, Group: "Proxy", Member: "us-01"}},
+		}},
+		{Kind: Label, ID: SpeedID, Label: "↑ 1 KB/s"},
+	}}
+	b := Model{Items: slices.Clone(a.Items)}
+	b.Items[2].Items = slices.Clone(a.Items[2].Items)
+	b.Items[2].Items[1].Label = "us-01  ·  198 ms"
+	if a.Key() == b.Key() {
+		t.Fatal("a new latency should change the key")
+	}
+	if a.Shape() != b.Shape() {
+		t.Fatal("a new latency should not change the shape")
+	}
+	if got, want := b.Labels(), []string{"Start", "jp-01  ·  120 ms", "us-01  ·  198 ms", "↑ 1 KB/s"}; !slices.Equal(got, want) {
+		t.Fatalf("labels %q, want %q", got, want)
+	}
+	// A different choice, or a renamed submenu, is a new shape.
+	c := Model{Items: slices.Clone(b.Items)}
+	c.Items[2].Items = slices.Clone(b.Items[2].Items)
+	c.Items[2].Items[0].Checked, c.Items[2].Items[1].Checked = false, true
+	if c.Shape() == b.Shape() {
+		t.Fatal("a new choice should change the shape")
+	}
+	d := Model{Items: slices.Clone(b.Items)}
+	d.Items[2].Label = "Proxy: us-01"
+	if d.Shape() == b.Shape() {
+		t.Fatal("a submenu's label is part of the shape")
+	}
+}
+
+// TestKeepFirstMatchesSort: keeping the first k rows as they come gives
+// the same rows, in the same order, as sorting them all and taking k.
+func TestKeepFirstMatchesSort(t *testing.T) {
+	labels := []string{"b.test", "A.test", "c.test", "a.test", "B.test", "x", "y", "a.TEST", "z", "m", "n", "b.test", "0"}
+	for k := 1; k <= len(labels)+1; k++ {
+		var kept, all []routeRow
+		for i, l := range labels {
+			r := routeRow{label: l, route: fmt.Sprint(i)}
+			kept = keepFirst(kept, r, k)
+			all = append(all, r)
+		}
+		byName(all)
+		all = all[:min(k, len(all))]
+		if len(kept) != len(all) {
+			t.Fatalf("k=%d: kept %d rows, want %d", k, len(kept), len(all))
+		}
+		for i := range all {
+			if kept[i].label != all[i].label || kept[i].route != all[i].route {
+				t.Fatalf("k=%d row %d: %+v, want %+v", k, i, kept[i], all[i])
+			}
+		}
+	}
+}
+
+// TestRoutesManySites: with thousands of sites the menu shows the first by
+// name and counts the rest.
+func TestRoutesManySites(t *testing.T) {
+	s := &api.Sites{}
+	for i := range 4000 {
+		s.Sites = append(s.Sites, api.SiteRule{Domain: fmt.Sprintf("site%04d.example", 3999-i), SiteRoute: api.SiteRoute{Route: "auto"}})
+	}
+	it, ok := routesItem(Input{Status: api.Status{Running: true}, Sites: s}, texts(i18n.En, "Linker"))
+	if !ok {
+		t.Fatal("no routes item")
+	}
+	if got := it.Items[0].Label; !strings.HasPrefix(got, "site0000.example") {
+		t.Fatalf("first row %q", got)
+	}
+	if last := it.Items[len(it.Items)-1]; last.Kind != Button || !strings.Contains(last.Label, "3990") {
+		t.Fatalf("last item %+v", last)
+	}
+}
+
+// The menu-bar title keeps its length at every speed (V2EX #248): the icon
+// next to it must not move once a second.
+func TestTitleKeepsItsLength(t *testing.T) {
+	speeds := []int64{-1, 0, 7, 980, 999, 1000, 1023, 1024, 12 << 10, 999 << 10, 1000 << 10, 1<<20 - 1, 1 << 20,
+		10<<20 - 1, 10 << 20, 15 << 20, 999 << 20, 1000 << 20, 1<<30 - 1, 1 << 30, 25 << 30, 5 << 40, 1<<63 - 1}
+	for _, down := range speeds {
+		for _, up := range speeds {
+			i := in(status())
+			i.Traffic = api.Traffic{DownBPS: down, UpBPS: up}
+			if got := Build(i).Title; utf8.RuneCountInString(got) != 11 {
+				t.Errorf("down %d up %d: %q has %d characters, want 11", down, up, got, utf8.RuneCountInString(got))
+			}
+		}
+	}
+}
+
+func TestCompact(t *testing.T) {
+	for bps, want := range map[int64]string{
+		0: "0", 980: "980", 1000: "1K", 12 << 10: "12K", 999<<10 + 1023: "999K", 1000 << 10: "0.9M", 1 << 20: "1.0M",
+		1258292: "1.2M", 10<<20 - 1: "9.9M", 15 << 20: "15M", 1000 << 20: "0.9G", 1 << 30: "1.0G", 1<<63 - 1: "999T",
 	} {
-		if got := Redraw(c.goos, c.changed); got != c.want {
-			t.Errorf("Redraw(%q, %v) = %v, want %v", c.goos, c.changed, got, c.want)
+		if got := Compact(bps); got != want {
+			t.Errorf("Compact(%d) = %q, want %q", bps, got, want)
 		}
 	}
 }

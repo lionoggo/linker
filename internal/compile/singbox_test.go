@@ -473,7 +473,9 @@ rules:
 	}
 	// The router's own resolver is dnsmasq, which forwards to Linker:
 	// asking "system" would loop.
-	if servers[TagDNSDirect] != "dhcp" || servers[TagDNSFake] != "fakeip" {
+	// (The hosts file, then the DHCP server with public fallbacks:
+	// systemResolver, #445, #290.)
+	if servers[TagDNSDirect] != TypeDNSSystem || servers[TagDNSDirect+"-net-dhcp"] != "dhcp" || servers[TagDNSFake] != "fakeip" {
 		t.Fatalf("dns servers %v", servers)
 	}
 }
@@ -498,8 +500,14 @@ func TestGeoRuleSetsLocalCopy(t *testing.T) {
 	if len(res.GeoSets) == 0 || res.GeoSets[0].Tag != "geoip-cn" || !strings.HasSuffix(res.GeoSets[0].URL, "geoip-cn.srs") {
 		t.Fatalf("geo sets: %+v", res.GeoSets)
 	}
-	if js := string(res.JSON()); !strings.Contains(js, `"tag": "geoip-cn"`) || !strings.Contains(js, `"type": "remote"`) {
-		t.Fatalf("without a copy the core downloads it:\n%s", js)
+	// Without a copy the core starts at once with an empty stand-in (never
+	// a remote set it would download while starting), and the set is
+	// pending for the daemon to fetch.
+	if js := string(res.JSON()); !strings.Contains(js, `"tag": "geoip-cn"`) || strings.Contains(js, `"remote"`) || strings.Contains(js, "srs") {
+		t.Fatalf("without a copy, a stand-in:\n%s", js)
+	}
+	if len(res.Pending) != 1 || res.Pending[0] != profile.GeoRuleSetName("geoip-cn") {
+		t.Fatalf("pending: %v", res.Pending)
 	}
 	res, err = SingBox(r, Options{RuleSetFiles: map[string]LocalRuleSet{profile.GeoRuleSetName("geoip-cn"): {Path: "/data/geoip-cn.srs", Format: "binary"}}})
 	if err != nil {
@@ -511,6 +519,9 @@ func TestGeoRuleSetsLocalCopy(t *testing.T) {
 	}
 	if len(res.GeoSets) == 0 || res.GeoSets[0].Tag != "geoip-cn" {
 		t.Fatalf("geo sets with a copy: %+v", res.GeoSets)
+	}
+	if len(res.Pending) != 0 {
+		t.Fatalf("pending with a copy: %v", res.Pending)
 	}
 }
 
@@ -579,20 +590,27 @@ func tunInbound(t *testing.T, m map[string]any) map[string]any {
 	return nil
 }
 
-// isIPv6Reject: the rule refusing public IPv6 (IPv6 off).
-func isIPv6Reject(r map[string]any) bool {
+// isIPv6Reject: a rule refusing public IPv6 (IPv6 off), with its
+// conditions past the first two.
+func isIPv6Reject(r map[string]any) ([]any, bool) {
 	sub, _ := r["rules"].([]any)
-	return r["type"] == "logical" && r["mode"] == "and" && r["action"] == "reject" && len(sub) == 2 &&
-		sub[0].(map[string]any)["ip_version"] == float64(6) &&
-		sub[1].(map[string]any)["ip_is_private"] == true && sub[1].(map[string]any)["invert"] == true
+	if r["type"] != "logical" || r["mode"] != "and" || r["action"] != "reject" || len(sub) < 2 ||
+		sub[0].(map[string]any)["ip_version"] != float64(6) ||
+		sub[1].(map[string]any)["ip_is_private"] != true || sub[1].(map[string]any)["invert"] != true {
+		return nil, false
+	}
+	return sub[2:], true
 }
 
-// IPv6 off: names resolve to IPv4 only; connections to public IPv6 are
-// refused right after DNS hijacking (and the gateway's devices left
-// alone), ahead of every other rule: never sent direct. Private and ULA
-// IPv6 go by the rules. Enhanced mode keeps its IPv6 address so IPv6
-// cannot go around the interface; fake IPs have no IPv6 range. Phones
-// have no IPv6 switch: the setting does not apply there.
+// IPv6 off: names resolve to IPv4 only. Connections to public IPv6 are
+// refused by the very first rule, ahead of sniffing, so that enhanced
+// mode refuses them before answering the handshake (#359); port 53 is
+// left to the DNS hijack, and a second refusal right after it (and the
+// gateway's devices left alone) catches the rest, ahead of every other
+// rule: never sent direct. Private and ULA IPv6 go by the rules. Enhanced
+// mode keeps its IPv6 address so IPv6 cannot go around the interface;
+// fake IPs have no IPv6 range. Phones have no IPv6 switch: the setting
+// does not apply there.
 func TestIPv6Off(t *testing.T) {
 	for _, c := range []struct {
 		name string
@@ -609,26 +627,43 @@ func TestIPv6Off(t *testing.T) {
 				t.Fatalf("strategy %v", s)
 			}
 			rs := rules(m)
-			at := -1
+			var at []int
 			for i, r := range rs {
 				if r["ip_version"] != nil {
 					t.Fatalf("a plain ip_version rule refuses private IPv6 too: %v", r)
 				}
-				if isIPv6Reject(r) {
-					at = i
-					break
+				if _, ok := isIPv6Reject(r); ok {
+					at = append(at, i)
 				}
 			}
-			if at < 0 {
-				t.Fatal("no IPv6 reject rule")
+			if len(at) != 2 || at[0] != 0 {
+				t.Fatalf("IPv6 rejects at %v: %v", at, rs)
 			}
-			for _, r := range rs[:at] {
+			left := func(extra []any) bool {
+				for _, e := range extra {
+					if e := e.(map[string]any); e["source_mac_address"] != nil && e["invert"] == true {
+						return true
+					}
+				}
+				return false
+			}
+			first, _ := isIPv6Reject(rs[0])
+			if len(first) == 0 || first[0].(map[string]any)["port"] != float64(53) || first[0].(map[string]any)["invert"] != true {
+				t.Fatalf("the first rule does not leave port 53 to the DNS hijack: %v", rs[0])
+			}
+			if rs[1]["action"] != "sniff" {
+				t.Fatalf("sniffing does not follow the first refusal: %v", rs[1])
+			}
+			if gw := c.name == "gateway"; left(first) != gw {
+				t.Fatalf("devices left alone refused (gateway %v): %v", gw, rs[0])
+			}
+			for _, r := range rs[1:at[1]] {
 				if r["action"] != "sniff" && r["action"] != "hijack-dns" && r["source_mac_address"] == nil {
-					t.Fatalf("rule before the IPv6 reject: %v", r)
+					t.Fatalf("rule before the second IPv6 reject: %v", r)
 				}
 			}
-			if c.name == "gateway" && rs[at-1]["source_mac_address"] == nil {
-				t.Fatalf("the devices left alone come after the IPv6 reject: %v", rs[:at+1])
+			if c.name == "gateway" && rs[at[1]-1]["source_mac_address"] == nil {
+				t.Fatalf("the devices left alone come after the IPv6 reject: %v", rs[:at[1]+1])
 			}
 			if c.name != "desktop" {
 				tun := tunInbound(t, m)
@@ -653,7 +688,7 @@ func TestIPv6Off(t *testing.T) {
 			t.Fatalf("%q %s: strategy changed", c.y, c.opt.Platform)
 		}
 		for _, r := range rules(m) {
-			if isIPv6Reject(r) {
+			if _, ok := isIPv6Reject(r); ok {
 				t.Fatalf("%q %s: IPv6 refused", c.y, c.opt.Platform)
 			}
 		}
@@ -684,7 +719,7 @@ rules:
 	}
 	reject := false
 	for _, r := range rules(m) {
-		if isIPv6Reject(r) {
+		if _, ok := isIPv6Reject(r); ok {
 			reject = true
 			break
 		}
@@ -727,7 +762,7 @@ rules:
 		t.Fatal("strategy changed with IPv6 on")
 	}
 	for _, r := range rules(m) {
-		if isIPv6Reject(r) {
+		if _, ok := isIPv6Reject(r); ok {
 			t.Fatal("public IPv6 refused with IPv6 on")
 		}
 	}
@@ -752,7 +787,7 @@ rules:
 		t.Fatal("phone strategy changed")
 	}
 	for _, r := range rules(m) {
-		if isIPv6Reject(r) {
+		if _, ok := isIPv6Reject(r); ok {
 			t.Fatal("phone refuses public IPv6")
 		}
 	}
@@ -777,6 +812,51 @@ rules:
 	d := build(t, y, Options{TUNIPv4Only: true})["dns"].(map[string]any)
 	if d["strategy"] != "ipv4_only" || d["reverse_mapping"] != nil {
 		t.Fatalf("not plain IPv6 off without IPv6 on the TUN: %v", d)
+	}
+}
+
+// IPv6 off is for the apps: in enhanced mode Linker's own connections (a
+// subscription, an update) are not refused (V2EX #210). Only enhanced mode
+// names the process; without it the refusals stay as they were.
+func TestIPv6OffLeavesLinkerOwnConnections(t *testing.T) {
+	self := []string{"/Applications/Linker.app/Contents/MacOS/Linker"}
+	exempt := func(r map[string]any) bool {
+		extra, _ := isIPv6Reject(r)
+		for _, e := range extra {
+			e := e.(map[string]any)
+			if fmt.Sprint(e["process_path"]) == fmt.Sprint(self) && e["invert"] == true {
+				return true
+			}
+		}
+		return false
+	}
+	for _, c := range []struct {
+		name string
+		y    string
+		opt  Options
+		want bool
+	}{
+		{"enhanced mode", "tun: true\n", Options{Self: self}, true},
+		{"enhanced mode, Linker's path unknown", "tun: true\n", Options{}, false},
+		{"system proxy only", "", Options{Self: self}, false},
+		{"gateway", "gateway: {enabled: true, interfaces: [br-lan]}\n", Options{Self: self}, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			m := build(t, base+c.y+"ipv6: false\nrules: [\"MATCH,Proxy\"]\n", c.opt)
+			n := 0
+			for _, r := range rules(m) {
+				if _, ok := isIPv6Reject(r); !ok {
+					continue
+				}
+				n++
+				if exempt(r) != c.want {
+					t.Fatalf("Linker exempt %v, want %v: %v", exempt(r), c.want, r)
+				}
+			}
+			if n != 2 {
+				t.Fatalf("%d IPv6 refusals", n)
+			}
+		})
 	}
 }
 
@@ -875,5 +955,168 @@ func TestDropMixedULA(t *testing.T) {
 				t.Errorf("%d IPv4-only lookups, want %d: %s", n, tc.want, mustJSON(t, rs))
 			}
 		})
+	}
+}
+
+// Enhanced mode with direct DNS "system": a stand-in for the system
+// resolver (hosts file, per-domain resolvers, #445) whose upstream is the
+// network's DHCP server with public fallbacks (#290); an explicit direct
+// server is used as given. An older Helper (NoSystemDNS) gets the DHCP
+// server alone, under the same tag.
+func TestEnhancedDirectDNSFallsBack(t *testing.T) {
+	servers := func(y string, opt Options) map[string]map[string]any {
+		out := map[string]map[string]any{}
+		for _, s := range build(t, y, opt)["dns"].(map[string]any)["servers"].([]any) {
+			m := s.(map[string]any)
+			out[m["tag"].(string)] = m
+		}
+		return out
+	}
+	checkFallback := func(got map[string]map[string]any, tag string) {
+		t.Helper()
+		w := got[tag]
+		if w["type"] != TypeDNSFallback {
+			t.Fatalf("%s: %v", tag, w)
+		}
+		names := w["servers"].([]any)
+		if len(names) != 1+len(FallbackDNS) || got[names[0].(string)]["type"] != "dhcp" {
+			t.Fatalf("%s servers %v", tag, names)
+		}
+		for i, addr := range FallbackDNS {
+			s := got[names[i+1].(string)]
+			if s["type"] != "udp" || s["server"] != addr || s["detour"] != nil {
+				t.Fatalf("%s fallback %d: %v", tag, i, s)
+			}
+		}
+	}
+	y := "mode: rule\ntun: true\ndns: {direct: [system], remote: [system]}\nrules:\n  - MATCH,DIRECT\n"
+	got := servers(y, Options{})
+	for _, tag := range []string{TagDNSDirect, TagDNSRemote} {
+		if s := got[tag]; s["type"] != TypeDNSSystem || s["upstream"] != tag+"-net" {
+			t.Fatalf("%s: %v", tag, s)
+		}
+		checkFallback(got, tag+"-net")
+	}
+	old := servers(y, Options{NoSystemDNS: true})
+	for _, tag := range []string{TagDNSDirect, TagDNSRemote} {
+		checkFallback(old, tag)
+		if _, ok := old[tag+"-net"]; ok {
+			t.Fatalf("NoSystemDNS: %s-net present", tag)
+		}
+	}
+	for _, s := range old {
+		if s["type"] == TypeDNSSystem {
+			t.Fatal("NoSystemDNS: a system resolver stand-in is present")
+		}
+	}
+	// A dns.policy entry naming "system" gets the stand-in too.
+	pol := servers("mode: rule\ntun: true\ndns:\n  direct: [223.6.6.6]\n  policy:\n    - {match: corp.example, server: system}\nrules:\n  - MATCH,DIRECT\n", Options{})
+	if s := pol[TagDNSPolicy+"1"]; s["type"] != TypeDNSSystem {
+		t.Fatalf("policy system: %v", s)
+	}
+	if s := servers("mode: rule\ntun: true\ndns: {direct: [223.6.6.6]}\nrules:\n  - MATCH,DIRECT\n", Options{})[TagDNSDirect]; s["type"] != "udp" || s["server"] != "223.6.6.6" {
+		t.Fatalf("explicit direct server: %v", s)
+	}
+	if s := servers("mode: rule\ndns: {direct: [system]}\nrules:\n  - MATCH,DIRECT\n", Options{})[TagDNSDirect]; s["type"] != "local" {
+		t.Fatalf("without enhanced mode: %v", s)
+	}
+}
+
+// Global mode without global sends everything to the group Home picks a
+// line in, not to an automatic group listed before it (#415), and remote
+// DNS follows it.
+func TestGlobalModeUsesHomeGroup(t *testing.T) {
+	y := `mode: global
+proxies:
+  - uri: "trojan://pw@hk.example.com:443#HK"
+  - uri: "trojan://pw@jp.example.com:443#JP"
+groups:
+  - {name: Auto, type: smart, proxies: [HK, JP]}
+  - {name: Auto JP, type: smart, proxies: [JP]}
+  - {name: Proxy, type: select, proxies: [Auto, HK, JP]}
+rules: ["MATCH,Proxy"]
+dns:
+  remote: ["https://1.1.1.1/dns-query"]
+`
+	m := build(t, y, Options{})
+	if f := m["route"].(map[string]any)["final"]; f != "Proxy" {
+		t.Fatalf("route final %v, want Proxy", f)
+	}
+	found := false
+	for _, s := range m["dns"].(map[string]any)["servers"].([]any) {
+		if s := s.(map[string]any); s["tag"] == TagDNSRemote {
+			found = true
+			if s["detour"] != "Proxy" {
+				t.Fatalf("remote DNS detour %v, want Proxy", s["detour"])
+			}
+		}
+	}
+	if !found {
+		t.Fatal("no remote DNS server")
+	}
+}
+
+// V2EX #327: Linker's own retries have a port of their own, on loopback
+// with a password, that goes through the line chosen on Home ahead of
+// every rule; none on the phones or when that line is DIRECT.
+func TestFetchPort(t *testing.T) {
+	fetch := &FetchPort{Listen: "127.0.0.1:19998", Password: "fetch-pw"}
+	y := base + "mode: rule\nrules:\n  - MATCH,DIRECT\n"
+	m := build(t, y, Options{Fetch: fetch})
+	var in map[string]any
+	for _, x := range m["inbounds"].([]any) {
+		if o := x.(map[string]any); o["tag"] == TagFetchIn {
+			in = o
+		}
+	}
+	if in == nil || in["type"] != "mixed" || in["listen"] != "127.0.0.1" || in["listen_port"] != float64(19998) {
+		t.Fatalf("fetch inbound %v", in)
+	}
+	users := in["users"].([]any)
+	if u := users[0].(map[string]any); len(users) != 1 || u["username"] != FetchUser || u["password"] != "fetch-pw" {
+		t.Fatalf("fetch users %v", users)
+	}
+	rules := m["route"].(map[string]any)["rules"].([]any)
+	first := -1
+	for i, x := range rules {
+		r := x.(map[string]any)
+		if r["inbound"] == TagFetchIn {
+			if r["action"] != "route" || r["outbound"] != "Proxy" {
+				t.Fatalf("fetch rule %v", r)
+			}
+			first = i
+			break
+		}
+		if r["action"] == "route" || r["action"] == "reject" {
+			t.Fatalf("a rule routes before the fetch rule: %v", r)
+		}
+	}
+	if first < 0 {
+		t.Fatal("no fetch rule")
+	}
+	// Global mode and Direct mode: the same line.
+	for _, mode := range []string{"global", "direct"} {
+		m := build(t, base+"mode: "+mode+"\n", Options{Fetch: fetch})
+		if !strings.Contains(fmt.Sprint(m["route"]), "inbound:fetch-in outbound:Proxy") {
+			t.Fatalf("%s mode: %v", mode, m["route"])
+		}
+	}
+
+	// Without a line there is nothing to go through.
+	p, _ := profile.Parse([]byte("mode: rule\nrules:\n  - MATCH,DIRECT\n"))
+	r, _ := p.Resolve(nil)
+	res, err := SingBox(r, Options{Fetch: fetch})
+	if err != nil || res.Fetch || strings.Contains(string(res.JSON()), TagFetchIn) {
+		t.Fatalf("no line: fetch=%v %v", res.Fetch, err)
+	}
+	// Nor on a phone, which has no proxy port.
+	p, _ = profile.Parse([]byte(base))
+	r, _ = p.Resolve(nil)
+	if res, err := SingBox(r, Options{Platform: PlatformIOS, Fetch: fetch}); err != nil || res.Fetch {
+		t.Fatalf("phone: fetch=%v %v", res.Fetch, err)
+	}
+	// Only on this computer.
+	if _, err := SingBox(r, Options{Fetch: &FetchPort{Listen: "0.0.0.0:19998", Password: "x"}}); err == nil {
+		t.Fatal("a fetch port open to the network was accepted")
 	}
 }

@@ -9,10 +9,28 @@ import Foundation
 enum Words {
     private static let missing = "\u{0}"
 
+    /// The bundle texts come from: the app's, or one language's .lproj
+    /// for the screenshot tests (Words.useLanguage, Debug only).
+    private static var bundle: Bundle = .main
+
+    #if DEBUG
+    /// Shows the texts in this language (an .lproj name such as
+    /// "zh-Hans"), or the person's again with nil. For the screenshot tests.
+    static func useLanguage(_ lproj: String?) {
+        guard let lproj, let path = Bundle.main.path(forResource: lproj, ofType: "lproj"), let b = Bundle(path: path) else {
+            bundle = .main
+            PlaceLanguage.override = nil
+            return
+        }
+        bundle = b
+        PlaceLanguage.override = lproj.hasPrefix("zh-Hant") ? "zh-TW" : lproj.hasPrefix("zh") ? "zh" : "en"
+    }
+    #endif
+
     /// The text for key with its placeholders filled in, or nil when no
     /// language has the key.
     static func text(_ key: String, _ args: [String: String] = [:]) -> String? {
-        let s = Bundle.main.localizedString(forKey: key, value: missing, table: "Shared")
+        let s = bundle.localizedString(forKey: key, value: missing, table: "Shared")
         guard s != missing else { return nil }
         return fill(s, args)
     }

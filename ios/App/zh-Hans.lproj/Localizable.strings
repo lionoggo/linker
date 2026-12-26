@@ -1,48 +1,11 @@
 /* Linker for iOS: Simplified Chinese. Wording follows web/src/i18n.tsx. */
 
-"Home" = "首页";
-"Lines" = "线路";
-"Requests" = "请求";
-"Settings" = "设置";
 
-"Connected" = "已连接";
-"Not connected" = "未连接";
-"Mode" = "出站模式";
-"Rule" = "规则";
-"Global" = "全局";
-"Direct" = "直连";
-"Line" = "当前线路";
-"Last error" = "上次错误";
-"Add a subscription or nodes in Settings." = "请先在设置里添加订阅或节点。";
 
-"Advanced: policy groups" = "高级：策略组";
-"Timeout" = "超时";
 
-"All" = "全部";
 
-"Import nodes" = "导入节点";
-"Paste" = "粘贴";
-"Import" = "导入";
-"Share links (vless://, vmess://, ss://, trojan://, hy2://, tuic://), a base64 list, or a Clash or Surge config." = "分享链接（vless://、vmess://、ss://、trojan://、hy2://、tuic://）、base64 列表，或 Clash / Surge 配置。";
-"About" = "关于";
-"Nodes" = "节点数";
-"Simulator" = "模拟器";
-"Source code (GPL-3.0)" = "源代码（GPL-3.0）";
 
-"Something went wrong" = "出错了";
-"OK" = "好";
 
-"Remove" = "删除";
-"Cancel" = "取消";
-"Read only here. Edit rules in Linker on your computer." = "这里只能查看。请在电脑上的 Linker 里修改规则。";
-"On" = "开";
-"Off" = "关";
-"Search" = "搜索";
-"Search rules" = "搜索规则";
-"Add what you copied" = "从剪贴板添加";
-"A subscription address, share links or a config you copied." = "复制好的订阅地址、分享链接或配置。";
-"iOS asks once to allow Linker's VPN configuration." = "第一次开启时，iOS 会请你允许 Linker 添加 VPN 配置。";
-"The clipboard has no text." = "剪贴板里没有文字。";
 "Turn On Linker" = "开启 Linker";
 "Turn Off Linker" = "关闭 Linker";
 "Turn Linker On or Off" = "开启或关闭 Linker";
@@ -60,6 +23,10 @@
 "Turn Off" = "关闭";
 "Set Mode" = "切换模式";
 "Choose Line" = "选择线路";
-"Filter" = "筛选";
-"Once Linker is on, you can test each line's speed on the Lines page." = "开启后可以在线路页测速。";
 "Group" = "策略组";
+
+"Rule" = "规则";
+"Global" = "全局";
+"Direct" = "直连";
+"Line" = "当前线路";
+"Mode" = "出站模式";

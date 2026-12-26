@@ -83,6 +83,11 @@ func TestOwnedProxyRestoreReportsUnknownReads(t *testing.T) {
 
 func TestNetworksetupErrorOutputIsARefusal(t *testing.T) {
 	exit := errors.New("exit status 8")
+	// The same marker, but an administrator is needed: not a service's own
+	// refusal, which enabling skips.
+	if _, err := networksetupResult("-setwebproxy", "** Error: Command requires admin privileges.\n", exit); !errors.Is(err, ErrAdminRequired) || errors.Is(err, errRefused) {
+		t.Fatalf("admin refusal: %v", err)
+	}
 	if _, err := networksetupResult("-getwebproxy", "** Error: Unable to find item in network database.\n", exit); !errors.Is(err, errRefused) {
 		t.Fatalf("error output with a failed exit: %v", err)
 	}

@@ -13,8 +13,24 @@ android {
         applicationId = "dev.linker.android"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
+        // release.yml passes both: the name is the release tag without its
+        // "v", the code grows with every release (major*1000000 +
+        // minor*1000 + patch), as Android needs for updates.
+        versionCode = (project.findProperty("linkerVersionCode") as String?)?.toInt() ?: 1
         versionName = (project.findProperty("linkerVersion") as String?) ?: "0.0.0-dev"
+    }
+
+    // Release APKs: one per ABI and a universal one (docs/android-plan.md
+    // §6). Only when asked for, so debug builds in CI stay a single APK.
+    if (project.hasProperty("linkerSplits")) {
+        splits {
+            abi {
+                isEnable = true
+                reset()
+                include("arm64-v8a", "x86_64")
+                isUniversalApk = true
+            }
+        }
     }
 
     // Release signing comes only from CI secrets (docs/android-plan.md §6):
@@ -29,6 +45,15 @@ android {
             keyAlias = System.getenv("ANDROID_KEY_ALIAS")
             keyPassword = System.getenv("ANDROID_KEY_PASSWORD")
         }
+    }
+
+    // A Play build (docs/android-plan.md §8, #223): -PlinkerPlay drops
+    // QUERY_ALL_PACKAGES from release builds, which Google Play restricts.
+    // The per-app picker then offers the apps with a launcher entry. The
+    // GitHub APKs (release.yml) are built without it and keep the
+    // permission. CI checks both.
+    if (project.hasProperty("linkerPlay")) {
+        sourceSets.getByName("release").manifest.srcFile("src/play/AndroidManifest.xml")
     }
 
     buildTypes {
@@ -49,8 +74,9 @@ android {
         compose = true
     }
     packaging {
-        // gomobile's libgojni.so is already stripped (-s -w).
-        jniLibs.useLegacyPackaging = false
+        // Compress gomobile's stripped libraries in the APK. Android extracts
+        // them at install time (more installed space, a smaller download).
+        jniLibs.useLegacyPackaging = true
     }
 }
 
@@ -64,6 +90,10 @@ dependencies {
     implementation(libs.compose.material3)
     implementation(libs.compose.ui.tooling.preview)
     implementation(libs.glance.appwidget)
+    implementation(libs.camera.camera2)
+    implementation(libs.camera.lifecycle)
+    implementation(libs.camera.view)
+    implementation(libs.zxing.core)
     testImplementation(libs.junit)
     testImplementation(libs.org.json)
 }

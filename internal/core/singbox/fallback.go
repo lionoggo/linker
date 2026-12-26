@@ -3,6 +3,7 @@ package singbox
 import (
 	"context"
 	"fmt"
+	"github.com/chenhg5/linker/internal/core"
 	"net"
 	"slices"
 	"sync"
@@ -19,8 +20,6 @@ import (
 	M "github.com/sagernet/sing/common/metadata"
 	N "github.com/sagernet/sing/common/network"
 	"github.com/sagernet/sing/service"
-
-	"github.com/chenhg5/linker/internal/compile"
 )
 
 // fallbackOptions configure a linker-fallback outbound: connections go to
@@ -92,7 +91,7 @@ func newFallback(ctx context.Context, _ adapter.Router, logger log.ContextLogger
 		}
 	}
 	f := &fallback{
-		Adapter:  outbound.NewAdapter(compile.TypeFallback, tag, []string{N.NetworkTCP, N.NetworkUDP}, opt.Outbounds),
+		Adapter:  outbound.NewAdapter(core.TypeFallback, tag, []string{N.NetworkTCP, N.NetworkUDP}, opt.Outbounds),
 		ctx:      ctx,
 		manager:  service.FromContext[adapter.OutboundManager](ctx),
 		logger:   logger,

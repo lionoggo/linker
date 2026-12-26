@@ -3,6 +3,7 @@ package netaudit
 import (
 	"net/netip"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -117,6 +118,10 @@ func ParseResolvers(text string) []Resolver {
 			r.Domain = v
 		case strings.HasPrefix(k, "nameserver["):
 			r.Servers = append(r.Servers, v)
+		case k == "port":
+			if n, err := strconv.Atoi(v); err == nil && n > 0 && n < 65536 && n != 53 {
+				r.Port = n
+			}
 		case k == "if_index":
 			if m := resolverInterface.FindStringSubmatch(v); m != nil {
 				r.Interface = m[1]

@@ -13,7 +13,7 @@ set -eu
 HS_IMAGE=${HS_IMAGE:-ghcr.io/juanfont/headscale:0.26.1}
 TS_IMAGE=${TS_IMAGE:-ghcr.io/tailscale/tailscale:stable}
 BASE_IMAGE=${BASE_IMAGE:-$TS_IMAGE}
-TAGS=${TAGS:-with_gvisor,with_quic,with_utls,with_wireguard,with_clash_api,with_dhcp,with_tailscale}
+TAGS=${TAGS:-with_gvisor,with_quic,with_utls,with_wireguard,with_clash_api,with_dhcp,with_tailscale,with_xhttp}
 
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)

@@ -14,7 +14,7 @@ function Collapsible({ title, hint, count, children }: { title: string; hint: Re
   return (
     <div className="border-b border-line/60 last:border-0">
       <button
-        className="flex w-full items-center justify-between gap-6 px-5 py-3.5 text-left hover:bg-fg/[0.02]"
+        className="flex w-full items-center justify-between gap-6 px-5 py-3.5 text-start hover:bg-fg/[0.02]"
         onClick={() => setOpen(!open)}
         aria-expanded={open}
       >

@@ -55,11 +55,15 @@ func (j *jumpRunner) handle(a jumplist.Action) {
 	go run(a.Tray())
 }
 
-// secondLaunchJump reads a jump action from a second launch's arguments
-// (os.Args of that process, program name first).
+// secondLaunchJump reads a jump action from a second launch's arguments:
+// os.Args of that process (program name first), or the arguments alone as
+// POST /v1/app/show passes them (the instance lock forwards os.Args[1:]).
 func secondLaunchJump(args []string) (jumplist.Action, bool) {
 	if len(args) == 0 {
 		return jumplist.Action{}, false
 	}
-	return jumplist.Parse(args[1:])
+	if a, ok := jumplist.Parse(args[1:]); ok {
+		return a, true
+	}
+	return jumplist.Parse(args)
 }

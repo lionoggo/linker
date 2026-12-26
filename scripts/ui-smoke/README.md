@@ -24,7 +24,7 @@ full URL to change the outbound, and display `SERVFAIL` from the running
 core. It uses a unique Helper label, disables updates and does not turn
 on enhanced mode or change the system proxy.
 
-Accent colours (`accent-*` checks): a colour a browser chose before Linker kept it is handed to Linker once, and Linker's wins when it already has one; each colour is chosen in Settings in light and dark at both widths, checking `--accent` on `<html>`, Linker's setting, a second window following it and no sideways scroll; with the system theme the swatches follow a light/dark change; a failed save shows Linker's colour again; the Settings hint is checked in three languages.
+Accent colours (`accent-*` checks): a colour a browser chose before Linker kept it is handed to Linker once, and Linker's wins when it already has one; each colour is chosen in Settings in light and dark at both widths, checking `--accent` on `<html>`, Linker's setting, a second window following it and no sideways scroll; with the system theme the swatches follow a light/dark change; a failed save shows Linker's colour again; another setting changed right after the accent leaves it, and a setting changed elsewhere, as they are; the Settings hint is checked in three languages.
 
 Nothing leaves the machine: the daemon gets a temporary home and free
 local ports, its nodes point at a local port nobody listens on (the core
@@ -74,11 +74,76 @@ stand-in (`LINKER_UPDATE_API`). It does not touch your real profile.
 - Certain shadowing, effective numbering, inactive profile rows, source
   management and rule-list subscription removal. Legacy app/site commands
   remain covered through the API, and retired URLs redirect to Rules/Requests.
+- An encrypted backup download: credentials turn encryption on, different
+  passphrases keep Download off, the file is a `.linker-backup.enc` without
+  the node credential or the passphrase in it; importing it asks for the
+  passphrase, a wrong one says so, the right one previews. The four
+  `backup-encrypt-*.png` and `backup-unlock-*.png` screenshots are always
+  retained for review.
+- The Profile page's Check and Save result is pinned above the editor, not a
+  toast: twelve override warnings show as one "12 override warnings" line
+  that opens to the list, unknown keys as another, and no warning toasts
+  appear (#293). `profile-result-check.png` and `profile-result-saved.png`
+  are always kept.
+- Home: a mode change waits with a spinner; the exit IP hides and stays hidden
+  after a reload; long names lose their middle; the network's DNS server not
+  answering; status chips open Settings at their row; a busy port names the
+  program that uses it (`home-*.png`). Except for the chips, on made-up answers.
+- Requests: every word of a search must match and `-word` excludes; Pause
+  holds the list and Resume catches up. On made-up requests: of 1000 only the
+  rows near the view are drawn and the ones being read stay put; repeats fold
+  into one row that stays selected as it grows; **By app**; **Ask the
+  assistant** only once a model is set.
+- Lines: **Remove source**, deleting a line, the lines that failed their test
+  and hand-added copies all ask first, and removals can be undone; Undo after
+  a switch leaves a newer choice alone; the automatic group is added without
+  being chosen; a subscription's QR code waits for a click; with Linker off
+  the test buttons say why; with 500 lines the filter row stays at the top and
+  the Via dialog draws its choices a page at a time.
+- Line groups: create, rename (the rules that follow are listed) and delete
+  (refused while a rule uses the group); groups inside groups, and folded
+  cards kept after a reload; 300 members drawn a page at a time; service
+  checks with Stop; the main group made automatic keeps its lines, and a
+  profile left without a group to choose in gets one back.
+- Subscriptions from their source card's menu: renaming lists what follows it,
+  a User-Agent and Update via are saved and used by the next download, and
+  Add tries other clients' User-Agents (`subscription-*.png`,
+  `add-subscription-*.png`).
+- A line its subscription dropped: the rule that used it stays on the Rules
+  page, marked Line gone, and works again once the line is back
+  (`line-gone-rules.png`).
+- This build does not update itself: Settings' Version row says so, without a
+  button, a reminder switch or a sidebar card. The rows of a build that does
+  are checked against made-up answers.
+- Sub-rule tables in the Rules page's source manager, extra listeners in
+  Settings (their password is never shown), the LAN password on Settings and
+  Devices, device names, and gateway mode on this computer.
+- Notices above the home page's cards: traffic that goes around Linker, an
+  outdated Linker Helper, a Helper that restarted, and enhanced mode that needs
+  administrator rights. All are simulated.
+- Toasts, popovers and menus stand out in light and dark (`toasts-*.png`,
+  `float-*.png`); a slow first answer shows a skeleton, pages seen before none.
 - The enhanced mode switch where the Linker Helper is not running and this
   Linker cannot install it (Linux CI): Settings shows the command that
   starts it, the switch cannot turn on, and Home points to Settings. (Where
   the app can install it but fails, a message says why and the switch
   settles off.)
+- The dot on Lines in the sidebar, for subscriptions: data running low,
+  expiring soon, three failed updates in a row, each with its reason, gone
+  with the problem or the subscription (`subscription-dot-*.png`).
+- Search in Settings by Ctrl+F: names, other words for them, the folded
+  section, nothing found (`settings-search-*.png`).
+- Checkboxes and drop-downs are drawn by the app, not the system: the line
+  group dialog in light and dark at both widths, by label click, Space and
+  focus ring (`group-dialog-<theme>-<width>.png`, always kept).
+- The AI assistant against a stand-in model on a local port (OpenAI-compatible,
+  so no key): the setup card until a model is set; in light and dark at both
+  widths a question gives a tool step, a reply and a proposal card that
+  changes no rule until applied, with a pasted key kept on this computer;
+  once: Apply adds the rule, Undo removes it, History lists the chat without
+  the key, and the settings open and close. With `UI_SMOKE_WEB=1` the page
+  says the assistant is off on the router's web page. `assistant-setup-*.png`,
+  `assistant-proposal-*.png` and `assistant-applied-*.png` are always kept.
 
 Output: one `PASS`/`FAIL` line per check and `RESULT pass=N fail=M`; exit
 code 1 on any failure, 2 when it cannot start. `UI_SMOKE_DIR` gets
@@ -88,7 +153,8 @@ runs it in the `ui-smoke` job and uploads them when it fails.
 
 Environment: `LINKER_BIN` (default `bin/linker`), `UI_SMOKE_DIR`,
 `UI_SMOKE_SHOTS=all`, `UI_SMOKE_DIST` (another built UI, e.g. to check that
-the test catches a broken one).
+the test catches a broken one), `UI_SMOKE_ONLY=<text>` (only the steps whose
+name contains it).
 
 Run the focused suite separately with `node scripts/ui-smoke/tailscale.cjs`.
 It defaults to Chromium. Set `UI_SMOKE_ENGINES=chromium,webkit` to run both

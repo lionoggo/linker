@@ -10,8 +10,11 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/chenhg5/linker/internal/api"
 	"github.com/chenhg5/linker/internal/client"
 	"github.com/chenhg5/linker/internal/daemon"
+	"github.com/chenhg5/linker/internal/elevation"
+	"github.com/chenhg5/linker/internal/hotkey"
 )
 
 // restartedEnv marks a Linker the app started to replace itself, with the
@@ -23,25 +26,65 @@ const restartedEnv = "LINKER_RESTARTED"
 // daemon's Service so they work even when the Service is stuck: the web
 // UI asks GET /v1/app to know it runs in the app, and POST
 // /v1/app/restart restarts Linker. Other paths go to next.
-func appRoutes(svc *daemon.Service, links *linkHandler, next http.Handler) http.Handler {
+func appRoutes(svc *daemon.Service, links *linkHandler, shortcuts *hotkey.Manager, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if browserRoute(w, r, openDefaultBrowser) {
 			return
 		}
-		if links.routes(w, r) || links.clash.routes(w, r) {
+		if links.routes(w, r) || links.clash.routes(w, r) || hotkeyRoutes(shortcuts, w, r) {
 			return
 		}
 		switch {
 		case r.URL.Path == "/v1/app" && r.Method == http.MethodGet:
-			writeAppJSON(w, http.StatusOK, map[string]any{"app": true, "restart": true, "open_url": true, "notifications": appNotifier != nil})
+			writeAppJSON(w, http.StatusOK, map[string]any{"app": true, "restart": true, "open_url": true, "notifications": appNotifier != nil, "save": true, "lang": true, "open": true, "hotkeys": shortcuts.Supported()})
 		case r.URL.Path == "/v1/app/notifications/authorize" && r.Method == http.MethodPost:
 			// The person turned a kind of notification on: ask the system
 			// for permission now (macOS asks once; elsewhere it is given).
 			ok := appNotifier != nil && appNotifier.authorize()
 			writeAppJSON(w, http.StatusOK, map[string]any{"authorized": ok})
+		case r.URL.Path == "/v1/app/lang" && r.Method == http.MethodPut:
+			// The language chosen in Settings, for the tray menu,
+			// notifications and prompts ("system" follows the system).
+			var req struct {
+				Lang string `json:"lang"`
+			}
+			if err := json.NewDecoder(io.LimitReader(r.Body, 1024)).Decode(&req); err != nil {
+				writeAppJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid", "message": "body: " + err.Error(), "retryable": false})
+				return
+			}
+			home, err := appHome()
+			if err != nil {
+				writeAppJSON(w, http.StatusInternalServerError, map[string]any{"error": "internal", "message": err.Error(), "retryable": true})
+				return
+			}
+			changed, err := setLangPref(home, req.Lang)
+			if err != nil {
+				writeAppJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid", "message": err.Error(), "suggestion": "use en, zh, zh-TW or system", "retryable": false})
+				return
+			}
+			if changed && onLangChange != nil {
+				go onLangChange()
+			}
+			writeAppJSON(w, http.StatusOK, map[string]any{"lang": string(appLang())})
 		case r.URL.Path == "/v1/app/restart" && r.Method == http.MethodPost:
 			if err := restartApp(svc); err != nil {
 				writeAppJSON(w, http.StatusInternalServerError, map[string]any{"error": "internal", "message": "restart: " + err.Error(), "retryable": true})
+				return
+			}
+			writeAppJSON(w, http.StatusOK, map[string]any{"restarting": true})
+		case r.URL.Path == "/v1/app/restart-as-admin" && r.Method == http.MethodPost:
+			// Windows enhanced mode: ask for UAC and restart this app
+			// elevated. The elevated copy turns enhanced mode on.
+			if err := restartAsAdmin(); err != nil {
+				body := map[string]any{"error": "unavailable", "message": err.Error(), "retryable": true}
+				code := http.StatusInternalServerError
+				switch {
+				case errors.Is(err, elevation.ErrCancelled):
+					code, body["reason_code"] = http.StatusConflict, api.ReasonAdminCancelled
+				case errors.Is(err, elevation.ErrUnsupported):
+					code, body["error"] = http.StatusNotImplemented, "unsupported"
+				}
+				writeAppJSON(w, code, body)
 				return
 			}
 			writeAppJSON(w, http.StatusOK, map[string]any{"restarting": true})

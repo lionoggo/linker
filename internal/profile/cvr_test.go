@@ -293,3 +293,27 @@ append:
 		}
 	}
 }
+
+// A Merge file's global-ua is kept for the subscriptions, not reported as
+// unused; one that is not a line of text is.
+func TestCVRMergeGlobalUA(t *testing.T) {
+	imp, err := CVRToOverride([]byte("global-ua: clash-verge/v2.6.0\nmode: rule\n"), CVROptions{Name: "cvr", Scope: OverrideScopeAll})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if imp.UserAgent != "clash-verge/v2.6.0" {
+		t.Fatalf("user agent %q", imp.UserAgent)
+	}
+	for _, sk := range imp.Skipped {
+		if sk.Item == "global-ua" {
+			t.Fatalf("global-ua skipped: %+v", sk)
+		}
+	}
+	imp, err = CVRToOverride([]byte("global-ua: [a, b]\n"), CVROptions{Name: "cvr", Scope: OverrideScopeAll})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if imp.UserAgent != "" || len(imp.Skipped) != 1 || imp.Skipped[0].Item != "global-ua" {
+		t.Fatalf("%+v", imp)
+	}
+}

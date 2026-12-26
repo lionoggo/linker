@@ -306,3 +306,8 @@ func (k kde) get() (Status, error) {
 	}
 	return Status{Enabled: true, Server: v}, nil
 }
+
+func effective() (Proxies, error) {
+	st, err := get()
+	return fromStatus(st), err
+}

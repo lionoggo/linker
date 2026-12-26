@@ -25,8 +25,9 @@ import (
 type tailnetStateStore interface {
 	// StartWithTailnetState starts config like Start, replacing the
 	// helper's copy of the tailnet's identity with st once config passed
-	// every check (not while its core runs that tailnet).
-	StartWithTailnetState(ctx context.Context, config []byte, st core.TailnetState) error
+	// every check (not while its core runs that tailnet), and turns IP
+	// forwarding on or back like StartForwardingContext.
+	StartWithTailnetState(ctx context.Context, config []byte, st core.TailnetState, forward bool) (string, error)
 	// ExportTailnetState is the helper's copy of the tailnet name (a
 	// TailnetSlug), with the generation it was given.
 	ExportTailnetState(name string) (core.TailnetState, error)

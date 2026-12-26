@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -27,10 +28,14 @@ func (s *Service) Settings() api.Settings {
 		SOCKSListen: ptrTo(p.SOCKSListen), HTTPListen: ptrTo(p.HTTPListen),
 		IPv6: ptrTo(!p.IPv6Off()), IPv6AllowULA: ptrTo(p.IPv6AllowULA), TUNStack: ptrTo(cmp.Or(p.TUNStack, profile.TUNStackMixed)), TUNMTU: ptrTo(p.TUNMTU),
 		TUNStrictRoute: ptrTo(p.TUNStrictRoute == nil || *p.TUNStrictRoute), FakeIPFilter: ptrTo(append([]string{}, p.FakeIPFilter...)),
-		DNSRemote: append([]string{}, p.DNS.Remote...), DNSDirect: append([]string{}, p.DNS.Direct...),
+		DNSRemote: append([]string{}, p.DNS.Remote...), DNSRemoteDetour: cmp.Or(p.DNS.RemoteDetour, profile.DNSRemoteProxy), DNSDirect: append([]string{}, p.DNS.Direct...),
 		DNSHosts: map[string]profile.HostValue{}, DNSPolicy: append([]profile.DNSPolicy{}, p.DNS.Policy...),
 		DNSServers: slices.Clone(p.DNS.Servers),
 		LogLevel:   s.logLevel(),
+	}
+	out.LANUser = ptrTo("")
+	if a := p.LANAuth; a != nil {
+		out.LANUser, out.LANPasswordSet = ptrTo(a.Username), a.Password != ""
 	}
 	out.Accent, out.AccentChosen = s.accentLocked()
 	out.HomeLayout = cloneHomeLayout(s.st.HomeLayout)
@@ -45,12 +50,16 @@ func (s *Service) Settings() api.Settings {
 	}
 	speed := !s.st.HideMenuBarSpeed
 	trusted := append([]string{}, s.st.QuickLinksTrusted...)
-	silent, light := !s.st.ShowAtLogin, s.st.LightweightWindow
+	silent, light, dock := !s.st.ShowAtLogin, s.st.LightweightWindow, s.st.HideDockIcon
+	out.UpdateReminders = ptrTo(!s.st.NoUpdateReminders)
 	s.mu.Unlock()
 	if s.appExe != "" {
 		out.MenuBarSpeed = &speed
 		out.QuickLinksTrusted = &trusted
 		out.LaunchSilently, out.LightweightWindow = &silent, &light
+		if dockOS {
+			out.HideDockIcon = &dock
+		}
 		if on, err := autostart.Enabled(); err == nil {
 			out.LaunchAtLogin = &on
 			out.LaunchAtLoginSupported = true
@@ -189,6 +198,8 @@ func (s *Service) PatchSettings(p api.SettingsPatch) (api.Change, error) {
 	req.LaunchAtLogin, req.MenuBarSpeed, req.QuickLinksTrusted, req.DNSHosts, req.DNSPolicy = p.LaunchAtLogin, p.MenuBarSpeed, p.QuickLinksTrusted, nil, nil
 	req.DNSServers = nil
 	req.LaunchSilently, req.LightweightWindow = p.LaunchSilently, p.LightweightWindow
+	req.HideDockIcon = p.HideDockIcon
+	req.UpdateReminders = p.UpdateReminders
 	req.LogLevel = ""
 	if p.LogLevel != nil {
 		req.LogLevel = *p.LogLevel
@@ -212,6 +223,17 @@ func (s *Service) PatchSettings(p api.SettingsPatch) (api.Change, error) {
 	if p.AllowLAN != nil {
 		req.AllowLAN = *p.AllowLAN
 	}
+	if p.LANUser != nil {
+		req.LANUser, req.LANPassword = p.LANUser, p.LANPassword
+	} else if p.LANPassword != nil {
+		// A new password for the saved username.
+		req.LANUser, req.LANPassword = ptrTo(""), p.LANPassword
+		if a := s.currentLANAuth(); a != nil {
+			req.LANUser = ptrTo(a.Username)
+		} else {
+			return api.Change{}, reason(errorf(api.CodeBadRequest, "give lan_user with it", "lan_password without a username"), api.ReasonLANAuth)
+		}
+	}
 	if p.BrowserListen != nil {
 		req.BrowserListen = *p.BrowserListen
 	}
@@ -228,6 +250,9 @@ func (s *Service) PatchSettings(p api.SettingsPatch) (api.Change, error) {
 	}
 	if p.DNSRemote != nil {
 		req.DNSRemote = *p.DNSRemote
+	}
+	if p.DNSRemoteDetour != nil {
+		req.DNSRemoteDetour = cmp.Or(strings.TrimSpace(*p.DNSRemoteDetour), profile.DNSRemoteProxy)
 	}
 	if p.DNSDirect != nil {
 		req.DNSDirect = *p.DNSDirect
@@ -344,6 +369,9 @@ func (s *Service) setSettings(req api.Settings) (api.Change, error) {
 	if (req.LaunchSilently != nil || req.LightweightWindow != nil) && s.appExe == "" {
 		return api.Change{}, errorf(api.CodeUnsupported, "these are the Linker app's window settings", "not running inside the Linker app")
 	}
+	if req.HideDockIcon != nil && (s.appExe == "" || !dockOS) {
+		return api.Change{}, errorf(api.CodeUnsupported, "the Dock icon setting is the Linker app's, on macOS", "not running inside the Linker app on macOS")
+	}
 	if req.QuickLinksTrusted != nil {
 		if s.appExe == "" {
 			return api.Change{}, errorf(api.CodeUnsupported, "linker:// links are handled by the Linker app", "not running inside the Linker app")
@@ -390,6 +418,25 @@ func (s *Service) setSettings(req api.Settings) (api.Change, error) {
 		s.st.HideMenuBarSpeed = !*req.MenuBarSpeed
 		s.saveState()
 		s.mu.Unlock()
+	}
+	if req.UpdateReminders != nil && !req.DryRun {
+		s.mu.Lock()
+		if s.st.NoUpdateReminders == *req.UpdateReminders {
+			s.st.NoUpdateReminders = !*req.UpdateReminders
+			s.saveState()
+		}
+		s.mu.Unlock()
+	}
+	if req.HideDockIcon != nil && !req.DryRun {
+		s.mu.Lock()
+		changed := s.st.HideDockIcon != *req.HideDockIcon
+		s.st.HideDockIcon = *req.HideDockIcon
+		s.saveState()
+		hook := s.dockHook
+		s.mu.Unlock()
+		if changed && hook != nil {
+			go hook(*req.HideDockIcon)
+		}
 	}
 	if (req.LaunchSilently != nil || req.LightweightWindow != nil) && !req.DryRun {
 		s.mu.Lock()
@@ -490,11 +537,30 @@ func (s *Service) setSettings(req api.Settings) (api.Change, error) {
 		s.mu.Unlock()
 		return api.Change{}, err
 	}
+	if req.LANUser != nil {
+		a, err := lanAuthFor(*req.LANUser, req.LANPassword, p.LANAuth)
+		if err != nil {
+			s.mu.Unlock()
+			return api.Change{}, err
+		}
+		p.LANAuth = a
+	}
 	if req.TUNPreserveTailscale != nil {
 		p.TUNPreserveTailscale = *req.TUNPreserveTailscale
 	}
 	if req.DNSRemote != nil {
 		p.DNS.Remote = clean(req.DNSRemote)
+	}
+	// Empty: an older client, which keeps it.
+	switch d := strings.ToLower(strings.TrimSpace(req.DNSRemoteDetour)); d {
+	case "":
+	case profile.DNSRemoteProxy:
+		p.DNS.RemoteDetour = ""
+	case profile.DNSRemoteDirect:
+		p.DNS.RemoteDetour = d
+	default:
+		s.mu.Unlock()
+		return api.Change{}, errorf(api.CodeBadRequest, "proxy (the default) or direct", "dns_remote_detour %q", req.DNSRemoteDetour)
 	}
 	if req.DNSDirect != nil {
 		p.DNS.Direct = clean(req.DNSDirect)
@@ -546,7 +612,7 @@ func (s *Service) setSettings(req api.Settings) (api.Change, error) {
 		ch  api.Change
 		err error
 	)
-	if p.TUNPreserveTailscale == s.prof.TUNPreserveTailscale && p.Listen == s.prof.Listen && p.AllowLAN == s.prof.AllowLAN && p.BrowserListen == s.prof.BrowserListen &&
+	if p.TUNPreserveTailscale == s.prof.TUNPreserveTailscale && p.Listen == s.prof.Listen && p.AllowLAN == s.prof.AllowLAN && p.BrowserListen == s.prof.BrowserListen && sameYAML(p.LANAuth, s.prof.LANAuth) &&
 		p.SOCKSListen == s.prof.SOCKSListen && p.HTTPListen == s.prof.HTTPListen &&
 		p.IPv6Off() == s.prof.IPv6Off() && p.IPv6AllowULA == s.prof.IPv6AllowULA && slices.Equal(p.FakeIPFilter, s.prof.FakeIPFilter) &&
 		cmp.Or(p.TUNStack, profile.TUNStackMixed) == cmp.Or(s.prof.TUNStack, profile.TUNStackMixed) &&
@@ -581,6 +647,7 @@ func (s *Service) setSettings(req api.Settings) (api.Change, error) {
 		// Keep the OS proxy pointing at the (maybe new) port.
 		if e := s.enableSystemProxy(); e != nil {
 			ch.Warnings = append(ch.Warnings, "system proxy: "+e.Error())
+			ch.SystemProxyReason = proxyReason(e)
 		}
 	}
 	if req.LaunchAtLogin != nil && !req.DryRun {
@@ -627,6 +694,17 @@ func (s *Service) LaunchSilently() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return !s.st.ShowAtLogin
+}
+
+// dockOS: the Dock icon setting exists (macOS); tests switch it.
+var dockOS = runtime.GOOS == "darwin"
+
+// HideDockIcon reports whether closing the app's window also hides its
+// Dock icon (macOS).
+func (s *Service) HideDockIcon() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return dockOS && s.st.HideDockIcon
 }
 
 // LightweightWindow reports whether closing the app's window frees it.
@@ -710,4 +788,34 @@ func (s *Service) TrustQuickLink(kind string) {
 		s.st.QuickLinksTrusted = slices.Sorted(slices.Values(append(s.st.QuickLinksTrusted, kind)))
 		s.saveState()
 	}
+}
+
+// currentLANAuth is a copy of the saved LAN username and password.
+func (s *Service) currentLANAuth() *profile.ListenerUser {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if a := s.prof.LANAuth; a != nil {
+		return &profile.ListenerUser{Username: a.Username, Password: a.Password}
+	}
+	return nil
+}
+
+// lanAuthFor is lan_auth from a settings change: user "" clears it; a
+// password left out or *** keeps the saved one, which must exist.
+func lanAuthFor(user string, password *string, cur *profile.ListenerUser) (*profile.ListenerUser, error) {
+	user = strings.TrimSpace(user)
+	if user == "" {
+		return nil, nil
+	}
+	pw := ""
+	if password != nil && *password != secretPlaceholder {
+		pw = *password
+	} else if cur != nil {
+		pw = cur.Password
+	}
+	if err := profile.CheckLANAuth(user, pw, false); err != nil {
+		return nil, reason(errorf(api.CodeBadRequest, "a username without a colon and a password, up to "+strconv.Itoa(profile.MaxLANPassword)+" bytes", "LAN password: %v", err),
+			api.ReasonLANAuth)
+	}
+	return &profile.ListenerUser{Username: user, Password: pw}, nil
 }

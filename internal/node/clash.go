@@ -134,7 +134,12 @@ func FromClash(p ClashProxy) (*Node, error) {
 	case "vless":
 		n.Type = TypeVLESS
 		n.UUID = p.str("uuid")
-		n.Flow = p.str("flow")
+		n.Flow = strings.TrimSuffix(p.str("flow"), "-udp443")
+		if enc := p.str("encryption"); enc != "" && enc != "none" {
+			// Xray's VLESS encryption (mlkem768x25519plus...): without it
+			// the server refuses every connection.
+			return nil, fmt.Errorf("clash proxy %q: VLESS encryption %q is not supported by the sing-box core", n.Name, strings.SplitN(enc, ".", 2)[0])
+		}
 	case "trojan":
 		n.Type = TypeTrojan
 		n.Password = p.str("password")
@@ -264,12 +269,29 @@ func FromClash(p ClashProxy) (*Node, error) {
 			n.Transport.Path = paths[0]
 		}
 	case "xhttp", "splithttp":
-		return nil, fmt.Errorf("clash proxy %q: the xhttp transport is not supported by the sing-box core", n.Name)
+		if n.Type != TypeVLESS {
+			return nil, unsupported(SkipXHTTP, "clash proxy %q: uses the XHTTP transport, which Linker supports for VLESS only", n.Name)
+		}
+		if !XHTTPBuilt {
+			return nil, unsupported(SkipXHTTP, "clash proxy %q: uses the XHTTP transport, which this build of Linker can't connect with", n.Name)
+		}
+		tr, err := clashXHTTP(p.sub("xhttp-opts"))
+		if err != nil {
+			return nil, fmt.Errorf("clash proxy %q: %w", n.Name, err)
+		}
+		n.Transport = tr
 	default:
 		return nil, fmt.Errorf("clash proxy %q: unsupported network %q", n.Name, network)
 	}
 
-	tlsOn := p.bool("tls") || n.Type == TypeTrojan || n.Type == TypeHysteria2 || n.Type == TypeHysteria || n.Type == TypeTUIC || n.Type == TypeAnyTLS
+	if p.bool("tls") && !TakesTLS(n.Type) {
+		if n.Type == TypeSOCKS {
+			return nil, unsupported(SkipTLS, "clash proxy %q: is a SOCKS5 line over TLS, which Linker can't connect with", n.Name)
+		}
+		// mihomo ignores tls on shadowsocks, snell and ssh lines (their
+		// own encryption); so does Linker. Shadowsocks' plugins keep theirs.
+	}
+	tlsOn := p.bool("tls") && TakesTLS(n.Type) || n.Type == TypeTrojan || n.Type == TypeHysteria2 || n.Type == TypeHysteria || n.Type == TypeTUIC || n.Type == TypeAnyTLS
 	if tlsOn {
 		n.TLS = &TLS{
 			Enabled:     true,
@@ -278,14 +300,26 @@ func FromClash(p ClashProxy) (*Node, error) {
 			ALPN:        p.strs("alpn"),
 			Fingerprint: p.str("client-fingerprint"),
 		}
+		// mihomo's fingerprint pins the server's certificate. A value that
+		// is not a SHA-256 is left out (mihomo refuses such a line).
+		if fp, ok := CertSHA256Of(p.str("fingerprint")); ok {
+			n.TLS.CertSHA256 = fp
+		}
 		if r := p.sub("reality-opts"); len(r) > 0 {
-			n.TLS.Reality = &Reality{PublicKey: r.str("public-key"), ShortID: r.str("short-id")}
+			n.TLS.Reality = realityOf(r.str("public-key"), r.str("short-id"))
 			if n.TLS.Fingerprint == "" {
 				n.TLS.Fingerprint = "chrome"
 			}
 		}
 		if e := p.sub("ech-opts"); e.bool("enable") {
 			n.TLS.ECH = &ECH{Enabled: true, Config: e.str("config"), QueryServerName: e.str("query-server-name")}
+		}
+		// mihomo's vmess and vless send the ws Host header as the TLS
+		// server name when servername is not set: lines behind a CDN
+		// (server an IP or another name) depend on it.
+		if n.TLS.SNI == "" && n.TLS.Reality == nil && (n.Type == TypeVMess || n.Type == TypeVLESS) &&
+			n.Transport != nil && (n.Transport.Type == "ws" || n.Transport.Type == "httpupgrade") {
+			n.TLS.SNI = n.Transport.Host
 		}
 	}
 	if err := n.Validate(); err != nil {
@@ -350,10 +384,21 @@ func clashPeer(p ClashProxy) (WireGuardPeer, error) {
 // clashWireGuard reads a mihomo wireguard proxy: one peer in the proxy
 // itself, or several under peers.
 func clashWireGuard(p ClashProxy) (*WireGuard, error) {
-	if len(p.sub("amnezia-wg-option")) > 0 {
-		return nil, fmt.Errorf("AmneziaWG is not supported")
-	}
 	w := &WireGuard{PrivateKey: p.str("private-key"), MTU: p.int("mtu")}
+	if opt := p.sub("amnezia-wg-option"); len(opt) > 0 {
+		a := &Amnezia{}
+		for k, v := range opt {
+			if !isAmneziaKey(k) {
+				return nil, fmt.Errorf("amnezia-wg-option: unknown setting %q", k)
+			}
+			if err := a.set(k, fmt.Sprint(v)); err != nil {
+				return nil, err
+			}
+		}
+		if !a.Plain() {
+			w.Amnezia = a
+		}
+	}
 	for _, ip := range []string{p.str("ip"), p.str("ipv6")} {
 		if ip == "" {
 			continue

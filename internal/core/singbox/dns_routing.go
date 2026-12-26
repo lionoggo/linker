@@ -15,7 +15,7 @@ import (
 	"github.com/sagernet/sing/common/json"
 	"github.com/sagernet/sing/service/filemanager"
 
-	"github.com/chenhg5/linker/internal/compile"
+	"github.com/chenhg5/linker/internal/core"
 )
 
 func routeAction(rule option.Rule) option.RuleAction {
@@ -25,16 +25,30 @@ func routeAction(rule option.Rule) option.RuleAction {
 	return rule.DefaultOptions.RuleAction
 }
 
-// namedResolvePrefix is the compiler's leading group of route.resolve
-// rules. Do not change native routing for configs that do not use it.
-func namedResolvePrefix(rules []option.Rule) int {
-	for i, raw := range rules {
-		a := routeAction(raw)
-		if a.Action != C.RuleActionTypeResolve || !strings.HasPrefix(a.ResolveOptions.Server, compile.TagDNSResolver) {
-			return i
+// namedResolves is the compiler's group of route.resolve rules, at
+// [start, end). Only rules that end a connection's matching may come before
+// it (LAN source limits, the tailnet guard, the IPv6 refusal); start == end
+// when there is none. Do not change native routing for configs without it.
+func namedResolves(rules []option.Rule) (start, end int) {
+	for start < len(rules) {
+		if a := routeAction(rules[start]).Action; a != C.RuleActionTypeReject && a != C.RuleActionTypeRoute {
+			break
 		}
+		start++
 	}
-	return len(rules)
+	end = start
+	for end < len(rules) {
+		if !isNamedResolve(rules[end]) {
+			break
+		}
+		end++
+	}
+	return start, end
+}
+
+func isNamedResolve(rule option.Rule) bool {
+	a := routeAction(rule)
+	return a.Action == C.RuleActionTypeResolve && strings.HasPrefix(a.ResolveOptions.Server, core.TagDNSResolver)
 }
 
 func routeRuleSets(raw option.Rule, visit func(string)) {
@@ -59,7 +73,8 @@ func prepareNamedDNSRuleSets(ctx context.Context, opts *option.Options) error {
 	}
 	rules := opts.Route.Rules
 	sets := map[string]bool{}
-	for _, r := range rules[:namedResolvePrefix(rules)] {
+	start, end := namedResolves(rules)
+	for _, r := range rules[start:end] {
 		routeRuleSets(r, func(tag string) { sets[tag] = true })
 	}
 	for i, rs := range opts.Route.RuleSet {
@@ -175,12 +190,15 @@ func prepareNamedDNSRouting(router adapter.Router, opts option.Options) error {
 		return nil
 	}
 	raw := opts.Route.Rules
-	end := namedResolvePrefix(raw)
-	if end == 0 {
-		return nil // no named resolver: native routing is unchanged
-	}
+	start, end := namedResolves(raw)
 	// With named resolvers the compiler's order is a contract. Refuse to
 	// start rather than run without the DNS authority guards.
+	if slices.ContainsFunc(raw[end:], isNamedResolve) {
+		return fmt.Errorf("named DNS routing: the resolve rules must stand together, before the sniff rule")
+	}
+	if start == end {
+		return nil // no named resolver: native routing is unchanged
+	}
 	if end+1 >= len(raw) || routeAction(raw[end]).Action != C.RuleActionTypeSniff ||
 		routeAction(raw[end+1]).Action != C.RuleActionTypeHijackDNS {
 		return fmt.Errorf("named DNS routing: the sniff and hijack-dns rules must follow the resolve rules")

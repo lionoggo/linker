@@ -38,7 +38,7 @@ struct RulesView: View {
     var body: some View {
         List {
             if model.rules == nil {
-                ProgressView().frame(maxWidth: .infinity)
+                PageLoad(error: model.loadErrors["rules"]) { model.loadRules() }
             } else {
                 Section {
                     ForEach(Array(shown.enumerated()), id: \.offset) { _, row in
@@ -48,13 +48,16 @@ struct RulesView: View {
                         }
                     }
                 } footer: {
-                    Text("Read only here. Edit rules in Linker on your computer.")
+                    Text(Words.ui("phone.rulesReadOnly"))
                 }
+                .panelRows()
             }
         }
-        .quietSearch(text: $query, prompt: String(localized: "Search rules"))
+        .linkerList()
+        .quietSearch(text: $query, prompt: Words.ui("phone.searchRules"))
         .contentMargins(.bottom, tabBarClearance, for: .scrollContent)
         .navigationTitle(Words.ui("rules.title"))
+        .navigationBarTitleDisplayMode(.inline)
         .refreshable { await model.loadRules() }
         .onAppear { model.loadRules() }
     }
@@ -66,33 +69,27 @@ private struct RuleRow: View {
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Text("\(index)").font(.caption2.monospacedDigit()).foregroundStyle(.secondary).frame(minWidth: 20, alignment: .trailing)
+            Text("\(index)").font(.lkNumber(.caption2)).foregroundStyle(Palette.muted).frame(minWidth: 20, alignment: .trailing)
             VStack(alignment: .leading, spacing: 2) {
                 // The tag stays on the first line, whole; a long rule wraps.
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text(what).font(.callout).lineLimit(2)
+                    Text(what).font(.callout).foregroundStyle(Palette.fg).lineLimit(2)
                     if let tag = sourceTag {
-                        Text(tag)
-                            .font(.caption2)
-                            .lineLimit(1)
-                            .fixedSize()
-                            .padding(.horizontal, 4)
-                            .overlay(RoundedRectangle(cornerRadius: 3).stroke(Color.secondary.opacity(0.4)))
-                            .foregroundStyle(.secondary)
+                        Badge(text: tag)
                     }
                 }
                 if let error = rule.error, !error.isEmpty {
-                    Text(Words.ui("rules.unreadable") + ": " + error).font(.caption2).foregroundStyle(.red)
+                    Text(Words.ui("rules.unreadable") + ": " + error).font(.caption2).foregroundStyle(Palette.bad)
                 }
                 if let by = rule.removedBy, !by.isEmpty {
-                    Text(Words.ui("ovr.mark.removed", ["name": by])).font(.caption2).foregroundStyle(.secondary)
+                    Text(Words.ui("ovr.mark.removed", ["name": by])).font(.caption2).foregroundStyle(Palette.muted)
                 }
             }
             Spacer()
-            Text(rule.policy).font(.caption.weight(.medium)).foregroundStyle(.secondary).lineLimit(1)
+            PolicyLabel(policy: rule.policy)
         }
         // An override takes it out: dimmed and struck through, in place.
-        .strikethrough(rule.removedBy?.isEmpty == false, color: .secondary)
+        .strikethrough(rule.removedBy?.isEmpty == false, color: Palette.muted)
         .opacity(rule.removedBy?.isEmpty == false ? 0.55 : 1)
     }
 
@@ -116,23 +113,24 @@ private struct RuleRow: View {
 /// with the override's name. Read only; it is edited in its override.
 private struct OverrideRuleRow: View {
     let rule: OverrideRuleInfo
+    @Environment(\.linkerAccent) private var accent
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             Image(systemName: "plus")
                 .font(.caption2.weight(.semibold))
-                .foregroundStyle(Color.accentColor)
+                .foregroundStyle(accent.ink)
                 .frame(minWidth: 20, alignment: .trailing)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
-                Text(what).font(.callout).lineLimit(2)
-                Text(Words.ui("ovr.mark.from", ["name": rule.override])).font(.caption2).foregroundStyle(Color.accentColor)
+                Text(what).font(.callout).foregroundStyle(Palette.fg).lineLimit(2)
+                Text(Words.ui("ovr.mark.from", ["name": rule.override])).font(.caption2).foregroundStyle(accent.ink)
                 if let error = rule.error, !error.isEmpty {
-                    Text(Words.ui("rules.unreadable") + ": " + error).font(.caption2).foregroundStyle(.red)
+                    Text(Words.ui("rules.unreadable") + ": " + error).font(.caption2).foregroundStyle(Palette.bad)
                 }
             }
             Spacer()
-            Text(rule.policy).font(.caption.weight(.medium)).foregroundStyle(.secondary).lineLimit(1)
+            PolicyLabel(policy: rule.policy)
         }
         .accessibilityElement(children: .combine)
     }
@@ -153,7 +151,8 @@ struct ModulesView: View {
         List {
             if let modules = model.modules {
                 if modules.isEmpty {
-                    Text(Words.ui("mod.none")).foregroundStyle(.secondary)
+                    Text(Words.ui("mod.none")).foregroundStyle(Palette.muted)
+                        .panelRows()
                 } else {
                     Section {
                         ForEach(modules, id: \.name) { m in
@@ -166,13 +165,16 @@ struct ModulesView: View {
                     } footer: {
                         Text(Words.ui("mod.hint") + "\n" + Words.ui("mod.neverRun"))
                     }
+                    .panelRows()
                 }
             } else {
-                ProgressView().frame(maxWidth: .infinity)
+                PageLoad(error: model.loadErrors["modules"]) { model.loadModules() }
             }
         }
+        .linkerList()
         .contentMargins(.bottom, tabBarClearance, for: .scrollContent)
         .navigationTitle(Words.ui("mod.title"))
+        .navigationBarTitleDisplayMode(.inline)
         .refreshable { await model.loadModules() }
         .onAppear { model.loadModules() }
     }
@@ -180,28 +182,29 @@ struct ModulesView: View {
 
 private struct ModuleRow: View {
     let module: ModuleInfo
+    @Environment(\.linkerAccent) private var accent
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
             HStack {
-                Text(module.name).fontWeight(.medium)
+                Text(module.name).fontWeight(.medium).foregroundStyle(Palette.fg)
                 Spacer()
                 Image(systemName: module.enabled ? "checkmark.circle.fill" : "circle")
-                    .foregroundStyle(module.enabled ? Color.accentColor : Color.secondary)
-                    .accessibilityLabel(module.enabled ? "On" : "Off")
+                    .foregroundStyle(module.enabled ? accent.color : Palette.soft)
+                    .accessibilityLabel(Words.ui(module.enabled ? "ovr.on" : "ovr.off"))
             }
             if let d = module.description, !d.isEmpty {
-                Text(d).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                Text(d).font(.lkCaption).foregroundStyle(Palette.muted).lineLimit(2)
             }
             Text(counts(module) + " · " + (module.remote ? module.source : Words.ui("mod.pasted")))
                 .font(.caption2)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Palette.muted)
                 .lineLimit(1)
             if let error = module.lastError, !error.isEmpty {
-                Text(error).font(.caption2).foregroundStyle(.red).lineLimit(2)
+                Text(error).font(.caption2).foregroundStyle(Palette.bad).lineLimit(2)
             }
             if module.update != nil {
-                Text(Words.ui("mod.updateAvailable")).font(.caption2.weight(.medium)).foregroundStyle(.orange)
+                Badge(text: Words.ui("mod.updateAvailable"), tone: .warn)
             }
         }
     }
@@ -217,17 +220,20 @@ private struct ModuleDetail: View {
                 Text(counts(module)).font(.callout)
                 if let d = module.description, !d.isEmpty { Text(d).font(.callout) }
             }
+            .panelRows()
             Section(Words.ui("mod.showRules", ["name": module.name])) {
                 ForEach(Array(module.rules.enumerated()), id: \.offset) { _, line in
                     Text(line).font(.caption.monospaced())
                 }
             }
+            .panelRows()
             if let left = module.leftOut, !left.isEmpty {
                 Section(Words.ui("mod.leftOut", ["n": String(left.count)])) {
                     ForEach(Array(left.enumerated()), id: \.offset) { _, line in
-                        Text(line).font(.caption.monospaced()).foregroundStyle(.secondary)
+                        Text(line).font(.caption.monospaced()).foregroundStyle(Palette.muted)
                     }
                 }
+                .panelRows()
             }
             if let skipped = module.skipped, !skipped.isEmpty {
                 Section(Words.ui("mod.skipped")) {
@@ -235,10 +241,13 @@ private struct ModuleDetail: View {
                         Text(s.text).font(.caption)
                     }
                 }
+                .panelRows()
             }
         }
+        .linkerList()
         .contentMargins(.bottom, tabBarClearance, for: .scrollContent)
         .navigationTitle(module.name)
+        .navigationBarTitleDisplayMode(.inline)
     }
 
     /// Where rules naming a policy Linker does not have go.
@@ -247,6 +256,19 @@ private struct ModuleDetail: View {
         case "proxy", "auto", "direct": return Words.ui("mod.via.\(via)")
         default: return via.hasPrefix("node:") ? String(via.dropFirst(5)) : via
         }
+    }
+}
+
+/// Where a rule sends traffic, on the right of its row: DIRECT and REJECT
+/// in muted grey, a line or group in the text colour.
+private struct PolicyLabel: View {
+    let policy: String
+
+    var body: some View {
+        Text(policy)
+            .font(.lkCaption.weight(.medium))
+            .foregroundStyle(policy == "DIRECT" || policy == "REJECT" ? Palette.muted : Palette.fg)
+            .lineLimit(1)
     }
 }
 

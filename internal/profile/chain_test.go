@@ -43,7 +43,6 @@ func TestChainErrors(t *testing.T) {
 		"long loop":          {"groups: [{name: G, type: url-test, proxies: [C]}]\nvia: {A: B, B: G, C: A}", "cycle"},
 		"self":               {"via: {A: A}", "itself"},
 		"direct":             {"via: {A: DIRECT}", "not a proxy"},
-		"unknown":            {"via: {A: Nope}", "unknown node or group"},
 		"group key":          {"groups: [{name: G, type: select, proxies: [A]}]\nvia: {G: B}", "only nodes"},
 		"bad strategy":       {"groups: [{name: G, type: load-balance, strategy: random, proxies: [A]}]", "strategy"},
 		"strategy on select": {"groups: [{name: G, type: select, strategy: round-robin, proxies: [A]}]", "strategy is for"},

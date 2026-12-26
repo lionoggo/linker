@@ -11,7 +11,8 @@ import (
 )
 
 // unlockWord is one service's result in a line of text: "netflix JP",
-// "netflix (own titles) US", "claude ✗", "gemini ?", "chatgpt ! timeout".
+// "netflix (own titles) US", "claude ✗", "gemini ?", "chatgpt ! timeout",
+// "claude ! failed (tls)".
 func unlockWord(id string, r api.UnlockResult) string {
 	w := id
 	switch r.Status {
@@ -22,6 +23,9 @@ func unlockWord(id string, r api.UnlockResult) string {
 	case api.UnlockUnknown:
 		return w + " ?"
 	case api.UnlockError:
+		if r.Cause != "" {
+			return w + " ! " + r.Error + " (" + r.Cause + ")"
+		}
 		return w + " ! " + r.Error
 	}
 	if r.Region != "" {

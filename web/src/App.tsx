@@ -18,11 +18,15 @@ import {
 } from "lucide-react";
 import { useApp } from "./state";
 import { api } from "./api";
+import { keepWindowOnLinker } from "./appLinks";
 import { QuickLinkConfirm } from "./components/QuickLinkConfirm";
 import { useT, type Key } from "./i18n";
+import { usePoll } from "./components/ui";
+import { SUBS_CHANGED, subTroubles } from "./subs";
 import { PageBoundary } from "./components/PageBoundary";
 import { ReleaseNotesDialog, UpdateNotice } from "./components/Update";
-import { speed } from "./format";
+import { bytes, speed } from "./format";
+import { tellAppReady } from "./appready";
 import Home from "./pages/Home";
 import Locations, { TAB_KEY, type LinesTab } from "./pages/Locations";
 import Devices from "./pages/Devices";
@@ -101,8 +105,25 @@ function initialPage(): PageId {
 export default function App() {
   const [page, setPage] = useState<PageId>(initialPage);
   const { status, offline, traffic } = useApp();
-  const { t } = useT();
+  const { t, pref } = useT();
   useNotificationToasts();
+  const subDot = useSubDot();
+  // The desktop app's tray menu, notifications and prompts follow the
+  // language chosen in Settings: tell the app (it keeps a copy).
+  useEffect(() => {
+    api.appInfo().then((v) => (v?.lang ? api.setAppLang(pref).catch(() => undefined) : undefined));
+  }, [pref]);
+  useEffect(() => {
+    let off: (() => void) | undefined;
+    let gone = false;
+    api.appInfo().then((v) => {
+      if (v?.open && !gone) off = keepWindowOnLinker();
+    });
+    return () => {
+      gone = true;
+      off?.();
+    };
+  }, []);
   // Pages this platform does not offer (status.features): their entries
   // are hidden. An older daemon that does not say keeps them.
   const offered = (id: PageId) => !(id === "audit" && status?.features && !status.features.network_audit);
@@ -165,6 +186,7 @@ export default function App() {
     };
     window.addEventListener("linker-go", go);
     window.addEventListener("keydown", key);
+    tellAppReady(); // "linker-go" is heard from here on
     return () => {
       window.removeEventListener("linker-go", go);
       window.removeEventListener("keydown", key);
@@ -193,13 +215,14 @@ export default function App() {
         aria-current={active ? "page" : undefined}
         aria-keyshortcuts={key ? `${mac ? "Meta" : "Control"}+${key}` : undefined}
         onClick={() => setPage(p.id)}
-        title={key ? `${t(p.label)}  ${mac ? "⌘" : "Ctrl+"}${key}` : t(p.label)}
+        title={p.id === "locations" && subDot ? subDot : key ? `${t(p.label)}  ${mac ? "⌘" : "Ctrl+"}${key}` : t(p.label)}
         className={`relative z-10 flex h-8 items-center gap-2.5 rounded-[7px] px-2.5 text-[13px] transition-colors ${
           active ? "font-medium text-fg" : "text-fg/75 hover:bg-fg/[0.05] hover:text-fg"
         }`}
       >
         <Icon size={16} strokeWidth={active ? 2.1 : 1.7} className={active ? "text-accent2" : ""} />
-        <span className="flex-1 truncate text-left">{t(p.label)}</span>
+        <span className="flex-1 truncate text-start">{t(p.label)}</span>
+        {p.id === "locations" && <Dot why={subDot} />}
         {p.id === "requests" && running && traffic && traffic.connections > 0 && (
           <span className="rounded-full bg-fg/[0.07] px-1.5 text-[10px] tabular-nums text-muted">{traffic.connections}</span>
         )}
@@ -215,7 +238,9 @@ export default function App() {
 
   return (
     <div className="flex h-full overflow-hidden">
-      <aside className="drag flex h-full min-h-0 w-[220px] shrink-0 flex-col bg-sidebar pt-12">
+      {/* macOS draws its window buttons over the sidebar's top; elsewhere the
+          system title bar sits above it, so no room is kept. */}
+      <aside className={`drag flex h-full min-h-0 w-[220px] shrink-0 flex-col bg-sidebar ${mac ? "pt-12" : "pt-5"}`}>
         {/* The list scrolls on its own when the window is shorter than it, so
             the page itself never moves. */}
         <div className="no-drag sidebar-scroll min-h-0 flex-1 overflow-y-auto px-2.5 pb-2">
@@ -267,14 +292,51 @@ export default function App() {
       </aside>
       <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-bg">
         <div className="mx-auto flex w-full max-w-[1080px] min-h-0 flex-1 flex-col">
-          <PageBoundary key={page} title={t("page.errorTitle")} body={t("page.errorBody")} retry={t("page.retry")}>
-            {offline ? <Offline /> : <Page />}
-          </PageBoundary>
+          <div key={page} className="page-in flex min-h-0 flex-1 flex-col">
+            <PageBoundary title={t("page.errorTitle")} body={t("page.errorBody")} retry={t("page.retry")}>
+              {offline ? <Offline /> : <Page />}
+            </PageBoundary>
+          </div>
           {!offline && <QuickLinkConfirm />}
           {!offline && <ReleaseNotesDialog />}
         </div>
       </main>
     </div>
+  );
+}
+
+// useSubDot is why Lines (where the subscriptions are) has a dot in the
+// sidebar, one reason a line, or undefined when nothing needs a look.
+function useSubDot(): string | undefined {
+  const { t } = useT();
+  const { data, reload } = usePoll(api.subscriptions, 30000);
+  useEffect(() => {
+    window.addEventListener(SUBS_CHANGED, reload);
+    return () => window.removeEventListener(SUBS_CHANGED, reload);
+  }, [reload]);
+  const why = subTroubles(data).map((x) => {
+    switch (x.kind) {
+      case "expiring":
+        return t("nav.subs.expiring", { name: x.name, n: x.days });
+      case "low":
+        return t("nav.subs.low", { name: x.name, left: bytes(x.left) });
+      case "failing":
+        return t("nav.subs.failing", { name: x.name, n: x.times });
+      default:
+        return t(`nav.subs.${x.kind}`, { name: x.name });
+    }
+  });
+  return why.length ? why.join("\n") : undefined;
+}
+
+// Dot says that something behind a sidebar entry needs a look; screen
+// readers hear why, the pointer shows it as the entry's tooltip.
+function Dot({ why, className = "" }: { why?: string; className?: string }) {
+  if (!why) return null;
+  return (
+    <span className={`h-1.5 w-1.5 shrink-0 rounded-full bg-warn ${className}`} data-sub-dot>
+      <span className="sr-only">{why}</span>
+    </span>
   );
 }
 

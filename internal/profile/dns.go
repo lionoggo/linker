@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/netip"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -65,8 +66,10 @@ func (h HostValue) MarshalJSON() ([]byte, error) {
 // Clash's nameserver-policy or Surge's server: option.
 type DNSPolicy struct {
 	// Match is a domain suffix ("corp.example.com" matches it and its
-	// subdomains), "RULE-SET:<name>" (a rule_sets entry) or
-	// "GEOSITE:<category>".
+	// subdomains), "RULE-SET:<name>" (a rule_sets entry),
+	// "GEOSITE:<category>" or "WILDCARD:<pattern>" (mihomo's wildcards:
+	// each "*" is exactly one label, "WILDCARD:*.example.com" matches
+	// a.example.com but neither example.com nor a.b.example.com).
 	Match string `yaml:"match" json:"match"`
 	// Server is a DNS address as in dns.direct (udp, tcp, tls, https, quic,
 	// h3, or "system"), or "direct" / "remote" for those resolvers.
@@ -135,7 +138,7 @@ func (d *DNS) UnmarshalYAML(n *yaml.Node) error {
 	if err := n.Decode((*fields)(d)); err != nil {
 		if _, badType := err.(*yaml.TypeError); badType {
 			// yaml.v3 quotes malformed scalar values, which may be private URLs.
-			return fmt.Errorf("dns on line %d: expected lists for direct, remote, servers and policy, and a mapping for hosts", n.Line)
+			return fmt.Errorf("dns on line %d: expected lists for direct, remote, proxy_server, servers and policy, text for remote_detour, and a mapping for hosts", n.Line)
 		}
 		return err
 	}
@@ -148,7 +151,7 @@ func (d *DNS) UnmarshalJSON(b []byte) error {
 	if err := json.Unmarshal(b, (*fields)(d)); err != nil {
 		var typeErr *json.UnmarshalTypeError
 		if errors.As(err, &typeErr) {
-			return fmt.Errorf("dns: expected lists for direct, remote, servers and policy, and a mapping for hosts")
+			return fmt.Errorf("dns: expected lists for direct, remote, proxy_server, servers and policy, text for remote_detour, and a mapping for hosts")
 		}
 		return err // an entry's own error, such as an unknown policy key
 	}
@@ -204,6 +207,8 @@ const (
 	DNSMatchSuffix  = "suffix"
 	DNSMatchRuleSet = "rule-set"
 	DNSMatchGeoSite = "geosite"
+	// DNSMatchWildcard is a pattern whose "*" labels match one label each.
+	DNSMatchWildcard = "wildcard"
 )
 
 // DNS policy servers that name the profile's own resolvers.
@@ -220,15 +225,77 @@ func (d DNSPolicy) SplitMatch() (kind, value string) {
 			return DNSMatchRuleSet, v
 		case "GEOSITE":
 			return DNSMatchGeoSite, v
+		case "WILDCARD":
+			return DNSMatchWildcard, v
 		}
 	}
 	return DNSMatchSuffix, d.Match
 }
 
+// Matches reports whether a query name matches the policy. Rule sets and
+// geosite categories cannot be checked here and never match.
+func (d DNSPolicy) Matches(name string) bool {
+	name = normalizeHostName(name)
+	switch kind, v := d.SplitMatch(); kind {
+	case DNSMatchSuffix:
+		return name == v || strings.HasSuffix(name, "."+v)
+	case DNSMatchWildcard:
+		return WildcardMatch(v, name)
+	}
+	return false
+}
+
+// validWildcard reports whether p is a wildcard pattern: dot-separated
+// labels, each "*" or a domain label, with at least one "*".
+func validWildcard(p string) bool {
+	if p == "" || len(p) > 253 || !strings.Contains(p, "*") {
+		return false
+	}
+	for _, l := range strings.Split(p, ".") {
+		if l == "*" {
+			continue
+		}
+		if l == "" || strings.Contains(l, "*") || !validDomain(l) {
+			return false
+		}
+	}
+	return true
+}
+
+// WildcardMatch reports whether name matches pattern label for label, a
+// "*" label matching any one label (mihomo's wildcard).
+func WildcardMatch(pattern, name string) bool {
+	pl, nl := strings.Split(pattern, "."), strings.Split(normalizeHostName(name), ".")
+	if len(pl) != len(nl) {
+		return false
+	}
+	for i, l := range pl {
+		if nl[i] == "" || (l != "*" && l != nl[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+// WildcardRegex is the regular expression of a wildcard pattern, for the
+// core's domain_regex.
+func WildcardRegex(pattern string) string {
+	parts := strings.Split(pattern, ".")
+	for i, l := range parts {
+		if l == "*" {
+			parts[i] = "[^.]+"
+		} else {
+			parts[i] = regexp.QuoteMeta(l)
+		}
+	}
+	return "^" + strings.Join(parts, `\.`) + "$"
+}
+
 // NormalizeDNSMatch turns the Clash and Surge spellings of a DNS policy
 // match into Linker's: "+.example.com", "*.example.com" and
 // ".example.com" become "example.com", "geosite:cn" becomes "GEOSITE:cn"
-// and "rule-set:x" becomes "RULE-SET:x".
+// and "rule-set:x" becomes "RULE-SET:x". A pattern with "*" elsewhere
+// ("www.*.example.com") becomes "WILDCARD:www.*.example.com".
 func NormalizeDNSMatch(m string) string {
 	m = strings.TrimSpace(m)
 	if k, v, ok := strings.Cut(m, ":"); ok {
@@ -237,17 +304,23 @@ func NormalizeDNSMatch(m string) string {
 			return "RULE-SET:" + strings.TrimSpace(v)
 		case "GEOSITE":
 			return "GEOSITE:" + strings.ToLower(strings.TrimSpace(v))
+		case "WILDCARD":
+			return "WILDCARD:" + strings.TrimSuffix(strings.ToLower(strings.TrimSpace(v)), ".")
 		}
 		return m
 	}
 	m = strings.ToLower(m)
 	for _, p := range []string{"+.", "*.", "."} {
-		if strings.HasPrefix(m, p) {
+		if strings.HasPrefix(m, p) && !strings.Contains(m[len(p):], "*") {
 			m = strings.TrimPrefix(m, p)
 			break
 		}
 	}
-	return strings.TrimSuffix(m, ".")
+	m = strings.TrimSuffix(m, ".")
+	if strings.Contains(m, "*") {
+		return "WILDCARD:" + m
+	}
+	return m
 }
 
 // normalizeHostName lower-cases a hosts key and drops a trailing dot.
@@ -258,6 +331,12 @@ func normalizeHostName(n string) string {
 // Normalize lower-cases hosts names and rewrites DNS policy matches to
 // Linker's spelling (see NormalizeDNSMatch).
 func (d *DNS) Normalize() {
+	// proxy is the default: written as nothing, so a profile that never
+	// changed it stays as it was.
+	d.RemoteDetour = strings.ToLower(strings.TrimSpace(d.RemoteDetour))
+	if d.RemoteDetour == DNSRemoteProxy {
+		d.RemoteDetour = ""
+	}
 	if len(d.Hosts) > 0 {
 		hosts := make(map[string]HostValue, len(d.Hosts))
 		for k, v := range d.Hosts {
@@ -562,20 +641,42 @@ func (r *Resolved) DNSDetourPolicies() map[string]bool {
 		}
 	}
 	for _, s := range r.DNS.Servers {
-		if s.Via != "" && s.Via != PolicyDirect {
-			visit(s.Via)
+		if via := r.DNSServerVia(s); via != "" && via != PolicyDirect {
+			visit(via)
 		}
 	}
 	return seen
 }
 
-func (r *Resolved) checkDNSDetours(policies map[string]string) []error {
+// DNSServerVia is the policy a named resolver's queries leave through: its
+// via, or REJECT while the line it names is gone (Resolved.Gone).
+func (r *Resolved) DNSServerVia(s DNSServer) string {
+	if v, ok := r.dnsVia[s.Name]; ok {
+		return v
+	}
+	return s.Via
+}
+
+// checkDNSDetours checks where the named resolvers' queries go. refused
+// says of a policy that does not exist that it is a mistake, not a line
+// that is gone for now.
+func (r *Resolved) checkDNSDetours(policies map[string]string, refused func(string) bool) []error {
 	var errs []error
 	for i, s := range r.DNS.Servers {
 		if s.Via == "" {
 			errs = append(errs, fmt.Errorf("dns.servers[%d]: via is required (a node, group, DIRECT or REJECT)", i))
 		} else if _, ok := policies[s.Via]; !ok {
-			errs = append(errs, fmt.Errorf("dns.servers[%d]: via does not name a known node or group", i))
+			if refused(s.Via) {
+				errs = append(errs, fmt.Errorf("dns.servers[%d]: via does not name a known node or group", i))
+				continue
+			}
+			// A line a subscription dropped: the resolver fails closed
+			// until it is back, rather than ask over another line.
+			if r.dnsVia == nil {
+				r.dnsVia = map[string]string{}
+			}
+			r.dnsVia[s.Name] = PolicyReject
+			r.Gone = append(r.Gone, GoneRef{Where: GoneDNSServer, Index: i, Name: s.Name, Policy: s.Via, Using: PolicyReject})
 		}
 	}
 	protected := r.DNSDetourPolicies()
@@ -593,6 +694,49 @@ func (r *Resolved) checkDNSDetours(policies map[string]string) []error {
 	return errs
 }
 
+// How dns.remote is reached (DNS.RemoteDetour).
+const (
+	DNSRemoteProxy  = "proxy"
+	DNSRemoteDirect = "direct"
+)
+
+// RemoteDirect says whether the remote resolvers are asked directly
+// rather than through the proxy (a resolver on this computer always is:
+// IsLoopbackDNS).
+func (d DNS) RemoteDirect() bool { return d.RemoteDetour == DNSRemoteDirect }
+
+// IsLoopbackDNS says whether a DNS server's host is this computer:
+// 127.0.0.0/8, ::1 or localhost. Through a proxy it would be the proxy
+// server's own, which cannot answer.
+func IsLoopbackDNS(host string) bool {
+	host = strings.Trim(strings.ToLower(host), "[]")
+	if host == "localhost" || strings.HasSuffix(host, ".localhost") {
+		return true
+	}
+	a, err := netip.ParseAddr(host)
+	return err == nil && a.Unmap().IsLoopback()
+}
+
+// DNSServerHost is the host of a DNS server address ("1.1.1.1",
+// "tls://dns.google", "127.0.0.1:5335"); "" for system and for one that
+// does not parse.
+func DNSServerHost(addr string) string {
+	if addr == "system" || addr == "local" {
+		return ""
+	}
+	if !strings.Contains(addr, "://") {
+		addr = "udp://" + addr
+	}
+	u, err := url.Parse(addr)
+	if err != nil {
+		return ""
+	}
+	return u.Hostname()
+}
+
+// DNSKeys are the keys of the dns block this version knows.
+var DNSKeys = []string{"direct", "remote", "remote_detour", "proxy_server", "hosts", "servers", "policy"}
+
 // checkDNS validates hosts and DNS policies of p.
 func (p *Profile) checkDNS(ruleSets map[string]bool) ([]HostEntry, []error) {
 	hosts, errs := hostEntries(p.DNS.Hosts)
@@ -605,7 +749,12 @@ func (p *Profile) checkDNS(ruleSets map[string]bool) ([]HostEntry, []error) {
 			keys = append(keys, k)
 		}
 		slices.Sort(keys)
-		errs = append(errs, fmt.Errorf("dns: unknown key %s; expected only direct, remote, hosts, servers, policy", strings.Join(keys, ", ")))
+		errs = append(errs, fmt.Errorf("dns: unknown key %s; expected only %s", strings.Join(keys, ", "), strings.Join(DNSKeys, ", ")))
+	}
+	switch p.DNS.RemoteDetour {
+	case "", DNSRemoteProxy, DNSRemoteDirect:
+	default:
+		errs = append(errs, fmt.Errorf("dns.remote_detour %q: want %s or %s", p.DNS.RemoteDetour, DNSRemoteProxy, DNSRemoteDirect))
 	}
 	for _, s := range p.DNS.Remote {
 		if err := CheckDNSServer(s); err != nil {
@@ -615,6 +764,11 @@ func (p *Profile) checkDNS(ruleSets map[string]bool) ([]HostEntry, []error) {
 	for _, s := range p.DNS.Direct {
 		if err := CheckDNSServer(s); err != nil {
 			errs = append(errs, fmt.Errorf("dns.direct: %w", err))
+		}
+	}
+	for _, s := range p.DNS.ProxyServer {
+		if err := CheckDNSServer(s); err != nil {
+			errs = append(errs, fmt.Errorf("dns.proxy_server: %w", err))
 		}
 	}
 	servers := map[string]bool{}
@@ -636,7 +790,9 @@ func (p *Profile) checkDNS(ruleSets map[string]bool) ([]HostEntry, []error) {
 		case v == "":
 			errs = append(errs, fmt.Errorf("dns.policy[%d]: match is empty", i))
 		case kind == DNSMatchSuffix && !validDomain(v):
-			errs = append(errs, fmt.Errorf("dns.policy[%d]: match %q, want a domain suffix, RULE-SET:<name> or GEOSITE:<category>", i, pol.Match))
+			errs = append(errs, fmt.Errorf("dns.policy[%d]: match %q, want a domain suffix, RULE-SET:<name>, GEOSITE:<category> or WILDCARD:<pattern>", i, pol.Match))
+		case kind == DNSMatchWildcard && !validWildcard(v):
+			errs = append(errs, fmt.Errorf("dns.policy[%d]: wildcard %q, want labels separated by dots, each * (one label) or a name, as in *.example.com", i, v))
 		case kind == DNSMatchRuleSet && !ruleSets[v]:
 			errs = append(errs, fmt.Errorf("dns.policy[%d]: unknown rule set %q", i, v))
 		}

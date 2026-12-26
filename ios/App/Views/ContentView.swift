@@ -1,48 +1,35 @@
 import SwiftUI
 
-/// The tab bar: Home, Lines, Requests, Settings (docs/ios-plan.md §5).
+/// The tab bar: the desktop's main pages, Home, Lines, Sites and Settings
+/// (docs/design/ui-standard.md §5.2; Requests and the other Advanced pages
+/// are rows in Settings), in the accent colour Linker keeps.
 struct ContentView: View {
     @EnvironmentObject private var model: AppModel
+    @AppStorage(ThemeChoice.key) private var theme = ThemeChoice.system.rawValue
 
     var body: some View {
-        TabView {
+        let accent = model.accent
+        TabView(selection: $model.tab) {
             HomeView()
-                .tabItem { Label("Home", systemImage: "house") }
+                .tabItem { Label(Words.ui("nav.home"), systemImage: "house") }
+                .tag(AppTab.home)
             LinesView()
-                .tabItem { Label("Lines", systemImage: "globe") }
-            RequestsView()
-                .tabItem { Label("Requests", systemImage: "list.bullet.rectangle") }
+                .tabItem { Label(Words.ui("nav.locations"), systemImage: "globe") }
+                .tag(AppTab.lines)
+            NavigationStack { SitesView() }
+                .tabItem { Label(Words.ui("nav.sites"), systemImage: "signpost.right.and.left") }
+                .tag(AppTab.sites)
             SettingsView()
-                .tabItem { Label("Settings", systemImage: "gearshape") }
+                .tabItem { Label(Words.ui("nav.settings"), systemImage: "gearshape") }
+                // Subscriptions that need a look (a row in Settings).
+                .badge(model.subscriptionTroubles)
+                .tag(AppTab.settings)
         }
         // Above the tab bar, clear of every page's navigation bar buttons.
-        .overlay(alignment: .bottom) {
-            if let notice = model.notice {
-                Text(notice)
-                    .font(.callout)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 10)
-                    .background(.regularMaterial, in: Capsule())
-                    .padding(.horizontal, 16)
-                    .padding(.bottom, tabBarClearance + 8)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
-                    .task(id: notice) {
-                        try? await Task.sleep(for: .seconds(3))
-                        if model.notice == notice { model.notice = nil }
-                    }
-                    .onTapGesture { model.notice = nil }
-            }
-        }
-        .animation(.default, value: model.notice)
-        .alert(
-            "Something went wrong",
-            isPresented: Binding(get: { model.errorMessage != nil }, set: { if !$0 { model.errorMessage = nil } }),
-            presenting: model.errorMessage
-        ) { _ in
-            Button("OK", role: .cancel) {}
-        } message: { message in
-            Text(message)
-        }
+        .toastHost(bottom: tabBarClearance + Space.s, haptics: true)
+        .environment(\.linkerAccent, accent)
+        .tint(accent.color)
+        .preferredColorScheme(ThemeChoice(rawValue: theme)?.colorScheme)
     }
 }
 
@@ -66,12 +53,3 @@ private let byteFormatter: ByteCountFormatter = {
 /// Room below scrolling content for the floating tab bar (iOS 26), so the
 /// last rows can be scrolled clear of it.
 let tabBarClearance: CGFloat = 72
-
-/// Latency colours as on the desktop: green, yellow, red.
-func latencyColor(_ ms: Int) -> Color {
-    switch ms {
-    case ..<300: return .green
-    case ..<800: return .yellow
-    default: return .red
-    }
-}

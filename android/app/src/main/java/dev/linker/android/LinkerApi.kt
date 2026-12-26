@@ -17,12 +17,15 @@ class LinkerApi(private val manager: Manager) {
             val json = if (r.body.isEmpty()) JSONObject() else JSONObject(String(r.body))
             if (r.status !in 200..299) {
                 // Errors are {"code", "message", "suggestion", "retryable"}.
-                throw ApiException(json.optString("message", "HTTP ${r.status}"), json.optString("code"))
+                throw ApiException(json.optString("message", "HTTP ${r.status}"), json.optString("code"), json.optString("reason_code"))
             }
             json
         }
 
     suspend fun status(): Status = Status.parse(call("GET", "/v1/status"))
+
+    /** Any call, for screens that read the answer themselves (the AI assistant). */
+    suspend fun raw(method: String, path: String, body: JSONObject? = null): JSONObject = call(method, path, body)
 
     suspend fun traffic(): Traffic = Traffic.parse(call("GET", "/v1/traffic"))
 
@@ -36,6 +39,9 @@ class LinkerApi(private val manager: Manager) {
 
     suspend fun select(group: String, member: String) =
         call("POST", "/v1/groups/select", JSONObject().put("group", group).put("member", member))
+
+    /** Adds a group that picks the fastest line to the main group, without choosing it. */
+    suspend fun addAutoGroup(name: String) = call("POST", "/v1/groups/add-auto", JSONObject().put("name", name))
 
     suspend fun regions(): Map<String, Exit> = parseRegions(call("GET", "/v1/regions"))
 
@@ -92,6 +98,28 @@ class LinkerApi(private val manager: Manager) {
     suspend fun setPerApp(p: PerApp) =
         call("PATCH", "/v1/settings", JSONObject().put("android", JSONObject().put("per_app", p.mode).put("apps", JSONArray(p.apps))))
 
+    /** Apps seen online, by package (GET /v1/apps), with their route choice. */
+    suspend fun apps(): List<SeenApp> = parseApps(call("GET", "/v1/apps"))
+
+    /**
+     * How one app's traffic goes (POST /v1/apps/route): follow, auto,
+     * direct, a country code or node:<name>. The app is its package; one
+     * not seen yet is routed by it all the same.
+     */
+    suspend fun routeApp(pkg: String, via: String) =
+        call("POST", "/v1/apps/route", JSONObject().put("name", pkg).put("matches", JSONArray(listOf(pkg))).put("via", via))
+
+    /** Data used per day and month (GET /v1/stats). */
+    suspend fun usage(days: Int = 31): Usage = Usage.parse(call("GET", "/v1/stats?days=$days"))
+
+    /** Data used over time by app or line (GET /v1/stats/series); range is today, 7d or 30d. */
+    suspend fun usageSeries(by: String, range: String): UsageSeries =
+        UsageSeries.parse(call("GET", "/v1/stats/series?by=$by&range=$range"))
+
+    /** Sets the UI's accent colour, which Linker keeps (docs/appearance.md). */
+    suspend fun setAccent(accent: String) =
+        call("PATCH", "/v1/settings", JSONObject().put("accent", accent))
+
     /** Tests latency of the named nodes (or a group's members). */
     suspend fun test(names: List<String>) =
         call("POST", "/v1/test", JSONObject().put("names", JSONArray(names)))
@@ -110,4 +138,4 @@ class LinkerApi(private val manager: Manager) {
         call("POST", "/v1/test", JSONObject().put("group", group))
 }
 
-class ApiException(message: String, val code: String) : Exception(message)
+class ApiException(message: String, val code: String, val reasonCode: String = "") : Exception(message)

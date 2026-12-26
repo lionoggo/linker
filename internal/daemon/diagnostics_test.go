@@ -3,10 +3,14 @@ package daemon
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -75,7 +79,7 @@ func TestDiagnosticsHaveNoSecrets(t *testing.T) {
 		r.Close()
 		files[f.Name] = string(b)
 	}
-	if len(files) != 2 || files["diagnostics.json"] == "" || !strings.Contains(files["logs.txt"], "ERROR [core] outbound/shadowsocks[hk]: password *** rejected by server#1") ||
+	if len(files) != 3 || files["diagnostics.json"] == "" || files["heap.pprof"] == "" || !strings.Contains(files["logs.txt"], "ERROR [core] outbound/shadowsocks[hk]: password *** rejected by server#1") ||
 		!strings.Contains(files["logs.txt"], "dial tcp server#3: i/o timeout") {
 		t.Fatalf("zip files: %v", files)
 	}
@@ -123,5 +127,113 @@ func TestDiagnosticsHaveNoSecrets(t *testing.T) {
 	InProcessHandler(s).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/diagnostics?format=tar", nil))
 	if rec.Code != http.StatusBadRequest {
 		t.Errorf("format=tar: %d", rec.Code)
+	}
+}
+
+func TestReadCrashLogKeepsTheEnd(t *testing.T) {
+	home := t.TempDir()
+	if got := readCrashLog(home); got != "" {
+		t.Fatalf("no crash.log: %q", got)
+	}
+	body := strings.Repeat("x", crashLogMax) + "fatal error: the end\n"
+	if err := os.WriteFile(filepath.Join(home, "crash.log"), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got := readCrashLog(home)
+	if len(got) != crashLogMax || !strings.HasSuffix(got, "fatal error: the end\n") {
+		t.Fatalf("got %d bytes, suffix ok %v", len(got), strings.HasSuffix(got, "fatal error: the end\n"))
+	}
+}
+
+// The desktop app's hang.log goes into the report like crash.log: its end,
+// cleaned the same way, and hang.txt in the zip.
+func TestDiagnosticsHang(t *testing.T) {
+	s, _ := logService(t)
+	s.mu.Lock()
+	s.updateLogSecrets()
+	s.mu.Unlock()
+	body := "=== 2026-01-02T03:04:05Z: the UI thread has not answered for 31s ===\ngoroutine 1 [semacquire]:\nmain.(*mainWindow).ensure(...) dial 203.0.113.5:443 password " + secretPassword + "\n"
+	if err := os.WriteFile(filepath.Join(s.home, "hang.log"), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	d := s.Diagnostics()
+	if !strings.Contains(d.Hang, "the UI thread has not answered for 31s") || !strings.Contains(d.Hang, "main.(*mainWindow).ensure") {
+		t.Fatalf("hang: %q", d.Hang)
+	}
+	if strings.Contains(d.Hang, secretPassword) || strings.Contains(d.Hang, "203.0.113.5") {
+		t.Fatalf("hang not cleaned: %q", d.Hang)
+	}
+	rec := httptest.NewRecorder()
+	InProcessHandler(s).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/diagnostics?format=zip", nil))
+	z, err := zip.NewReader(bytes.NewReader(rec.Body.Bytes()), int64(rec.Body.Len()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, f := range z.File {
+		found = found || f.Name == "hang.txt"
+	}
+	if !found {
+		t.Fatal("no hang.txt in the zip")
+	}
+}
+
+// helperLogsCore is a core whose Linker Helper hands over logs (or says
+// it is too old to).
+type helperLogsCore struct {
+	core.Core
+	logs core.HelperLogs
+	err  error
+}
+
+func (c helperLogsCore) HelperLogs(context.Context) (core.HelperLogs, error) { return c.logs, c.err }
+
+// The Helper's crash.log and helper.log go into the report, cleaned like
+// the rest, and into the zip; an old Helper is named, not an error.
+func TestDiagnosticsHelperLogs(t *testing.T) {
+	s, _ := logService(t)
+	s.mu.Lock()
+	s.updateLogSecrets()
+	s.mu.Unlock()
+	mod := time.Date(2026, 12, 21, 2, 5, 28, 0, time.UTC)
+	s.core = helperLogsCore{Core: s.core, logs: core.HelperLogs{
+		Crash: "fatal error: concurrent map read and map write\ngoroutine 9 [running]:\nnet.dial 203.0.113.5:8388 " + secretPassword + "\n", CrashModified: &mod,
+		Log: "linker helper: starting pid 7, revision abc\nlinker helper: stopped with error: dial 203.0.113.5:8388\n",
+	}}
+	d := s.Diagnostics()
+	if !strings.Contains(d.HelperCrash, "concurrent map read and map write") || d.HelperCrashModified == nil || !d.HelperCrashModified.Equal(mod) {
+		t.Fatalf("helper crash: %q at %v", d.HelperCrash, d.HelperCrashModified)
+	}
+	if !strings.Contains(d.HelperLog, "starting pid 7") {
+		t.Fatalf("helper log: %q", d.HelperLog)
+	}
+	for _, text := range []string{d.HelperCrash, d.HelperLog} {
+		if strings.Contains(text, secretPassword) || strings.Contains(text, "203.0.113.5") {
+			t.Fatalf("not cleaned: %q", text)
+		}
+	}
+	rec := httptest.NewRecorder()
+	InProcessHandler(s).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/diagnostics?format=zip", nil))
+	z, err := zip.NewReader(bytes.NewReader(rec.Body.Bytes()), int64(rec.Body.Len()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := map[string]bool{}
+	for _, f := range z.File {
+		names[f.Name] = true
+	}
+	if !names["helper-crash.txt"] || !names["helper-log.txt"] {
+		t.Fatalf("zip: %v", names)
+	}
+
+	s.core = helperLogsCore{Core: s.core.(helperLogsCore).Core, err: core.ErrHelperTooOld}
+	d = s.Diagnostics()
+	if d.HelperCrash != "" || d.HelperLog != "" || !strings.Contains(d.HelperLogsError, "update Linker") {
+		t.Fatalf("old Helper: crash %q log %q error %q", d.HelperCrash, d.HelperLog, d.HelperLogsError)
+	}
+	// No Helper answering: nothing, and no error in the report.
+	s.core = helperLogsCore{Core: s.core.(helperLogsCore).Core, err: errors.New("dial unix: no such file")}
+	if d = s.Diagnostics(); d.HelperLogsError != "" || d.HelperCrash != "" {
+		t.Fatalf("no Helper: %+v", d.HelperLogsError)
 	}
 }

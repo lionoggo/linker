@@ -57,6 +57,39 @@ func parseLogical(typ, line string) (Rule, error) {
 	return r, nil
 }
 
+// parseSubRule parses SUB-RULE,(CONDITION),TABLE (Clash Meta's syntax).
+func parseSubRule(line string) (Rule, error) {
+	r := Rule{Type: RuleSubRule, Line: strings.TrimSpace(line)}
+	const want = "want SUB-RULE,(CONDITION),TABLE"
+	rest := strings.TrimSpace(line[strings.Index(line, ",")+1:])
+	if !strings.HasPrefix(rest, "(") {
+		return r, fmt.Errorf(want)
+	}
+	end, err := closing(rest, 0)
+	if err != nil {
+		return r, err
+	}
+	inner := strings.TrimSpace(rest[1:end])
+	after := strings.TrimSpace(rest[end+1:])
+	if !strings.HasPrefix(after, ",") {
+		return r, fmt.Errorf("SUB-RULE: want a sub-rule table after the condition")
+	}
+	r.Sub = strings.TrimSpace(after[1:])
+	if r.Sub == "" || strings.Contains(r.Sub, ",") {
+		return r, fmt.Errorf(want)
+	}
+	if inner == "" {
+		return r, fmt.Errorf("SUB-RULE needs a condition")
+	}
+	c, err := condition(inner)
+	if err != nil {
+		return r, fmt.Errorf("SUB-RULE: %w", err)
+	}
+	r.Conditions = []Rule{c}
+	r.Value = "(" + inner + ")"
+	return r, nil
+}
+
 // closing finds the parenthesis that closes the one at s[open].
 func closing(s string, open int) (int, error) {
 	depth := 0
@@ -119,8 +152,8 @@ func condition(s string) (Rule, error) {
 		// TYPE,VALUE[,options] -> TYPE,VALUE,_[,options]
 		line = strings.Join(append(append(append([]string{}, parts[:2]...), "_"), parts[2:]...), ",")
 	}
-	if typ == RuleMatch {
-		return Rule{}, fmt.Errorf("MATCH cannot be a condition")
+	if typ == RuleMatch || typ == RuleSubRule {
+		return Rule{}, fmt.Errorf("%s cannot be a condition", typ)
 	}
 	r, err := ParseRule(line)
 	if err != nil {

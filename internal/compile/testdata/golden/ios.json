@@ -116,12 +116,15 @@
     "final": "Proxy",
     "rule_set": [
       {
-        "download_detour": "DIRECT",
-        "format": "binary",
+        "rules": [
+          {
+            "domain": [
+              "linker.invalid"
+            ]
+          }
+        ],
         "tag": "geoip-cn",
-        "type": "remote",
-        "update_interval": "72h",
-        "url": "https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set/geoip-cn.srs"
+        "type": "inline"
       }
     ],
     "rules": [

@@ -41,3 +41,26 @@ export function siteOf(host: string): string {
   const last2 = parts.slice(-2).join(".");
   return twoPartTLDs.has(last2) ? parts.slice(-3).join(".") : last2;
 }
+
+// cutMiddle returns text, or text without its middle when it does not fit:
+// what tells similar line names apart is often at their end.
+export function cutMiddle(text: string, fits: (s: string) => boolean): string {
+  if (fits(text)) return text;
+  // Whole characters as people see them: a flag or an accent is not split.
+  const chars = typeof Intl.Segmenter === "function" ? Array.from(new Intl.Segmenter().segment(text), (s) => s.segment) : Array.from(text);
+  // Keeps n characters, the odd one at the end.
+  const cut = (n: number) => chars.slice(0, Math.floor(n / 2)).join("").trimEnd() + "…" + chars.slice(chars.length - Math.ceil(n / 2)).join("").trimStart();
+  let best = 0;
+  let low = 1;
+  let high = chars.length - 1;
+  while (low <= high) {
+    const n = Math.floor((low + high) / 2);
+    if (fits(cut(n))) {
+      best = n;
+      low = n + 1;
+    } else {
+      high = n - 1;
+    }
+  }
+  return cut(best);
+}

@@ -272,6 +272,7 @@ func Main(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	ctx, cancel := signalContext()
 	defer cancel()
 	out, err := cmd.Run(ctx, env)
+	warnOldCLI(stderr, jsonOut, env.client)
 	if err != nil {
 		return fail(stderr, jsonOut, err)
 	}
@@ -345,6 +346,14 @@ func printGroupHelp(w io.Writer, noun string, cmds []*Command) {
 }
 
 func find(args []string) (*Command, []string) {
+	// Verbs of two words ("device gateway on").
+	if len(args) >= 3 {
+		for _, c := range commands {
+			if c.Noun == args[0] && c.Verb == args[1]+" "+args[2] {
+				return c, args[3:]
+			}
+		}
+	}
 	if len(args) >= 2 {
 		for _, c := range commands {
 			if c.Noun == args[0] && c.Verb == args[1] {

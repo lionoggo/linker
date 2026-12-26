@@ -8,14 +8,17 @@
     <a href="https://github.com/chenhg5/linker/releases/latest"><img src="https://img.shields.io/github/v/release/chenhg5/linker?style=flat-square&color=7891ad" alt="最新版本" /></a>
     <a href="https://github.com/chenhg5/linker/actions/workflows/ci.yml"><img src="https://github.com/chenhg5/linker/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--or--later-7891ad?style=flat-square" alt="许可证：GPL-3.0-or-later" /></a>
+    <a href="https://t.me/+drzztMGCujJkYjY1"><img src="https://img.shields.io/badge/Telegram-group-26a5e4?style=flat-square&logo=telegram&logoColor=white" alt="Telegram 群组" /></a>
+    <a href="https://linux.do"><img src="https://img.shields.io/badge/LINUX-DO-ffb003?style=flat-square&labelColor=3f3f46" alt="LINUX DO" /></a>
   </p>
-  <p><a href="https://github.com/chenhg5/linker/releases/latest">下载</a> · <a href="#快速开始">快速开始</a> · <a href="docs/agent-setup.md">接入 Agent</a> · <a href="#文档">文档</a></p>
+  <p><a href="https://trendshift.io/repositories/394552?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-394552" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/394552/daily?language=Go" alt="chenhg5%2Flinker | Trendshift" width="250" height="55"/></a></p>
+  <p><a href="https://github.com/chenhg5/linker/releases/latest">下载</a> · <a href="#快速开始">快速开始</a> · <a href="docs/agent-setup.md">接入 Agent</a> · <a href="#文档">文档</a> · <a href="https://t.me/+drzztMGCujJkYjY1">Telegram 群组</a></p>
 </div>
 
 ---
 
 <p align="center">
-  <img src="docs/assets/linker-home.png" width="1000" alt="Linker 桌面首页：实时流量、当前线路、网络体检和应用连接。" />
+  <img src="docs/assets/linker-hero-zh.webp" width="1000" alt="Linker 桌面版与 iPhone 版：桌面首页的实时流量、当前线路、网络体检和应用连接，旁边是 iPhone 的首页和流量统计。" />
   <br />
   <sub>Linker macOS 版 · 简体中文界面</sub>
 </p>
@@ -29,9 +32,11 @@ Linker 让桌面操作和 Agent 自动化共用同一个代理引擎。你可以
 | | 能力 |
 | --- | --- |
 | **看清网络** | 查看实时流量和应用连接，进行网络体检，解释请求命中了哪条规则、使用了哪个节点；在「日志」页查看内核和 Linker 的日志（密钥已隐藏）。 |
-| **决定流量走向** | 让应用和网站走固定节点、指定国家、自动最快线路、直连或拦截；支持规则、全局、直连模式。 |
+| **决定流量走向** | 让应用和网站走固定节点、指定国家、自动最快线路、直连或拦截；支持规则、全局、直连模式。想默认直连、只让选中的应用走线路：用规则模式，把最后一条规则设为 `MATCH,DIRECT`。 |
 | **用实测结果选线路** | 测量节点实际出口的国家和城市；自动选路参考真实下载速度，而非只看延迟。 |
-| **使用自己的配置** | 导入分享链接、订阅和 Clash/mihomo 配置，管理规则订阅与可读的 YAML 配置文件。 |
+| **局域网设备网关** | 手机、电视、游戏机把网关和 DNS 设成这台电脑，所有 TCP 和 UDP 都走 Linker（[网关模式](docs/lan-devices.md#gateway-mode)；需要增强模式，只在可信网络开启）。 |
+| **多个代理端口** | 打开更多本地端口（[listener](docs/profile.md#listeners-and-sub-rules)），每个端口有自己的子规则表或线路，比如每个项目或设备一个端口。 |
+| **使用自己的配置** | 导入分享链接、订阅（base64、Clash、sing-box JSON）、Clash/mihomo 配置以及 Surge 配置（`.conf`）和模块（`.sgmodule`），管理规则订阅与可读的 YAML 配置文件。 |
 | **交给 Agent 操作** | 通过 CLI、本地 HTTP API、MCP 服务和可安装的 skill 操作同一引擎，支持结构化输出和修改预览。 |
 | **区分浏览器 Profile** | 可选的 Dia/Chromium 扩展把独立 Profile 固定到指定节点，在打开网站前检查连接。 |
 | **成为 tailnet 节点** | 在配置里加上 `tailscale` 块，Linker 自己就加入 tailnet（Tailscale 官方服务器或 Headscale）：按地址和 MagicDNS 名称访问其他设备、把某台设备当出口节点、收发 Taildrop 文件，不需要安装 Tailscale App。 |
@@ -40,15 +45,26 @@ Linker 让桌面操作和 Agent 自动化共用同一个代理引擎。你可以
 
 ## 下载
 
+这是 [chenhg5/linker](https://github.com/chenhg5/linker) 的分支。下列安装包是上游发布的版本，不含本分支新增的功能；要使用本分支，请从本仓库自行构建。
+
 从 **[最新发布页](https://github.com/chenhg5/linker/releases/latest)** 下载程序及 `SHA256SUMS` 校验和文件。
+
+要确认下载的文件确实由本仓库的发布工作流构建（v0.7.0 起），可用 [GitHub CLI](https://cli.github.com/) 运行 `gh attestation verify <文件> --repo chenhg5/linker`。
+通过时会显示它来自哪个提交和哪次工作流运行；报错说明这个文件不是 Linker 发布工作流构建的。
 
 | 平台 | 安装包 | 使用方法 |
 | --- | --- | --- |
 | **macOS · Apple 芯片与 Intel** | `Linker_<version>_macos.dmg` | 打开磁盘映像，将 Linker 拖入「应用程序」。也提供通用版与按芯片区分的 ZIP。 |
-| **Windows · x64** | `Linker_<version>_windows_amd64.exe` | 运行桌面 App，需要 Microsoft WebView2。 |
+| **Windows · x64** | `Linker_<version>_windows_amd64.exe` | 直接打开，这就是桌面 App（`.zip` 里只有命令行工具）。需要 Microsoft WebView2，Windows 11 和多数 Windows 10 都自带；没有时 Linker 会提示下载。 |
 | **Windows · ARM64** | `Linker_<version>_windows_arm64.exe` | ARM Windows 设备使用此版本，需要 WebView2。 |
+| **Linux · x64 / ARM64（Debian、Ubuntu）** | `Linker_<version>_linux_<arch>.deb` | `sudo apt install ./Linker_<version>_linux_<arch>.deb`。包含 `linker` 命令行；更新通过新的安装包。 |
+| **Linux · x64 / ARM64（Fedora）** | `Linker_<version>_linux_<arch>.rpm` | `sudo dnf install ./Linker_<version>_linux_<arch>.rpm`。包含 `linker` 命令行；更新通过新的安装包。Fedora 上的增强模式尚未验证。 |
+| **Linux · x64 / ARM64（任意发行版）** | `Linker_<version>_linux_<arch>.AppImage` | `chmod +x` 后运行。需要把 `linker` 放进 `PATH` 时请用命令行压缩包。 |
+| **OpenWrt 路由器 · arm64 / armv7 / x86-64** | `linker_<version>_openwrt_<arch>.ipk`（OpenWrt 24.10 及更早）或 `.apk`（25.12 及以后） | 在路由器上 `opkg install` 或 `apk add`，为整个局域网代理。见 [在 OpenWrt 上运行 Linker](docs/openwrt.md)（英文）。 |
+| **安卓 · 手机和平板（Android 8.0 及以上）** | `Linker_<version>_android_arm64-v8a.apk` | 在手机上下载后打开即可安装（系统询问时允许浏览器或文件管理器安装应用）。`_android_universal.apk` 所有设备都能装。Linker 以 VPN 方式运行；新版 APK 可直接覆盖安装，线路会保留。见 [Linker 安卓版](android/README.md)（英文）。 |
+| **iPhone 和 iPad** | TestFlight（测试版） | 暂未上架 App Store。在 [Telegram 群](https://t.me/+drzztMGCujJkYjY1)里申请 TestFlight 邀请。 |
 | **Linux 服务器（无桌面）· x64 / ARM64** | `linker_<version>_linux_<arch>.tar.gz` | `sudo ./linker-linux-<arch> server install`：安装为 systemd 服务，用浏览器管理。见 [在 Linux 服务器上运行 Linker](docs/linux-server.md)（英文）。 |
-| **命令行 · macOS / Windows / Linux** | `linker_<version>_<os>_<arch>` 压缩包 | 解压程序，将其所在目录加入 `PATH`。 |
+| **命令行 · macOS / Windows / Linux** | `linker_<version>_<os>_<arch>` 压缩包 | 解压程序，将其所在目录加入 `PATH`。它不会随 App 更新；比 App 旧很多时，命令会在 stderr 提示。 |
 
 部分 macOS 构建使用 ad-hoc 签名，部分 Windows 构建尚未签名。安装前请查看发布说明、核对校验和，并认真阅读操作系统的安全提示。Linker 提供客户端软件，节点或订阅需由你自行合法获取。
 
@@ -56,7 +72,7 @@ Linker 让桌面操作和 Agent 自动化共用同一个代理引擎。你可以
 
 1. 打开 Linker，导入节点链接或订阅。
 2. 选择线路，启用系统代理。按应用或网站分流时使用**规则模式**。
-3. 在「应用」或「网站」中设置各自的走向，通过实时连接和网络体检核对效果。
+3. 在「规则」页为应用或网站设置走向，通过「请求」页和网络体检核对效果。
 
 在 macOS 上，打开 App 会将内置 CLI 链接到 `~/.local/bin`。运行下列命令时请保持 App 运行，必要时将该目录加入 `PATH`。其他平台可使用命令行压缩包；不使用桌面 App 时，在另一个终端运行 `linker daemon run` 启动服务。
 
@@ -88,11 +104,13 @@ linker group select --group Proxy --member "YOUR_NODE_NAME"
 | Windows | `%AppData%\linker` |
 | Linux | `~/.config/linker` |
 
-使用 `LINKER_HOME` 或 `--home` 可以指定其他目录。桌面 App 在进程内运行 daemon；关闭窗口后仍会继续运行，需要停止时请从菜单栏或托盘退出。菜单栏（托盘）菜单还能切换模式、系统代理、增强模式和主要策略组的线路（带延迟），显示网速，并复制终端代理命令。在 Windows 上，右键点击任务栏上的 Linker 图标（或固定到任务栏的图标）会显示跳转列表，提供同样的常用命令：规则、全局和直连模式，打开 Linker 和退出 Linker；参见 [Windows 跳转列表](docs/windows-build.md#taskbar-jump-list)。
+使用 `LINKER_HOME` 或 `--home` 可以指定其他目录。桌面 App 在进程内运行 daemon；关闭窗口后仍会继续运行，需要停止时请从菜单栏或托盘退出。菜单栏（托盘）菜单还能切换模式、系统代理、增强模式和主要策略组的线路（带延迟），显示网速，并复制终端代理命令。其中的 **应用和网站** 子菜单可以改每个有单独线路的应用、网站类别、网站或规则列表用哪条线路：最多十行，最近十分钟用过的应用排在前面，其余点 **更多…** 打开请求页或规则页。在 macOS 上，最上面一行是 **当前应用**，即最前面的那个应用（需要 Linker 见过它联网），没有单独线路的应用也会显示；macOS 告诉 Linker 哪个应用在最前面不需要任何权限。在 Windows 上，右键点击任务栏上的 Linker 图标（或固定到任务栏的图标）会显示跳转列表，提供同样的常用命令：规则、全局和直连模式，打开 Linker 和退出 Linker；参见 [Windows 跳转列表](docs/windows-build.md#taskbar-jump-list)。
 
 系统代理覆盖遵循该设置的应用。[main 分支的 macOS 增强模式](docs/enhanced-mode.md)通过虚拟网络接口（TUN）接管不遵循系统代理的应用流量，需安装特权 helper 并获得管理员授权。它与浏览器扩展的 Profile 分流是不同的功能。
 
-桌面 App 每隔几小时检查一次新版本。在 **设置 › 版本与更新** 里可以查看更新内容；点「更新并重启」后，App 会下载新版本，按发布页的校验和验证（macOS 上还会确认经过 Apple 公证），然后重启到新版本。预览版不会自动更新。
+可在 **设置 › 全局快捷键** 自定义或清空快捷键，默认全部留空。支持情况和使用方式见[全局快捷键](docs/hotkeys.md)。
+
+本分支不会自动更新：不检查、不提示也不安装上游发布的版本。新版本需要自行构建并手动安装，当前版本见 **设置 › 版本**。
 
 </details>
 
@@ -114,9 +132,9 @@ claude mcp add linker -- linker mcp
 | 接口 | 入口 |
 | --- | --- |
 | **发现命令** | `linker schema` 以 JSON 列出命令、参数和退出码。 |
-| **解释分流** | `linker route explain --host example.com` 显示匹配的规则和线路。 |
+| **解释分流** | `linker route explain --host example.com` 显示匹配的规则和线路。`linker route check` 按 Linker 现在的设置真实访问几个本地网站（按你的规则选中国、俄罗斯或伊朗的）、Google、YouTube、GitHub、ChatGPT 和 Claude，显示每个的延迟、实际匹配的规则和出口线路，看起来不对时给出提示；只代表本机经代理端口的路径（[会发送什么](docs/privacy.md)）。 |
 | **编辑规则** | `linker rule check --rule ...` 只校验不保存；`linker rule set --index N --rule ...` 原地修改一条；`linker rule types` 列出规则类型和可用策略。 |
-| **查看流量** | `linker traffic show`、`linker performance show`（Linker 自身占用的内存和 CPU，以及核心重启耗时）、`linker conn list`、`linker request list`（最近的请求记录）、`linker stats show`（按天、按月统计流量，可以按 App 或线路看）、`linker network show`（当前网络和生效的网络策略）、`linker event list`，以及 `linker log list` / `linker log tail`（内核和 Linker 的日志，密钥已隐藏）。`linker diag export` 导出一份不含密钥、可以发给支持人员的诊断报告。 |
+| **查看流量** | `linker traffic show`、`linker performance show`（Linker 自身占用的内存和 CPU，以及核心重启耗时）、`linker conn list`、`linker request list`（最近的请求记录，活跃连接带实时速度；`--q 'github -chrome'` 搜索时多个词都要匹配、`-词` 表示排除，`--collapse` 把连续重复的请求合成一行并显示 ×N；请求页也一样，还可以暂停）、`linker request apps`（按应用汇总：活跃连接、当前速度和流量，最快的在前；即请求页的「按应用」视图）、`linker stats show`（按天、按月统计流量，可以按 App 或线路看）、`linker network show`（当前网络和生效的网络策略）、`linker event list`，以及 `linker log list` / `linker log tail`（内核和 Linker 的日志，密钥已隐藏）。`linker diag export` 导出一份不含密钥、可以发给支持人员的诊断报告；加 `--profile 15` 还会记录 Linker 的时间花在哪里（CPU 占用高或卡住时用）。 |
 | **检查实际出口** | `linker node locate` 测量出口国家与城市。 |
 | **预览修改** | 修改类命令支持 `--dry-run`；配置编辑支持版本检查。 |
 | **本地 API** | 详见 [HTTP API 参考](docs/api.md)，凭据应只保留在本机。 |
@@ -167,7 +185,7 @@ make preview-app  # macOS 上独立的 Linker Preview
 
 开发界面时运行 `cd web && npm install`，使用独立的 `LINKER_HOME` 启动 `linker daemon run`，再以 `LINKER_TOKEN=<daemon.json 中的 token> npm run dev` 启动前端。`make web` 重建内嵌界面。不要提交 daemon token 或真实配置。
 
-版本标签会触发[发布工作流](.github/workflows/release.yml)，打标签前请更新 `CHANGELOG.md`。[Mac 打包脚本](scripts/mac-package.sh)生成安装包，Developer ID 签名与公证依赖发布密钥配置；当前签名方式以工作流为准。发布之后，工作流会在 Linux、Windows 和 macOS 上下载安装包并检查（[scripts/verify-release.sh](scripts/verify-release.sh)：校验和、版本号、`.deb` 与 AppImage 内容、Mac 公证），摘要里列出每个任务排队和运行的时间（[scripts/release-jobs-report.sh](scripts/release-jobs-report.sh)：Mac 任务没排到机器时会直接写明）。要重新检查已发布的版本，可以手动运行工作流并勾选 `verify_only`；两个脚本也能在本地运行（`scripts/verify-release.sh vX.Y.Z`、`scripts/release-jobs-report.sh <run id>`）。
+版本标签会触发[发布工作流](.github/workflows/release.yml)，打标签前请更新 `CHANGELOG.md`。发布前它会为每个文件生成构建来源证明（在签名和公证之后），失败则什么都不发布。[Mac 打包脚本](scripts/mac-package.sh)生成安装包，Developer ID 签名与公证依赖发布密钥配置；当前签名方式以工作流为准。发布之后，工作流会在 Linux、Windows 和 macOS 上下载安装包并检查（[scripts/verify-release.sh](scripts/verify-release.sh)：校验和、来源证明、版本号、`.deb` 与 AppImage 内容、Mac 公证），摘要里列出每个任务排队和运行的时间（[scripts/release-jobs-report.sh](scripts/release-jobs-report.sh)：Mac 任务没排到机器时会直接写明）。要重新检查已发布的版本，可以手动运行工作流并勾选 `verify_only`；两个脚本也能在本地运行（`scripts/verify-release.sh vX.Y.Z`、`scripts/release-jobs-report.sh <run id>`）。
 
 </details>
 
@@ -178,6 +196,10 @@ make preview-app  # macOS 上独立的 Linker Preview
 - **不存在绝对保护。** 代理不保证匿名、隐私、安全或任何服务的可访问性。规则错误、线路故障、DNS 行为及浏览器与操作系统限制都会影响结果。增强模式会改变系统网络；浏览器守护存在上文说明的边界。
 - **保护凭据与数据。** 妥善保管凭据，审阅配置修改，并备份重要配置。切换线路或自动关闭守护标签可能中断工作，导致未保存内容丢失。
 - **按现状提供。** 软件依照 [GPL 许可证](LICENSE)提供，在许可证规定范围内不提供担保。你应对自己的配置方式和使用行为负责。
+
+### 局域网设备
+
+在**设备**页共享 HTTP/SOCKS5 代理、为设备命名并选择线路。已知 MAC 时，名称、规则和新流量统计跟随设备，不随 IP 变化而拆开；未知时按 IP 显示。手机的私有 Wi-Fi MAC 可能轮换，旧 IP 规则不会自动转换。详见 [设备与限制](docs/lan-devices.md)。
 
 ## 许可证
 

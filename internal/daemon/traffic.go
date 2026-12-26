@@ -90,11 +90,21 @@ func (s *Service) Traffic() api.Traffic {
 		if up, down, err := st.Totals(); err == nil {
 			out.UpTotal, out.DownTotal = up, down
 		}
-		if conns, err := st.Connections(); err == nil {
-			out.Connections = len(conns)
+		if n, err := connectionCount(st); err == nil {
+			out.Connections = n
 		}
 	}
 	return out
+}
+
+// connectionCount counts open connections, without listing them when the
+// core can (Traffic is read every second).
+func connectionCount(st core.Stats) (int, error) {
+	if cc, ok := st.(core.ConnCounter); ok {
+		return cc.ConnectionCount()
+	}
+	list, err := st.Connections()
+	return len(list), err
 }
 
 // Connections lists open connections, newest first.

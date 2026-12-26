@@ -2,7 +2,9 @@ package profile
 
 import (
 	"fmt"
+	"net"
 	"net/netip"
+
 	"regexp"
 	"strconv"
 	"strings"
@@ -16,6 +18,7 @@ const (
 	RuleDomainRegex   = "DOMAIN-REGEX"
 	RuleIPCIDR        = "IP-CIDR"
 	RuleSrcIPCIDR     = "SRC-IP-CIDR"
+	RuleSrcMAC        = "SRC-MAC"
 	RuleGeoIP         = "GEOIP"
 	RuleGeoSite       = "GEOSITE"
 	RuleProcessName   = "PROCESS-NAME"
@@ -28,15 +31,23 @@ const (
 	RuleNetwork       = "NETWORK"
 	RuleRuleSet       = "RULE-SET"
 	RuleInboundUser   = "IN-USER" // proxy username of the local inbound (per-browser routing)
-	RuleMatch         = "MATCH"
+	RuleInboundName   = "IN-NAME" // the listener a connection came in on
+	RuleInboundPort   = "IN-PORT" // the local port a connection came in on
+	RuleInboundType   = "IN-TYPE" // the kind of local port: mixed, socks, http or tun
+	// RuleSubRule is SUB-RULE,(CONDITION),TABLE: when the condition
+	// matches, the rules of sub_rules TABLE decide; when none of them
+	// matches, the next main rule does.
+	RuleSubRule = "SUB-RULE"
+	RuleMatch   = "MATCH"
 )
 
 // RuleTypes lists supported rule types, in documentation order.
 var RuleTypes = []string{
 	RuleDomain, RuleDomainSuffix, RuleDomainKeyword, RuleDomainRegex,
-	RuleIPCIDR, RuleSrcIPCIDR, RuleGeoIP, RuleGeoSite,
+	RuleIPCIDR, RuleSrcIPCIDR, RuleSrcMAC, RuleGeoIP, RuleGeoSite,
 	RuleProcessName, RuleProcessPath, RuleDstPort, RuleSrcPort, RuleProtocol, RuleIPASN, RuleSubnet, RuleNetwork,
-	RuleRuleSet, RuleInboundUser, RuleAnd, RuleOr, RuleNot, RuleMatch,
+	RuleRuleSet, RuleInboundUser, RuleInboundName, RuleInboundPort, RuleInboundType,
+	RuleAnd, RuleOr, RuleNot, RuleSubRule, RuleMatch,
 }
 
 // RuleTypeInfo describes a rule type for editors: what its value is, an
@@ -45,7 +56,7 @@ type RuleTypeInfo struct {
 	Type string `json:"type"`
 	// Kind is what the value is: domain, keyword, regex, cidr, country,
 	// category, process, path, port, protocol, asn, subnet, network, ruleset,
-	// user, logical, final or text (a type without a more specific
+	// user, listener, intype, subrule, logical, final or text (a type without a more specific
 	// description).
 	Kind    string `json:"kind"`
 	Example string `json:"example,omitempty"`
@@ -64,6 +75,7 @@ var ruleTypeInfo = map[string]RuleTypeInfo{
 	RuleDomainRegex:   {Kind: "regex", Example: `^api\d*\.example\.com$`},
 	RuleIPCIDR:        {Kind: "cidr", Example: "10.0.0.0/8", NoResolve: true},
 	RuleSrcIPCIDR:     {Kind: "cidr", Example: "192.168.1.20/32"},
+	RuleSrcMAC:        {Kind: "mac", Example: "02:00:00:00:00:01"},
 	RuleGeoIP:         {Kind: "country", Example: "cn", NoResolve: true},
 	RuleGeoSite:       {Kind: "category", Example: "google"},
 	RuleProcessName:   {Kind: "process", Example: "Telegram"},
@@ -76,6 +88,10 @@ var ruleTypeInfo = map[string]RuleTypeInfo{
 	RuleNetwork:       {Kind: "network", Example: "udp"},
 	RuleRuleSet:       {Kind: "ruleset"},
 	RuleInboundUser:   {Kind: "user", Example: "work"},
+	RuleInboundName:   {Kind: "listener", Example: "work"},
+	RuleInboundPort:   {Kind: "port", Example: "7920"},
+	RuleInboundType:   {Kind: "intype", Example: "socks"},
+	RuleSubRule:       {Kind: "subrule", MaxConditions: 1},
 	RuleAnd:           {Kind: "logical", Logical: true},
 	RuleOr:            {Kind: "logical", Logical: true},
 	RuleNot:           {Kind: "logical", Logical: true, MaxConditions: 1},
@@ -112,8 +128,12 @@ type Rule struct {
 	// NoResolve skips DNS resolution for IP rules on domain requests.
 	NoResolve bool   `json:"no_resolve,omitempty"`
 	Line      string `json:"line"`
-	// Conditions are an AND, OR or NOT rule's parts (rules without policy).
+	// Conditions are an AND, OR or NOT rule's parts (rules without policy),
+	// or a SUB-RULE's one condition.
 	Conditions []Rule `json:"conditions,omitempty"`
+	// Sub is the sub_rules table a SUB-RULE rule enters (its Policy is
+	// empty).
+	Sub string `json:"sub,omitempty"`
 }
 
 // ParseRule parses TYPE,VALUE,POLICY[,no-resolve] (MATCH,POLICY for the final rule).
@@ -128,6 +148,9 @@ func ParseRule(line string) (Rule, error) {
 	}
 	if isLogical(typ) {
 		return parseLogical(typ, line)
+	}
+	if typ == RuleSubRule {
+		return parseSubRule(line)
 	}
 	r := Rule{Type: typ, Line: strings.TrimSpace(line)}
 	if typ == "USER-AGENT" {
@@ -154,13 +177,34 @@ func ParseRule(line string) (Rule, error) {
 		}
 	}
 	switch typ {
-	case RuleDomain, RuleDomainSuffix, RuleDomainKeyword, RuleProcessName, RuleProcessPath, RuleRuleSet, RuleInboundUser:
+	case RuleDomain, RuleDomainSuffix, RuleDomainKeyword, RuleProcessName, RuleProcessPath, RuleRuleSet, RuleInboundUser, RuleInboundName:
+	case RuleInboundPort:
+		lo, _, err := parsePortRange(r.Value)
+		if err != nil {
+			return r, err
+		}
+		if lo == 0 {
+			return r, fmt.Errorf("IN-PORT must be between 1 and 65535")
+		}
+	case RuleInboundType:
+		r.Value = strings.ToLower(r.Value)
+		switch r.Value {
+		case ListenerMixed, ListenerSOCKS, ListenerHTTP, InTypeTUN:
+		default:
+			return r, fmt.Errorf("IN-TYPE must be mixed, socks, http or tun")
+		}
 	case RuleGeoIP, RuleGeoSite:
 		r.Value = strings.ToLower(r.Value)
 	case RuleDomainRegex:
 		if _, err := regexp.Compile(r.Value); err != nil {
 			return r, fmt.Errorf("bad regex: %w", err)
 		}
+	case RuleSrcMAC:
+		mac, err := net.ParseMAC(r.Value)
+		if err != nil || len(mac) != 6 || mac[0]&1 != 0 || mac.String() == "00:00:00:00:00:00" {
+			return r, fmt.Errorf("SRC-MAC needs a unicast six-byte MAC address")
+		}
+		r.Value = mac.String()
 	case RuleIPCIDR, RuleSrcIPCIDR:
 		if _, err := netip.ParsePrefix(r.Value); err != nil {
 			return r, fmt.Errorf("bad CIDR %q", r.Value)

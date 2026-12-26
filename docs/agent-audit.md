@@ -118,6 +118,7 @@ Covered everywhere, including the recently added features:
   - mode → `mode set`;
   - line → `group select`;
   - current subscription → `sub use`;
+  - an app's or a site's line ("Apps & Sites") → `app route` / `site route`;
   - test → `node test`.
 - **`linker://` actions:**
   - `mode` → `mode set`;

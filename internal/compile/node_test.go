@@ -92,3 +92,46 @@ rules: ["MATCH,Proxy"]
 		t.Fatalf("ss %v\nshadowtls %v\nwireguard %v", ss, st, wg)
 	}
 }
+
+// "auto" over TLS is sent as aes-128-gcm: sing-box would turn it into
+// "zero", which Xray-family servers refuse (#356). Explicit ciphers, and
+// auto without TLS, stay as given.
+func TestVMessSecurity(t *testing.T) {
+	tls := &node.TLS{Enabled: true, SNI: "v.example.com"}
+	reality := &node.TLS{Enabled: true, SNI: "v.example.com", Reality: &node.Reality{PublicKey: "pk"}}
+	ws := &node.Transport{Type: "ws", Path: "/html"}
+	for _, c := range []struct {
+		name, security string
+		tls            *node.TLS
+		transport      *node.Transport
+		want           string
+	}{
+		{"auto tls", "auto", tls, nil, "aes-128-gcm"},
+		{"auto tls ws", "auto", tls, ws, "aes-128-gcm"},
+		{"AUTO tls", "AUTO", tls, ws, "aes-128-gcm"},
+		{"empty tls", "", tls, nil, "aes-128-gcm"},
+		{"auto reality", "auto", reality, nil, "aes-128-gcm"},
+		{"auto tls off", "auto", &node.TLS{Enabled: false}, ws, "auto"},
+		{"auto plain", "auto", nil, ws, "auto"},
+		{"empty plain", "", nil, nil, "auto"},
+		{"zero tls", "zero", tls, ws, "zero"},
+		{"none tls", "none", tls, nil, "none"},
+		{"gcm tls", "aes-128-gcm", tls, nil, "aes-128-gcm"},
+		{"chacha tls", "chacha20-poly1305", tls, ws, "chacha20-poly1305"},
+		{"chacha plain", "chacha20-poly1305", nil, nil, "chacha20-poly1305"},
+		{"cfb plain", "aes-128-cfb", nil, nil, "aes-128-cfb"},
+	} {
+		n := node.Node{Name: "V", Type: node.TypeVMess, Server: "v.example.com", Port: 443, UUID: "b831381d-6324-4d53-ad4f-8cda48b30811",
+			Security: c.security, TLS: c.tls, Transport: c.transport}
+		o, err := Outbound(n)
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		if o["security"] != c.want {
+			t.Errorf("%s: security %v, want %s", c.name, o["security"], c.want)
+		}
+		if n.Security != c.security {
+			t.Errorf("%s: node changed to %q", c.name, n.Security)
+		}
+	}
+}

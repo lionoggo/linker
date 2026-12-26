@@ -18,6 +18,10 @@ import (
 	"github.com/chenhg5/linker/internal/sysproxy"
 )
 
+// VersionHeader carries the answering Linker's version on every API
+// response, so a client can tell it is older than the daemon.
+const VersionHeader = "Linker-Version"
+
 // Error codes. Each maps to a CLI exit code.
 const (
 	CodeBadRequest   = "bad_request"  // exit 2
@@ -75,6 +79,11 @@ type Status struct {
 	Groups    []core.GroupState `json:"groups,omitempty"`
 	// Nicknames are display names for nodes, by node name.
 	Nicknames map[string]string `json:"nicknames,omitempty"`
+	// RouteGroups are the person's own policy groups, in profile order,
+	// that app, site and device routes can name as "group:<name>": every
+	// group but the main one (the home page choice, "proxy"), the
+	// automatic ones ("auto", a country) and apps' own groups.
+	RouteGroups []string `json:"route_groups,omitempty"`
 	// Via is the profile's proxy chains: by node name, the node or group
 	// it connects through.
 	Via       map[string]string `json:"via,omitempty"`
@@ -87,15 +96,53 @@ type Status struct {
 	// TUN: enhanced mode is on in the profile (a virtual network interface
 	// takes every app's traffic).
 	TUN bool `json:"tun,omitempty"`
+	// AppsBlocked counts the apps blocked when Linker is off
+	// (GET /v1/appblock), where this system can block apps.
+	AppsBlocked int `json:"apps_blocked,omitempty"`
+	// Capture says what sends this computer's traffic to Linker while it
+	// runs: CaptureTUN (enhanced mode), CaptureSystemProxy (the OS proxy
+	// points at Linker's port) or CaptureNone (neither: only apps set to
+	// use Linker's address go through it). Empty when Linker is off, on a
+	// server or router, and on phones.
+	Capture string `json:"capture,omitempty"`
+	// DirectDNS is how the direct DNS server answers when it falls back:
+	// in enhanced or gateway mode, "system" asks the network's DNS server
+	// (DHCP) with public servers behind it (#290). Absent otherwise.
+	DirectDNS *DirectDNS `json:"direct_dns,omitempty"`
+	// TUNNeedsAdmin: the profile wants enhanced mode, but this Windows app
+	// is not elevated, so the core is running in normal mode. The app shows
+	// a "Restart as administrator" action; there is no Helper on Windows.
+	TUNNeedsAdmin bool `json:"tun_needs_admin,omitempty"`
+	// Admin: this Windows app process is elevated (UAC). False elsewhere.
+	Admin bool `json:"admin,omitempty"`
+	// AdminSupported: this platform uses the elevated-app enhanced mode
+	// (Windows), so turning it on can restart Linker as administrator.
+	AdminSupported bool `json:"admin_supported,omitempty"`
 	// Helper is the Linker Helper that enhanced mode needs: "ready",
-	// "outdated" (it runs another Linker version; turning enhanced mode on
-	// upgrades it), "missing" (not installed or not running), or empty
-	// where enhanced mode is not available.
+	// "outdated" (it answers, but cannot run this Linker's core: turning
+	// enhanced mode on upgrades it), "missing" (not installed or not
+	// running), or empty where enhanced mode is not available.
 	Helper string `json:"helper,omitempty"`
-	// HelperUpdate: the Helper is "ready" but comes from another Linker
-	// release. It keeps working; the app offers to update it, and turning
-	// enhanced mode on updates it.
+	// HelperUpdate: an update of the Helper is due, because its code
+	// (internal/helperrev) is not what this Linker comes with. A "ready"
+	// one keeps working meanwhile; the app offers to update it, and turning
+	// enhanced mode on updates it. Always true for an "outdated" one.
 	HelperUpdate bool `json:"helper_update,omitempty"`
+	// HelperStale: HelperUpdate while enhanced mode is on and the core
+	// runs in that Helper, so this version's changes to it are not active. POST
+	// /v1/helper/install updates it (the system asks for the
+	// administrator password) and connects again in the new one.
+	HelperStale bool `json:"helper_stale,omitempty"`
+	// HelperRecovery is set while Linker reconnects by itself after the
+	// Linker Helper restarted unexpectedly (its core no longer runs), and
+	// when it gave up: see HelperRecovery.
+	HelperRecovery *HelperRecovery `json:"helper_recovery,omitempty"`
+	// HelperRegistration (macOS 13+, the app): the Linker Helper bundled
+	// in the app, as SMAppService sees it: "not_registered", "enabled",
+	// "requires_approval" (allow it in System Settings › General › Login
+	// Items & Extensions; POST /v1/helper/approve opens it) or "not_found".
+	// Absent elsewhere.
+	HelperRegistration string `json:"helper_registration,omitempty"`
 	// HelperSetup is set where enhanced mode is possible but this Linker
 	// cannot install the helper itself (the CLI daemon, Linux): what a
 	// person runs to start it. Clients ask for it while Helper is not
@@ -116,6 +163,22 @@ type Status struct {
 	// kept their own choice send it once while this is false).
 	Accent       string `json:"accent,omitempty"`
 	AccentChosen bool   `json:"accent_chosen,omitempty"`
+	// RuleData is set while the running config waits for rule data Linker
+	// has no copy of yet (GeoIP / GeoSite, rule lists): their rules match
+	// nothing until it arrives. Absent when every set has a copy.
+	RuleData *RuleDataState `json:"rule_data,omitempty"`
+}
+
+// RuleDataState is the rule data the core runs without (Status.RuleData).
+type RuleDataState struct {
+	// Pending are the rule sets still missing, by the names GET
+	// /v1/rulesets shows (geoip-cn, a rule list's name, AS13335).
+	Pending []string `json:"pending"`
+	// Downloading: a download runs now. Linker tries directly, then
+	// through its own proxy, and tries again every minute.
+	Downloading bool `json:"downloading,omitempty"`
+	// Error is the last failed try's error, if any.
+	Error string `json:"error,omitempty"`
 }
 
 // Accents are the UI's accent colours; DefaultAccent is used until one is
@@ -189,6 +252,10 @@ type Change struct {
 	SummaryCode string            `json:"summary_code,omitempty"`
 	SummaryArgs map[string]string `json:"summary_args,omitempty"`
 	Warnings    []string          `json:"warnings,omitempty"`
+	// SystemProxyReason is the reason code (Reasons) of a system proxy
+	// that could not be set along with the change (the core started, or its
+	// port moved); the warning says it in English.
+	SystemProxyReason string `json:"system_proxy_reason,omitempty"`
 	// Selected is set when the change picked a line on its own: the first
 	// lines arrived while the main group was on DIRECT.
 	Selected *Selection `json:"selected,omitempty"`
@@ -285,6 +352,41 @@ type NodeInfo struct {
 	// when it sends the node via another one).
 	AddedBy   string               `json:"added_by,omitempty"`
 	ChangedBy []profile.NodeChange `json:"changed_by,omitempty"`
+	// SameAs is set on a line of the profile that a subscription also
+	// serves (every field but the name, and the chain, the same): that
+	// line's name. SameAsSubscription is the subscription.
+	SameAs             string `json:"same_as,omitempty"`
+	SameAsSubscription string `json:"same_as_subscription,omitempty"`
+}
+
+// DuplicateLine is a line of the profile that a subscription also serves.
+type DuplicateLine struct {
+	Name         string `json:"name"`         // the profile's line
+	Subscription string `json:"subscription"` // the subscription that serves it
+	// Twin is the subscription's line: as named now in a list, as named
+	// once the copy is gone in a removal (usually the plain name again).
+	Twin string `json:"twin"`
+	// Refs are what named the profile's line (removals only): they now
+	// name Twin.
+	Refs []string `json:"refs,omitempty"`
+}
+
+// DuplicateLines answers GET /v1/nodes/duplicates.
+type DuplicateLines struct {
+	Lines []DuplicateLine `json:"lines"`
+}
+
+// DuplicateRemove asks POST /v1/nodes/duplicates/remove to remove the
+// named profile lines (none: every duplicate).
+type DuplicateRemove struct {
+	Names  []string `json:"names,omitempty"`
+	DryRun bool     `json:"dry_run,omitempty"`
+}
+
+// DuplicateRemoved is what a removal did, or would do.
+type DuplicateRemoved struct {
+	Change
+	Lines []DuplicateLine `json:"lines"`
 }
 
 // NodeShare is GET /v1/nodes/share?name=<node>[&secrets=true]: one
@@ -321,6 +423,10 @@ type ImportResult struct {
 	// Filled are nodes restored without credentials (missing_credentials)
 	// that an imported node of the same name and destination filled in.
 	Filled []string `json:"filled,omitempty"`
+	// InSubscription are nodes not added because a subscription already
+	// serves the very same line (every field but the name): name ->
+	// subscription.
+	InSubscription map[string]string `json:"in_subscription,omitempty"`
 }
 
 // NamesRequest names nodes, rules or subscriptions.
@@ -365,14 +471,88 @@ type TestResult struct {
 // GroupSet is POST /v1/groups/set: add a policy group or replace the one
 // with the same name.
 type GroupSet struct {
-	Group  profile.Group `json:"group"`
-	DryRun bool          `json:"dry_run,omitempty"`
+	Group profile.Group `json:"group"`
+	// OldName renames a group: the group named OldName becomes Group, and
+	// everything that names it (other groups, rules and sub-rule tables,
+	// listeners, chains, the global policy, network policies and its saved
+	// choice) follows in the same change. Empty, or Group.Name: add the
+	// group or replace the one with its name.
+	OldName string `json:"old_name,omitempty"`
+	DryRun  bool   `json:"dry_run,omitempty"`
+}
+
+// GroupConfigList is GET /v1/groups/config: the policy groups as the
+// profile defines them (members, subscriptions, filter, test settings),
+// for editing one with POST /v1/groups/set. Groups that overrides add and
+// Linker's per-app groups ("App: …", made by `linker app route`) are not
+// in it. Subscriptions are the names a group can use.
+type GroupConfigList struct {
+	Groups        []profile.Group `json:"groups"`
+	Subscriptions []string        `json:"subscriptions"`
 }
 
 // GroupRemove is POST /v1/groups/remove. A group still referred to (by
 // another group, a chain, a rule, the global policy or a network policy)
 // is not removed: the error's details list the references.
 type GroupRemove struct {
+	Name   string `json:"name"`
+	DryRun bool   `json:"dry_run,omitempty"`
+}
+
+// GroupAddAuto is POST /v1/groups/add-auto: an automatic group (url-test,
+// "pick the fastest") made of the main group's lines, added to the main
+// group as its first member without being chosen. Name defaults to
+// "Auto"; a name already taken gets " 2", " 3", ...
+type GroupAddAuto struct {
+	Name   string `json:"name,omitempty"`
+	DryRun bool   `json:"dry_run,omitempty"`
+}
+
+// ListenerList is GET /v1/listeners: the listeners, with passwords as ***
+// unless ?secrets=true, the sub-rule tables a listener can use, and
+// warnings (a listener open to other devices without a password).
+type ListenerList struct {
+	Listeners []profile.Listener `json:"listeners"`
+	SubRules  []string           `json:"sub_rules"`
+	Warnings  []string           `json:"warnings,omitempty"`
+}
+
+// ListenerSet is POST /v1/listeners/set: add a listener or replace the one
+// with its name. A user password of *** keeps that user's saved password.
+// A listener without limit keeps its saved speed limit (older clients do
+// not know it); limit {} removes it.
+type ListenerSet struct {
+	Listener profile.Listener `json:"listener"`
+	DryRun   bool             `json:"dry_run,omitempty"`
+}
+
+// ListenerRemove is POST /v1/listeners/remove. A listener that rules still
+// name (IN-NAME) is not removed: the error's details list them.
+type ListenerRemove struct {
+	Name   string `json:"name"`
+	DryRun bool   `json:"dry_run,omitempty"`
+}
+
+// SubRuleTable is one sub-rule table: its name and rule lines, and what
+// uses it (listeners by name, and how many SUB-RULE rules enter it).
+type SubRuleTable struct {
+	Name      string   `json:"name"`
+	Rules     []string `json:"rules"`
+	Listeners []string `json:"listeners,omitempty"`
+	SubRules  int      `json:"sub_rules,omitempty"`
+}
+
+// SubRuleSet is POST /v1/sub-rules/set: add a sub-rule table or replace
+// the rules of the one with this name.
+type SubRuleSet struct {
+	Name   string   `json:"name"`
+	Rules  []string `json:"rules"`
+	DryRun bool     `json:"dry_run,omitempty"`
+}
+
+// SubRuleRemove is POST /v1/sub-rules/remove. A table a listener or a
+// SUB-RULE rule still uses is not removed: the error's details list them.
+type SubRuleRemove struct {
 	Name   string `json:"name"`
 	DryRun bool   `json:"dry_run,omitempty"`
 }
@@ -434,20 +614,34 @@ type SubscriptionInfo struct {
 	// SuggestedInterval is the provider's update interval
 	// (profile-update-interval), e.g. "24h0m0s".
 	SuggestedInterval string `json:"suggested_interval,omitempty"`
+	// UpdateViaNote: the subscription updates through the system proxy
+	// (update_via system_proxy), but its last update went automatically,
+	// because the system proxy is Linker itself ("linker"), none is set
+	// ("none"), it is only an automatic configuration ("pac"), or the
+	// setting could not be read ("unreadable").
+	UpdateViaNote string `json:"update_via_note,omitempty"`
 }
 
 // SubscriptionSet is POST /v1/subscriptions/set (and, without saving,
 // /v1/subscriptions/preview): change one subscription; nil fields stay.
 // Interval "0" means update by hand only. Renamed nodes keep their place
-// in groups, rules, nicknames, network policies and selections.
+// in groups, rules, nicknames, network policies and selections. NewName
+// renames the subscription itself: groups that use it, the current
+// subscription (lines_from) and overrides scoped to it follow, in the same
+// change (a dry run lists them in Changes).
 type SubscriptionSet struct {
 	Name     string                `json:"name"`
+	NewName  *string               `json:"new_name,omitempty"`
 	Interval *string               `json:"interval,omitempty"`
 	Filter   *string               `json:"filter,omitempty"`
 	Exclude  *string               `json:"exclude,omitempty"`
 	Rename   *[]profile.RenameRule `json:"rename,omitempty"`
 	Flag     *bool                 `json:"flag,omitempty"`
-	DryRun   bool                  `json:"dry_run,omitempty"`
+	// UserAgent sent when downloading it; "" goes back to Linker's.
+	UserAgent *string `json:"user_agent,omitempty"`
+	// UpdateVia: "" (automatic) or "system_proxy" (Subscription.UpdateVia).
+	UpdateVia *string `json:"update_via,omitempty"`
+	DryRun    bool    `json:"dry_run,omitempty"`
 }
 
 // SubscriptionPreview is POST /v1/subscriptions/preview: the cached nodes
@@ -491,10 +685,26 @@ type SubscriptionUpdateResult struct {
 	Format  string             `json:"format,omitempty"`
 	Nodes   int                `json:"nodes"`
 	Skipped []node.SkippedItem `json:"skipped,omitempty"`
-	Error   string             `json:"error,omitempty"`
+	// Warnings name the places (rules, the global policy, listeners,
+	// groups, via) that named a line this update dropped, and what they
+	// use until it is back (see GoneLine).
+	Warnings []string `json:"warnings,omitempty"`
+	Error    string   `json:"error,omitempty"`
 	// ErrorCode and ErrorArgs: which known problem Error is (Reasons).
 	ErrorCode string            `json:"error_code,omitempty"`
 	ErrorArgs map[string]string `json:"error_args,omitempty"`
+}
+
+// HelperRecovery is Linker reconnecting by itself after the Linker Helper
+// restarted unexpectedly while enhanced mode was on (macOS: launchd starts
+// it again, without a core). State is "reconnecting" (waiting for the
+// Helper to answer, or between tries) or "failed" (it gave up after
+// several tries; Error says why, and Connect on Home starts again).
+type HelperRecovery struct {
+	State string    `json:"state"`
+	Since time.Time `json:"since"`
+	Tries int       `json:"tries,omitempty"`
+	Error string    `json:"error,omitempty"`
 }
 
 // StartIssue is a start failure with a known fix.
@@ -503,6 +713,20 @@ type StartIssue struct {
 	Setting    string `json:"setting"` // listen, browser_listen, socks_listen or http_listen
 	Listen     string `json:"listen"`  // the busy address
 	FreeListen string `json:"free_listen,omitempty"`
+	// HolderPID and HolderName say which program listens on the busy
+	// address, where the system tells (lsof, /proc, the TCP table);
+	// HolderLinker: it is this Linker's own program, another copy of it
+	// that is still running.
+	HolderPID    int    `json:"holder_pid,omitempty"`
+	HolderName   string `json:"holder_name,omitempty"`
+	HolderLinker bool   `json:"holder_linker,omitempty"`
+}
+
+// AppShowRequest is POST /v1/app/show: a second launch of the Linker app
+// asks the running one to show its window and handle the launch's
+// arguments (linker:// links), then exits.
+type AppShowRequest struct {
+	Args []string `json:"args,omitempty"`
 }
 
 // HelperSetup tells a person how to start the Linker Helper themselves.
@@ -545,12 +769,24 @@ const (
 	RuleSourceManual   = "manual"   // anything else
 )
 
+// GoneLine says that the line an entry names is gone now: no subscription
+// has it (the provider dropped or renamed it). The entry stays as written
+// and uses the line again once it is back; meanwhile its traffic uses
+// Using: the main group, or REJECT when the main group has no line left
+// (never DIRECT).
+type GoneLine struct {
+	Line  string `json:"line"`
+	Using string `json:"using"`
+}
+
 // RuleInfo is one rule of GET /v1/rules: the parsed rule, where it comes
 // from, and the parse error of a line Linker cannot read.
 type RuleInfo struct {
 	profile.Rule
 	Source string `json:"source,omitempty"`
 	Error  string `json:"error,omitempty"`
+	// Gone: the rule's policy is a line that is gone now.
+	Gone *GoneLine `json:"gone,omitempty"`
 	// RemovedBy is the override that deletes this rule from the rules in
 	// force (it stays in the profile; switching the override off brings
 	// it back).
@@ -691,6 +927,18 @@ type ClashImportResult struct {
 	// their lines join MainGroup so they stay selectable.
 	SubscriptionsJoin []string `json:"subscriptions_join,omitempty"`
 	MainGroup         string   `json:"main_group,omitempty"`
+	// SubscriptionsAdded are the config's proxy-providers (with an http or
+	// https URL), added as subscriptions under these names: Linker fetches
+	// them right after the import. A provider whose URL is already a
+	// subscription's uses that subscription instead.
+	SubscriptionsAdded []string `json:"subscriptions_added,omitempty"`
+	// InSubscription are the config's lines a subscription of the profile
+	// already serves (every field but the name, and the chain, the same):
+	// not copied into the profile; what named them names the
+	// subscription's line (Twin). Proxies and ProxyNames leave them out.
+	// Providers the import adds are fetched afterwards, so their lines are
+	// not known here: `linker node duplicates` finds those.
+	InSubscription []DuplicateLine `json:"in_subscription,omitempty"`
 	// Overrides are the profile's overrides: the import keeps them and
 	// applies them to the imported routing. Warnings say what of them
 	// no longer matches (or no longer fits) the result.
@@ -832,6 +1080,16 @@ type Request struct {
 	// never inferred by replaying a historical request against new rules.
 	RuleIndex    *int   `json:"rule_index,omitempty"`
 	RuleRevision string `json:"rule_revision,omitempty"`
+	// UpBps and DownBps are an open connection's live speed in bytes per
+	// second: the change in its byte counters between the daemon's
+	// samples (every two seconds), smoothed over about three of them.
+	// Absent for closed connections and before a first measurement.
+	UpBps   int64 `json:"up_bps,omitempty"`
+	DownBps int64 `json:"down_bps,omitempty"`
+	// Count is how many requests this row stands for with collapse=true:
+	// the same target, app, line and outcome one after another (this is
+	// the newest). Absent for one.
+	Count int `json:"count,omitempty"`
 	// Why the connection failed, if it did, comes from core.Connection:
 	// error (the node and the kind of failure) and error_code (ReasonConn*).
 }
@@ -843,10 +1101,35 @@ const (
 	ViaReject = "reject"
 )
 
+// RequestAppList is GET /v1/requests/apps: the request rows summed by
+// app, fastest first (sort=total: most bytes first).
+type RequestAppList struct {
+	Apps []RequestApp `json:"apps"`
+}
+
+// RequestApp is one app's share of the request rows. App is its display
+// name ("" when unknown); Process its path. Active counts its open
+// connections and UpBps / DownBps their live speeds added up; Upload and
+// Download are the bytes of all its rows (open, and the last closed
+// connections the history keeps); Requests counts those rows.
+type RequestApp struct {
+	App      string `json:"app,omitempty"`
+	Process  string `json:"process,omitempty"`
+	Active   int    `json:"active"`
+	UpBps    int64  `json:"up_bps"`
+	DownBps  int64  `json:"down_bps"`
+	Upload   int64  `json:"upload"`
+	Download int64  `json:"download"`
+	Requests int    `json:"requests"`
+}
+
 // RequestList is GET /v1/requests, newest first. Query parameters filter
 // it: app (name or path, substring), host (substring), via (direct, proxy
-// or reject), state (active, closed or failed), q (any of host, app, rule, chain)
-// and limit (default 200, at most 1000). Total counts matches before limit.
+// or reject), state (active, closed or failed), q (search: every word must
+// appear in the host, address, app, rule or route; -word must not; "a
+// phrase" is one word), collapse (true folds repeats next to each other
+// into one row with Count) and limit (default 200, at most 1000). Total
+// counts the rows before limit.
 type RequestList struct {
 	Requests []Request `json:"requests"`
 	Total    int       `json:"total"`
@@ -952,7 +1235,16 @@ type Settings struct {
 	TUNPreserveTailscale *bool  `json:"tun_preserve_tailscale,omitempty"`
 	Listen               string `json:"listen"`
 	AllowLAN             bool   `json:"allow_lan"`
-	BrowserListen        string `json:"browser_listen"`
+	// LANUser and LANPassword: the username and password other devices
+	// give on the proxy ports while AllowLAN is on (this computer gives
+	// none). GET gives lan_user ("" when no password is asked) and
+	// lan_password_set, never the password (GET /v1/lan?secrets=true has
+	// it). PUT: lan_user left out keeps both (older clients); "" clears
+	// them; a lan_password left out or "***" keeps the saved one.
+	LANUser        *string `json:"lan_user,omitempty"`
+	LANPassword    *string `json:"lan_password,omitempty"`
+	LANPasswordSet bool    `json:"lan_password_set,omitempty"`
+	BrowserListen  string  `json:"browser_listen"`
 	// SOCKSListen and HTTPListen are the extra SOCKS-only and HTTP-only
 	// ports ("" = off). GET always gives them; a PUT that leaves one out
 	// (an older client) keeps it.
@@ -975,8 +1267,13 @@ type Settings struct {
 	FakeIPFilter *[]string `json:"fake_ip_filter,omitempty"`
 	TestURL      string    `json:"test_url"`
 	DNSRemote    []string  `json:"dns_remote"`
-	DNSDirect    []string  `json:"dns_direct"`
-	// On PUT, leaving a DNS collection out keeps it; an empty one clears it.
+	// DNSRemoteDetour is how the remote resolvers are reached: "proxy"
+	// (the default) or "direct". An older daemon leaves it out: proxy.
+	DNSRemoteDetour string   `json:"dns_remote_detour,omitempty"`
+	DNSDirect       []string `json:"dns_direct"`
+	// DNSHosts, DNSServers and DNSPolicy are dns.hosts, dns.servers and
+	// dns.policy. On PUT, leaving a collection out keeps it; an empty one
+	// clears it.
 	DNSHosts   map[string]profile.HostValue `json:"dns_hosts"`
 	DNSServers []profile.DNSServer          `json:"dns_servers,omitempty"`
 	DNSPolicy  []profile.DNSPolicy          `json:"dns_policy"`
@@ -998,6 +1295,17 @@ type Settings struct {
 	// MenuBarSpeed: nil when unchanged (PUT) or outside the app (GET).
 	LaunchSilently    *bool `json:"launch_silently,omitempty"`
 	LightweightWindow *bool `json:"lightweight_window,omitempty"`
+	// HideDockIcon: on macOS, closing the app's window also hides its
+	// Dock icon, leaving only the menu bar icon; showing the window
+	// brings it back (default false). Only in the app on macOS: nil
+	// when unchanged (PUT) or elsewhere (GET).
+	HideDockIcon *bool `json:"hide_dock_icon,omitempty"`
+	// UpdateReminders: Linker checks for new releases by itself and says
+	// when one is out (default true). Off, only a check asked for looks
+	// (GET /v1/update?force=1, the app's Check button) and nothing is
+	// announced. A setting of this computer, not in the profile. Always in
+	// GET; nil in a PUT keeps it.
+	UpdateReminders *bool `json:"update_reminders,omitempty"`
 	// LogLevel is the least important level the log keeps: trace, debug,
 	// info (default), warn or error. Kept on this computer, not in the
 	// profile. GET reports the level in force (LINKER_CORE_LOG wins).
@@ -1032,6 +1340,8 @@ type SettingsPatch struct {
 	TUNPreserveTailscale *bool                         `json:"tun_preserve_tailscale,omitempty"`
 	Listen               *string                       `json:"listen,omitempty"`
 	AllowLAN             *bool                         `json:"allow_lan,omitempty"`
+	LANUser              *string                       `json:"lan_user,omitempty"`     // "" clears the LAN password
+	LANPassword          *string                       `json:"lan_password,omitempty"` // left out or ***: the saved one
 	BrowserListen        *string                       `json:"browser_listen,omitempty"`
 	SOCKSListen          *string                       `json:"socks_listen,omitempty"` // "" turns it off
 	HTTPListen           *string                       `json:"http_listen,omitempty"`  // "" turns it off
@@ -1043,6 +1353,7 @@ type SettingsPatch struct {
 	FakeIPFilter         *[]string                     `json:"fake_ip_filter,omitempty"` // replaces the list; [] clears it
 	TestURL              *string                       `json:"test_url,omitempty"`
 	DNSRemote            *[]string                     `json:"dns_remote,omitempty"`
+	DNSRemoteDetour      *string                       `json:"dns_remote_detour,omitempty"` // proxy or direct
 	DNSDirect            *[]string                     `json:"dns_direct,omitempty"`
 	DNSHosts             *map[string]profile.HostValue `json:"dns_hosts,omitempty"`
 	DNSServers           *[]profile.DNSServer          `json:"dns_servers,omitempty"`
@@ -1052,6 +1363,8 @@ type SettingsPatch struct {
 	QuickLinksTrusted    *[]string                     `json:"quick_links_trusted,omitempty"`
 	LaunchSilently       *bool                         `json:"launch_silently,omitempty"`
 	LightweightWindow    *bool                         `json:"lightweight_window,omitempty"`
+	HideDockIcon         *bool                         `json:"hide_dock_icon,omitempty"`
+	UpdateReminders      *bool                         `json:"update_reminders,omitempty"`
 	LogLevel             *string                       `json:"log_level,omitempty"`
 	// Android replaces the android section as a whole; per_app "off" with
 	// no apps removes it.
@@ -1117,7 +1430,10 @@ type CheckRequest struct {
 	Sites []Site `json:"sites,omitempty"`
 }
 
-// AppInfo is one app that used the network recently.
+// AppInfo is one app that used the network recently. On Android, Name,
+// Path and Match are the app's package name (org.telegram.messenger): the
+// phone app shows its label and icon, and a PROCESS-NAME rule with a
+// package name matches the app there.
 type AppInfo struct {
 	Name  string `json:"name"`  // display name, e.g. "Google Chrome"
 	Path  string `json:"path"`  // executable path
@@ -1130,15 +1446,23 @@ type AppInfo struct {
 	Via      string    `json:"via,omitempty"`  // node or DIRECT it last used
 	Rule     string    `json:"rule,omitempty"` // policy of its PROCESS-NAME rule, if any
 	// Route is the app's choice in AppRoute terms: "follow", "auto",
-	// "direct", "proxy", a country code, "node:<name>", or "custom" for
-	// another policy.
+	// "direct", "proxy", a country code, "node:<name>", "group:<name>"
+	// (one of Status.RouteGroups), or "custom" for another policy.
 	Route string `json:"route"`
 	// Routes summarizes the app's open connections by where they go (last
 	// hop: a node or DIRECT), busiest first.
 	Routes []AppRoutes `json:"routes,omitempty"`
+	// Gone: the app's rule names a line that is gone now (Route is still
+	// node:<it>).
+	Gone *GoneLine `json:"gone,omitempty"`
 	// Background marks programs that are not apps people open (command-line
 	// tools, system services); the app hides them unless asked.
 	Background bool `json:"background,omitempty"`
+	// Blocked: the app gets no network unless Linker carries its traffic
+	// (GET /v1/appblock).
+	Blocked bool `json:"blocked,omitempty"`
+	// Self: this is Linker itself (it can't be blocked).
+	Self bool `json:"self,omitempty"`
 }
 
 // AppRoutes is one destination of an app's open connections.
@@ -1151,6 +1475,18 @@ type AppRoutes struct {
 // AppList is GET /v1/apps.
 type AppList struct {
 	Apps []AppInfo `json:"apps"`
+	// Magpie: Magpie (a gateway for AI accounts) runs on this computer, or
+	// has a listener of its own.
+	Magpie *Magpie `json:"magpie,omitempty"`
+}
+
+// Magpie is what it takes to give Magpie, which connects to every AI
+// provider itself, a proxy port of its own: the listener named "magpie".
+type Magpie struct {
+	Running    bool              `json:"running"`               // seen on this computer now
+	Listener   *profile.Listener `json:"listener,omitempty"`    // its listener (passwords ***), once added
+	Proxy      string            `json:"proxy,omitempty"`       // the listener's address for Magpie's proxy setting
+	FreeListen string            `json:"free_listen,omitempty"` // without one: a free address for it
 }
 
 // Region is where a node's traffic exits, measured through the node.
@@ -1172,6 +1508,80 @@ type Probe struct {
 	AvgMS    int    `json:"avg_ms,omitempty"`    // mean of the successful samples
 	JitterMS int    `json:"jitter_ms,omitempty"` // mean change between consecutive samples
 	Bad      bool   `json:"bad"`                 // unstable by Linker's thresholds
+}
+
+// RouteCheckRequest is POST /v1/route/check: visit these sites (ids from
+// GET /v1/route/check's sites; none: the usual ones) through Linker as it runs now.
+type RouteCheckRequest struct {
+	Sites []string `json:"sites,omitempty"`
+}
+
+// RouteCheck is the result of POST /v1/route/check (and GET, the last
+// one): for each site, how a real visit through Linker's proxy port went,
+// with the rule and the line the core used. It is this computer's own
+// path through the proxy port: not other devices', not rules by app.
+type RouteCheck struct {
+	CheckedAt time.Time          `json:"checked_at,omitzero"`
+	Mode      string             `json:"mode,omitempty"` // rule, global or direct, as it was
+	Results   []RouteCheckResult `json:"results"`
+	// Sites are every site the check knows, for choosing (id, name, host,
+	// category).
+	Sites []RouteCheckSite `json:"sites"`
+}
+
+// RouteCheckSite is one site of the fixed list.
+type RouteCheckSite struct {
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	Host     string `json:"host"`
+	Category string `json:"category"` // china, russia, iran, global or ai
+	// Usual (in RouteCheck.Sites): a check visits it when no site is asked
+	// for. A country's sites are usual when the rules send them directly.
+	Usual bool `json:"usual,omitempty"`
+}
+
+// RouteCheckResult is how the visits to one site went.
+type RouteCheckResult struct {
+	RouteCheckSite
+	// Reached: at least one try got an HTTP answer. Status is its code:
+	// any code means reached (a 403 too); whether the service works there
+	// is for service checks (POST /v1/unlock/check) to say.
+	Reached bool `json:"reached"`
+	Status  int  `json:"status,omitempty"`
+	// LatencyMS is the median time to the answer's headers, of the tries
+	// that got one.
+	LatencyMS int `json:"latency_ms,omitempty"`
+	Tries     int `json:"tries"`
+	Failed    int `json:"failed,omitempty"`
+	// Fail is why the last failed try failed: proxy (Linker's port did
+	// not answer), connect, timeout, reset, tls or http; FailText says it
+	// as the core did, when it did (no address, no secret).
+	Fail     string `json:"fail,omitempty"`
+	FailText string `json:"fail_text,omitempty"`
+	// Rule is the profile rule the core matched for the connection (as
+	// written; empty when the core used no rule of the profile, e.g. in
+	// global mode), Layer where it comes from (as in GET /v1/requests).
+	Rule  string `json:"rule,omitempty"`
+	Layer string `json:"layer,omitempty"`
+	// Chain is where the connection went, group first, then the line (or
+	// DIRECT, REJECT), as the core reported it.
+	Chain []string `json:"chain,omitempty"`
+	// Predicted is the line route explain gives for the site offline,
+	// PredictedRule its rule: set when it differs from the real one (Hint
+	// differs), and when the core reported no connection to read the real
+	// one from (Chain empty: a REJECT rule closes the connection before
+	// the core tracks it).
+	Predicted     string `json:"predicted,omitempty"`
+	PredictedRule string `json:"predicted_rule,omitempty"`
+	// PredictedUnsure: rules before it could not be evaluated offline
+	// (route explain's uncertain), so the prediction may be wrong. Set
+	// only with Chain empty: a difference is never hinted from a guess.
+	PredictedUnsure bool `json:"predicted_unsure,omitempty"`
+	// Hint is what looks wrong, as a hint: china_via_line,
+	// russia_via_line, iran_via_line, blocked_direct or differs (the matched rule or the policy it names is not the
+	// predicted one; another final line only through select groups, since
+	// other group types pick per connection or site); empty for none.
+	Hint string `json:"hint,omitempty"`
 }
 
 // Diagnosis is POST /v1/diagnose: is the slowness the local network
@@ -1245,7 +1655,9 @@ type Via struct {
 // Via is "follow" (no per-app rule: the mode and rules decide), "auto"
 // (fastest of all nodes), "direct", "proxy" (the main group, i.e. the
 // location picked on the home page), a country code such as "US"
-// (fastest node that exits there) or one node: "node:<name>" or its name.
+// (fastest node that exits there), one node: "node:<name>" or its name,
+// or one of the person's policy groups: "group:<name>", which the app's
+// rules then name directly (no "App: <name>" group).
 type AppRoute struct {
 	// Name is the app as GET /v1/apps names it, e.g. "ChatGPT".
 	Name string `json:"name"`
@@ -1293,14 +1705,17 @@ type Sites struct {
 
 // SiteRoute says where traffic goes. Route is off (no rule: the rules
 // below decide), proxy (the home page choice), auto, a country code,
-// node:<name>, direct, reject or custom (rules Linker did not write, or
-// that disagree); Policy is the group or node the rule names.
+// node:<name>, group:<name> (one of the person's policy groups), direct,
+// reject or custom (rules Linker did not write, or that disagree); Policy
+// is the group or node the rule names.
 type SiteRoute struct {
 	Route  string `json:"route"`
 	Policy string `json:"policy,omitempty"`
 	// OverriddenBy is the enabled module whose rules decide this instead
 	// (they come before the person's rules).
 	OverriddenBy string `json:"overridden_by,omitempty"`
+	// Gone: Policy is a line that is gone now (Route is still node:<it>).
+	Gone *GoneLine `json:"gone,omitempty"`
 }
 
 // SiteCategory is one built-in kind of site.
@@ -1400,6 +1815,9 @@ type UpdateInfo struct {
 	Asset     string    `json:"asset,omitempty"`
 	CheckedAt time.Time `json:"checked_at,omitempty"`
 	Error     string    `json:"error,omitempty"`
+	// ErrorKind is rate_limited, unreachable or failed for a failed
+	// release check. Absent when the API or its manifest fallback works.
+	ErrorKind string `json:"error_kind,omitempty"`
 	// Downloaded: the asset is downloaded and verified, ready to install.
 	Downloaded bool `json:"downloaded,omitempty"`
 	// CanInstall: this Linker can install it itself (the desktop app).
@@ -1412,6 +1830,20 @@ type UpdateInfo struct {
 	// download is not a failure.
 	DownloadError     string `json:"download_error,omitempty"`
 	DownloadErrorCode string `json:"download_error_code,omitempty"`
+	// Reminders: Linker looks for new releases by itself and says when one
+	// is out (settings update_reminders, on by default). Off, only a check
+	// asked for (force) looks; the app shows no new-version card.
+	Reminders bool `json:"reminders"`
+	// Dismissed is the release the person chose not to be reminded of
+	// (POST /v1/update/dismiss); the app's card stays away for it.
+	Dismissed string `json:"dismissed,omitempty"`
+}
+
+// UpdateDismiss is POST /v1/update/dismiss: do not remind of Version (a
+// later release reminds again); empty clears it.
+type UpdateDismiss struct {
+	Version string `json:"version"`
+	DryRun  bool   `json:"dry_run,omitempty"`
 }
 
 // LineSource is a source of lines: the lines added by hand (id "profile")
@@ -1451,9 +1883,89 @@ type LAN struct {
 	Listen    string       `json:"listen"`
 	Port      int          `json:"port"`
 	Addresses []LANAddress `json:"addresses"`
+	// Auth is the username and password devices on the network give
+	// (lan_auth); absent when none is asked. The password is *** unless
+	// GET /v1/lan?secrets=true, and "" when it is missing (a restored
+	// public backup): then devices cannot connect until it is set.
+	Auth *LANAuth `json:"auth,omitempty"`
 	// Gateway is router mode (profile gateway), present where it can run
 	// (Linux as root: a router) or where the profile turns it on.
 	Gateway *GatewayStatus `json:"gateway,omitempty"`
+	// DesktopGateway is the desktop gateway: LAN devices whose gateway
+	// and DNS are this computer go through enhanced mode. Absent on phones.
+	DesktopGateway *DesktopGateway `json:"desktop_gateway,omitempty"`
+}
+
+// LANAuth is the LAN password's username and password (LAN.Auth).
+type LANAuth struct {
+	Username    string `json:"username"`
+	Password    string `json:"password"`
+	PasswordSet bool   `json:"password_set"`
+}
+
+// GatewayPowerHold separates the saved preference from its live OS lease.
+type GatewayPowerHold struct {
+	Supported bool   `json:"supported"`
+	Enabled   bool   `json:"enabled"`
+	Held      bool   `json:"held"`
+	Reason    string `json:"reason,omitempty"`
+	Detail    string `json:"detail,omitempty"`
+}
+type GatewayPowerSet struct {
+	KeepAwake    *bool `json:"keep_awake,omitempty"`
+	KeepLidAwake *bool `json:"keep_lid_awake,omitempty"`
+	DryRun       bool  `json:"dry_run,omitempty"`
+}
+
+// DesktopGateway is the state of the desktop gateway (setting
+// lan_gateway, kept on this computer).
+type DesktopGateway struct {
+	KeepAwake    *GatewayPowerHold `json:"keep_awake,omitempty"`
+	KeepLidAwake *GatewayPowerHold `json:"keep_lid_awake,omitempty"`
+	Supported    bool              `json:"supported"`
+	// Enabled is the setting; Active says devices are served now.
+	Enabled bool `json:"enabled"`
+	Active  bool `json:"active"`
+	// Reason says why it is not active (ReasonLANGateway*), Detail more.
+	Reason string `json:"reason,omitempty"`
+	Detail string `json:"detail,omitempty"`
+	// Interface and Addresses: where devices point their gateway and DNS
+	// (this computer's private IPv4 addresses on its network), with the
+	// subnet mask they keep.
+	Interface string                  `json:"interface,omitempty"`
+	Addresses []DesktopGatewayAddress `json:"addresses,omitempty"`
+	// DNS: the core answers DNS on port 53 of those addresses. When port
+	// 53 is taken, DNSError says by what, and devices' DNS still works
+	// through this computer to any server.
+	DNS      bool   `json:"dns"`
+	DNSError string `json:"dns_error,omitempty"`
+}
+
+// DesktopGateway.Reason values: why the desktop gateway is not active.
+const (
+	LANGatewayOff           = "off"               // the setting is off
+	LANGatewayUnsupported   = "unsupported"       // not on this system (phones)
+	LANGatewayNeedsTUN      = "needs_tun"         // enhanced mode is off
+	LANGatewayRouterMode    = "router_mode"       // router mode (profile gateway) is on
+	LANGatewayOffline       = "offline"           // no network
+	LANGatewayPublic        = "public_network"    // this computer has a public address: forwarding stays off
+	LANGatewayNoAddress     = "no_lan_address"    // no private IPv4 address on the network
+	LANGatewayStopped       = "core_stopped"      // Linker is not on
+	LANGatewayHelperOld     = "helper_outdated"   // the Linker Helper cannot turn forwarding on: update it
+	LANGatewayForwardFailed = "forwarding_failed" // the system refused; detail says why
+)
+
+// DesktopGatewayAddress is an address devices use as gateway and DNS.
+type DesktopGatewayAddress struct {
+	IP      string `json:"ip"`
+	Netmask string `json:"netmask"`
+	Prefix  int    `json:"prefix"`
+}
+
+// DesktopGatewaySet is POST /v1/lan/gateway.
+type DesktopGatewaySet struct {
+	Enabled bool `json:"enabled"`
+	DryRun  bool `json:"dry_run,omitempty"`
 }
 
 // GatewayStatus is router mode: Linker captures the traffic of every
@@ -1485,18 +1997,32 @@ type DeviceList struct {
 	Devices []Device `json:"devices"`
 	Days    int      `json:"days"`
 }
+type DeviceAddressRule struct {
+	IP     string    `json:"ip"`
+	Policy string    `json:"policy"`
+	Route  string    `json:"route"`
+	Gone   *GoneLine `json:"gone,omitempty"`
+}
 type Device struct {
-	IP       string    `json:"ip"`
-	Name     string    `json:"name,omitempty"`
-	Up       int64     `json:"up"`
-	Down     int64     `json:"down"`
-	Active   int       `json:"active"`
-	LastSeen time.Time `json:"last_seen,omitzero"`
-	Recent   []Request `json:"recent"` // at most five; same window as /v1/requests
-	Route    string    `json:"route"`
-	Policy   string    `json:"policy,omitempty"`
-	// MAC comes from the router's DHCP leases (OpenWrt), which also
-	// give Name when the core knows none.
+	AddressRules []DeviceAddressRule `json:"address_rules,omitempty"`
+	Gone         *GoneLine           `json:"gone,omitempty"`
+	AddressRule  string              `json:"address_rule,omitempty"` // current exact IP rule deciding this MAC row
+	ID           string              `json:"id,omitempty"`
+	Addresses    []string            `json:"addresses,omitempty"`
+	CustomName   bool                `json:"custom_name,omitempty"`
+	Legacy       bool                `json:"legacy,omitempty"`
+	BindMAC      string              `json:"bind_mac,omitempty"`
+	IP           string              `json:"ip"`
+	Name         string              `json:"name,omitempty"`
+	Up           int64               `json:"up"`
+	Down         int64               `json:"down"`
+	Active       int                 `json:"active"`
+	LastSeen     time.Time           `json:"last_seen,omitzero"`
+	Recent       []Request           `json:"recent"` // at most five; same window as /v1/requests
+	Route        string              `json:"route"`
+	Policy       string              `json:"policy,omitempty"`
+	// MAC identifies a device using passive neighbor evidence captured by
+	// the core, or an explicitly saved MAC target. IP-only history stays separate.
 	MAC string `json:"mac,omitempty"`
 	// Source is "lan" or "tailnet": a peer of the built-in tailnet is
 	// listed whether or not it ever sent traffic through this computer.
@@ -1515,24 +2041,41 @@ type DeviceTailnet struct {
 	Addresses       []string `json:"addresses"`
 }
 
-// DeviceRoute replaces the exact host's SRC-IP-CIDR rules. Follow removes
-// only exact host rules; it preserves broader and compound rules.
+// DeviceRoute chooses SRC-MAC when known, otherwise an exact SRC-IP-CIDR.
+// Bind explicitly converts an existing IP rule; broader rules are preserved.
 type DeviceRoute struct {
+	MAC    string `json:"mac,omitempty"`
+	Bind   bool   `json:"bind,omitempty"` // explicit conversion of an existing exact IP rule
 	IP     string `json:"ip"`
 	Via    string `json:"via"` // follow, proxy, auto, direct, reject, country, node:<name>
 	DryRun bool   `json:"dry_run,omitempty"`
 }
 
+type DeviceName struct {
+	IP     string `json:"ip,omitempty"`
+	MAC    string `json:"mac,omitempty"`
+	Name   string `json:"name"`
+	DryRun bool   `json:"dry_run,omitempty"`
+}
+
 // BackupExportRequest defaults to an export without credentials or URLs.
 // BackupID selects a local recovery point; empty exports current configuration.
+// Passphrase (write-only, at least 8 characters) encrypts the file, or
+// UseSavedPassphrase encrypts it with the saved backup passphrase (the
+// one WebDAV uploads use): scrypt and AES-256-GCM, a .linker-backup.enc.
 type BackupExportRequest struct {
-	IncludeSecrets bool   `json:"include_secrets,omitempty"`
-	BackupID       string `json:"backup_id,omitempty"`
+	IncludeSecrets     bool   `json:"include_secrets,omitempty"`
+	BackupID           string `json:"backup_id,omitempty"`
+	Passphrase         string `json:"passphrase,omitempty"`
+	UseSavedPassphrase bool   `json:"use_saved_passphrase,omitempty"`
 }
 type BackupExport struct {
 	Data            string `json:"data"`
 	Filename        string `json:"filename"`
 	IncludesSecrets bool   `json:"includes_secrets"`
+	// Encrypted: Data is an encrypted backup (format
+	// linker-backup-encrypted), opened with the passphrase on restore.
+	Encrypted bool `json:"encrypted,omitempty"`
 }
 
 // Checkpoint is POST /v1/profile/checkpoint: save a recovery point of
@@ -1540,6 +2083,11 @@ type BackupExport struct {
 // Linker keeps the latest ten; Reason is shown in the list.
 type Checkpoint struct {
 	Reason string `json:"reason,omitempty"`
+	// ChangeCode and ChangeArgs say which change comes next, as a summary
+	// code with its values, so the list can say it in the app's language.
+	// Reason still says it in English. An unknown code is ignored.
+	ChangeCode string            `json:"change_code,omitempty"`
+	ChangeArgs map[string]string `json:"change_args,omitempty"`
 }
 
 type BackupList struct {
@@ -1558,8 +2106,8 @@ type RestorePreviewRequest struct {
 	// ExpectBase also binds group choices and modules, as used by rule Undo.
 	ExpectBase string `json:"expect_base,omitempty"`
 	// WebDAVFile is a backup in the WebDAV folder (GET
-	// /v1/backups/webdav/files); Passphrase opens an encrypted one, else
-	// the saved passphrase does. Write-only.
+	// /v1/backups/webdav/files). Passphrase opens an encrypted backup
+	// (Data or WebDAVFile), else the saved passphrase does. Write-only.
 	WebDAVFile string `json:"webdav_file,omitempty"`
 	Passphrase string `json:"passphrase,omitempty"`
 }
@@ -1687,4 +2235,21 @@ type LogList struct {
 	// Boot is new each time the daemon starts: lines are numbered from 1
 	// again, so a reader with a different boot starts over from since=0.
 	Boot string `json:"boot"`
+}
+
+// Status.Capture values.
+const (
+	CaptureTUN         = "tun"
+	CaptureSystemProxy = "system_proxy"
+	CaptureNone        = "none"
+)
+
+// DirectDNS is Status.DirectDNS.
+type DirectDNS struct {
+	// Failing: the network's DNS server missed its last few lookups, so
+	// the fallback servers answer (Fallbacks) since Since.
+	Failing         bool      `json:"failing,omitempty"`
+	Since           time.Time `json:"since,omitzero"`
+	Fallbacks       []string  `json:"fallbacks"`
+	FallbackAnswers int64     `json:"fallback_answers,omitempty"`
 }

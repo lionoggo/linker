@@ -42,7 +42,7 @@ printf '%s\n' "$PW" | sudo ./linker-linux-amd64 server install --password-stdin
 
 | Flag | Default | |
 | --- | --- | --- |
-| `--web-addr` | `0.0.0.0:9099` | Where the web UI listens: `address:port`, or `interface:port` (`eth0:9099`). Anything beyond loopback needs a web password; install refuses without one. |
+| `--web-addr` | `0.0.0.0:9099` | Where the web UI listens: `address:port`, or `interface:port` (`eth0:9099`: each of its addresses, followed as they change). Anything beyond loopback needs a web password; install refuses without one. |
 | `--home-dir` | `/var/lib/linker` | The service's data folder. |
 | `--user` | `linker` | The system user it runs as (created when missing; never root). |
 | `--bin` | `/usr/local/bin/linker` | Where the binary is installed. |
@@ -58,7 +58,7 @@ wrong passwords from one address each try waits longer, up to 5 minutes) and
 sessions end after 12 hours without use, but anyone on the path can read the
 traffic. Choose by where the server is:
 
-- **Home or office network you trust:** the default (`0.0.0.0:9099`) with a
+- **Overview or office network you trust:** the default (`0.0.0.0:9099`) with a
   password is fine. Do not forward the port from the internet.
 - **Server on the internet (a VPS):** keep the web UI on loopback and reach it
   through SSH or a reverse proxy with HTTPS:
@@ -177,6 +177,13 @@ sudo linker server uninstall --purge  # also removes /var/lib/linker and the use
 
 Both take `--dry-run`. Uninstall only removes a unit that `server install`
 wrote.
+
+## Open it in myco
+
+On a computer that runs a myco agent, `myco page serve --port 9099 --name
+"Linker"` makes the web page a live page in the myco App. myco drops
+cookies on the way, so the page keeps its session in the tab instead; sign
+in with the same password.
 
 ## Without systemd
 

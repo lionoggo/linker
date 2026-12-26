@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
 	"errors"
@@ -14,6 +15,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -33,6 +35,10 @@ import (
 
 const (
 	webCookie = "linker_session"
+	// webHeader carries the session where cookies do not get through:
+	// behind a proxy that drops them, such as a myco page. Only a script
+	// sets it, so it is no more open to other sites than the cookie.
+	webHeader = "X-Linker-Session"
 	// A session ends after webIdle without a request, and after webMaxAge
 	// in any case.
 	webIdle   = 12 * time.Hour
@@ -48,7 +54,83 @@ const (
 	// Shorter or longer passwords are refused (bcrypt reads 72 bytes).
 	webMinPassword = 8
 	webMaxPassword = 72
+	// A sign-in link's code works once, within webLinkTTL; at most
+	// webMaxLinks are open at a time (a new one drops the oldest).
+	webLinkTTL  = 60 * time.Second
+	webMaxLinks = 16
 )
+
+// webLinks holds the open one-time sign-in codes, by their SHA-256: the
+// codes themselves are kept nowhere and never logged. The API address
+// (bearer token, so root or the daemon's user on the device) makes them;
+// the web address takes each once. The zero value is ready to use.
+type webLinks struct {
+	mu    sync.Mutex
+	codes map[[sha256.Size]byte]time.Time // expiry
+}
+
+// newCode makes a code that works once until now+webLinkTTL.
+func (l *webLinks) newCode(now time.Time) string {
+	code := newSessionID()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.dropExpired(now)
+	if l.codes == nil {
+		l.codes = map[[sha256.Size]byte]time.Time{}
+	}
+	if len(l.codes) >= webMaxLinks {
+		var oldest [sha256.Size]byte
+		var at time.Time
+		for k, exp := range l.codes {
+			if at.IsZero() || exp.Before(at) {
+				oldest, at = k, exp
+			}
+		}
+		delete(l.codes, oldest)
+	}
+	l.codes[sha256.Sum256([]byte(code))] = now.Add(webLinkTTL)
+	return code
+}
+
+// take reports whether code is open and unexpired, and closes it.
+func (l *webLinks) take(code string, now time.Time) bool {
+	if code == "" {
+		return false
+	}
+	k := sha256.Sum256([]byte(code))
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.dropExpired(now)
+	if _, ok := l.codes[k]; !ok {
+		return false
+	}
+	delete(l.codes, k)
+	return true
+}
+
+func (l *webLinks) dropExpired(now time.Time) {
+	for k, exp := range l.codes {
+		if !now.Before(exp) {
+			delete(l.codes, k)
+		}
+	}
+}
+
+// WebLoginLink makes a one-time sign-in code for the LAN web UI (POST
+// /v1/web/login-link, `linker web login-link`). It works whether or not
+// a web password is set: without one, the session it opens lasts until a
+// password is set.
+func (s *Service) WebLoginLink(req api.WebLoginLinkRequest) api.WebLoginLink {
+	out := api.WebLoginLink{ExpiresIn: int(webLinkTTL / time.Second), DryRun: req.DryRun}
+	if req.DryRun {
+		out.Web = s.webServing.get()
+		return out
+	}
+	out.Code = s.webLinks.newCode(time.Now())
+	out.Path = "/login#code=" + out.Code
+	out.Web = s.webServing.get()
+	return out
+}
 
 // WebPasswordPath is the file with the web UI password's bcrypt hash.
 func WebPasswordPath(home string) string { return filepath.Join(home, "web-password") }
@@ -79,6 +161,16 @@ func SetWebPassword(home, password string) error {
 		return err
 	}
 	return os.Rename(tmp, path)
+}
+
+// webPasswordCommand is the command that sets the web password for a
+// daemon using home: plain when home is the CLI's default folder, else
+// with --home, so the password lands where this daemon reads it (#235).
+func webPasswordCommand(home string) string {
+	if d, err := DefaultHome(); err == nil && filepath.Clean(d) == filepath.Clean(home) {
+		return "linker web password"
+	}
+	return "linker --home " + home + " web password"
 }
 
 func readWebPassword(home string) []byte {
@@ -155,7 +247,11 @@ func (w *webServer) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 		_, _ = rw.Write(webui.Login())
 		return
 	case "/v1/web/state":
-		writeJSON(rw, http.StatusOK, api.WebState{PasswordSet: len(readWebPassword(w.s.home)) > 0, SignedIn: w.session(r) != ""})
+		st := api.WebState{PasswordSet: len(readWebPassword(w.s.home)) > 0, SignedIn: w.session(r) != ""}
+		if !st.PasswordSet {
+			st.PasswordCommand = webPasswordCommand(w.s.home)
+		}
+		writeJSON(rw, http.StatusOK, st)
 		return
 	case "/v1/web/login":
 		if r.Method != http.MethodPost {
@@ -163,6 +259,11 @@ func (w *webServer) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 			return
 		}
 		w.login(rw, r)
+		return
+	case "/v1/web/login-link":
+		// Only the API address (bearer token) makes sign-in links: a
+		// browser on the LAN never can, signed in or not.
+		writeError(rw, errorf(api.CodeUnauthorized, "run `linker web login-link` on the router", "sign-in links are made on the router only"))
 		return
 	case "/v1/web/logout":
 		if id := w.session(r); id != "" {
@@ -175,6 +276,14 @@ func (w *webServer) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if w.session(r) == "" {
+		// The built UI's files are no secret, and a page whose session
+		// travels in a header (?session=header, set by the sign-in page)
+		// cannot send it when the browser loads the page itself: the
+		// page's requests to /v1 carry it.
+		if strings.HasPrefix(r.URL.Path, "/assets/") || (r.URL.Path == "/" && r.URL.Query().Get("session") == "header") {
+			w.ui.ServeHTTP(rw, r)
+			return
+		}
 		if strings.HasPrefix(r.URL.Path, "/v1/") {
 			writeError(rw, &api.Error{Code: api.CodeUnauthorized, Message: "not signed in", Suggestion: "sign in on the web page", ReasonCode: "web.signed_out"})
 			return
@@ -188,6 +297,9 @@ func (w *webServer) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 		// The UI asks what it runs in: here, a browser on the LAN.
 		writeJSON(rw, http.StatusOK, appInfo(w.s, true))
 	case strings.HasPrefix(r.URL.Path, "/v1/"):
+		if w.s.assistantFromWeb(rw, r) {
+			return
+		}
 		w.api.ServeHTTP(rw, r)
 	default:
 		w.ui.ServeHTTP(rw, r)
@@ -210,8 +322,11 @@ func sameOrigin(r *http.Request) bool {
 
 // session returns the id of r's live session, or "".
 func (w *webServer) session(r *http.Request) string {
-	c, err := r.Cookie(webCookie)
-	if err != nil || c.Value == "" {
+	value := r.Header.Get(webHeader)
+	if c, err := r.Cookie(webCookie); err == nil && c.Value != "" {
+		value = c.Value
+	}
+	if value == "" {
 		return ""
 	}
 	hash := string(readWebPassword(w.s.home))
@@ -219,12 +334,15 @@ func (w *webServer) session(r *http.Request) string {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	for id, se := range w.sessions {
-		if hash == "" || se.hash != hash || now.Sub(se.seen) > webIdle || now.Sub(se.created) > webMaxAge {
+		// A new or removed password ends the sessions of the old one. A
+		// session from a sign-in link made while none was set has hash ""
+		// and lasts until one is set.
+		if se.hash != hash || now.Sub(se.seen) > webIdle || now.Sub(se.created) > webMaxAge {
 			delete(w.sessions, id)
 		}
 	}
 	for id, se := range w.sessions {
-		if subtle.ConstantTimeCompare([]byte(id), []byte(c.Value)) == 1 {
+		if subtle.ConstantTimeCompare([]byte(id), []byte(value)) == 1 {
 			se.seen = now
 			return id
 		}
@@ -244,6 +362,17 @@ func (w *webServer) login(rw http.ResponseWriter, r *http.Request) {
 	var req api.WebLogin
 	if err := decode(r, &req); err != nil {
 		writeError(rw, err)
+		return
+	}
+	if req.Code != "" {
+		// A code is 256 random bits, single use and short-lived: no
+		// guessing to slow down, and it says nothing about the password.
+		now := w.now()
+		if !w.s.webLinks.take(req.Code, now) {
+			writeError(rw, &api.Error{Code: api.CodeUnauthorized, Message: "this sign-in link has expired or was used", Suggestion: "open Linker from the router's menu again, or run `linker web login-link`", ReasonCode: "web.link_invalid"})
+			return
+		}
+		w.startSession(rw, readWebPassword(w.s.home), now)
 		return
 	}
 	ip := webClientIP(r)
@@ -302,7 +431,7 @@ func (w *webServer) login(rw http.ResponseWriter, r *http.Request) {
 	}
 	w.mu.Unlock()
 	if len(hash) == 0 {
-		writeError(rw, &api.Error{Code: api.CodeUnauthorized, Message: "no password is set", Suggestion: "on the router's console run: linker web password", ReasonCode: "web.no_password"})
+		writeError(rw, &api.Error{Code: api.CodeUnauthorized, Message: "no password is set", Suggestion: "on the router's console run: " + webPasswordCommand(w.s.home), ReasonCode: "web.no_password"})
 		return
 	}
 	if !ok {
@@ -310,9 +439,17 @@ func (w *webServer) login(rw http.ResponseWriter, r *http.Request) {
 		writeError(rw, &api.Error{Code: api.CodeUnauthorized, Message: "wrong password", ReasonCode: "web.wrong_password"})
 		return
 	}
-	id := newSessionID()
 	w.mu.Lock()
 	delete(w.fails, ip)
+	w.mu.Unlock()
+	w.startSession(rw, hash, now)
+}
+
+// startSession opens a session signed in against hash (the password's,
+// or "" when none is set) and answers with its cookie.
+func (w *webServer) startSession(rw http.ResponseWriter, hash []byte, now time.Time) {
+	id := newSessionID()
+	w.mu.Lock()
 	if len(w.sessions) >= webMaxSessions {
 		var oldest string
 		for k, se := range w.sessions {
@@ -325,7 +462,7 @@ func (w *webServer) login(rw http.ResponseWriter, r *http.Request) {
 	w.sessions[id] = &webSession{created: now, seen: now, hash: string(hash)}
 	w.mu.Unlock()
 	http.SetCookie(rw, &http.Cookie{Name: webCookie, Value: id, Path: "/", MaxAge: int(webMaxAge / time.Second), HttpOnly: true, SameSite: http.SameSiteStrictMode})
-	writeJSON(rw, http.StatusOK, api.WebState{PasswordSet: true, SignedIn: true})
+	writeJSON(rw, http.StatusOK, api.WebState{PasswordSet: len(hash) > 0, SignedIn: true, Session: id})
 }
 
 func newSessionID() string {
@@ -334,75 +471,233 @@ func newSessionID() string {
 	return hex.EncodeToString(b)
 }
 
-// webListenAddr turns addr into one to listen on: a host that names a
-// network interface (br-lan:9099) stands for that interface's first IPv4
-// address, or else its first IPv6 one.
-func webListenAddr(addr string) (string, error) {
+// errWebNoAddress: the interface the web page is for has no address now.
+var errWebNoAddress = errors.New("has no address yet")
+
+// errWebNoInterface: the host of the web address is not a network
+// interface now, nor a host name that resolves (#317: `br-lan` on a
+// router without one). It may still appear (a bridge netifd creates
+// later), so it is looked for again like an interface's addresses.
+var errWebNoInterface = errors.New("no interface")
+
+// webIfaceAddrs lists an interface's addresses; tests replace it.
+var webIfaceAddrs = func(ifc *net.Interface) ([]net.Addr, error) { return ifc.Addrs() }
+
+// webInterfaceByName and webLookupHost are net's; tests replace them.
+var (
+	webInterfaceByName = net.InterfaceByName
+	webLookupHost      = func(host string) ([]string, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		return net.DefaultResolver.LookupHost(ctx, host)
+	}
+)
+
+// webIfaceCheck is how often the addresses of an interface the web page
+// is served on are looked at again (they come, go and change: a LAN
+// coming up, a new LAN address set in LuCI, a lease).
+var webIfaceCheck = 5 * time.Second
+
+// webListenAddrs turns addr into the addresses to listen on. A host that
+// names a network interface (br-lan:9099) stands for every address the
+// interface has now, IPv4 first, then IPv6 (not link-local): a browser
+// reaches the page on whichever of them it uses, the router's second LAN
+// address or the IPv6 address its name resolves to. iface says that
+// addr named an interface, whose addresses are to be looked at again.
+// A host that is no interface now is a host name if it resolves, and
+// otherwise an interface still to come (errWebNoInterface, iface true):
+// whether it is one is decided again at each look, so an interface that
+// appears later is served. Any other host is one address, as given.
+func webListenAddrs(addr string) (addrs []string, iface bool, err error) {
 	host, port, err := net.SplitHostPort(addr)
 	if err != nil {
-		return "", err
+		return nil, false, err
 	}
 	if host == "" || net.ParseIP(host) != nil {
-		return addr, nil
+		return []string{addr}, false, nil
 	}
-	ifc, err := net.InterfaceByName(host)
+	ifc, err := webInterfaceByName(host)
 	if err != nil {
-		return addr, nil // a host name
+		if _, lerr := webLookupHost(host); lerr == nil {
+			return []string{addr}, false, nil // a host name
+		}
+		if strings.Contains(host, ".") && !webVLAN(host) {
+			return nil, true, fmt.Errorf("%w or host named %s (waiting for it)", errWebNoInterface, host)
+		}
+		return nil, true, fmt.Errorf("%w named %s (waiting for it)", errWebNoInterface, host)
 	}
-	addrs, err := ifc.Addrs()
+	list, err := webIfaceAddrs(ifc)
 	if err != nil {
-		return "", err
+		return nil, true, err
 	}
-	var v6 string
-	for _, a := range addrs {
+	var v4, v6 []string
+	for _, a := range list {
 		ipn, ok := a.(*net.IPNet)
 		if !ok || ipn.IP.IsLinkLocalUnicast() {
 			continue
 		}
-		if ipn.IP.To4() != nil {
-			return net.JoinHostPort(ipn.IP.String(), port), nil
-		}
-		if v6 == "" {
-			v6 = net.JoinHostPort(ipn.IP.String(), port)
+		hp := net.JoinHostPort(ipn.IP.String(), port)
+		switch {
+		case ipn.IP.To4() != nil:
+			v4 = append(v4, hp)
+		default:
+			v6 = append(v6, hp)
 		}
 	}
-	if v6 != "" {
-		return v6, nil
+	if len(v4)+len(v6) == 0 {
+		return nil, true, fmt.Errorf("%s %w", host, errWebNoAddress)
 	}
-	return "", fmt.Errorf("%s has no address yet", host)
+	return append(v4, v6...), true, nil
 }
 
-// serveWeb serves the web UI on addr until ctx ends. The address may not
-// exist yet (a LAN interface still coming up): it keeps trying.
+// webVLAN: name looks like a VLAN device (eth0.2), not a dotted host name.
+func webVLAN(name string) bool {
+	dev, id, ok := strings.Cut(name, ".")
+	if !ok || dev == "" || strings.Contains(id, ".") {
+		return false
+	}
+	_, err := strconv.ParseUint(id, 10, 16)
+	return err == nil
+}
+
+// webServing is where the web page is served now, for `linker web
+// login-link` (LuCI's link to the page): serveWeb keeps it up to date.
+type webServing struct {
+	mu  sync.Mutex
+	now *api.WebServing
+}
+
+func (w *webServing) set(v api.WebServing) {
+	w.mu.Lock()
+	w.now = &v
+	w.mu.Unlock()
+}
+
+func (w *webServing) get() *api.WebServing {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.now == nil {
+		return nil
+	}
+	v := *w.now
+	v.Listening = slices.Clone(v.Listening)
+	return &v
+}
+
+// webNow is where the page is served after a look at addr: the
+// addresses listened on (in want's order), and why it is not served on
+// the rest (err, or the listen errors in said).
+func webNow(addr string, want []string, open map[string]net.Listener, err error, said map[string]string) api.WebServing {
+	v := api.WebServing{Addr: addr}
+	var why []string
+	if err != nil {
+		why = append(why, err.Error())
+	}
+	for _, a := range want {
+		ln := open[a]
+		if ln == nil {
+			if msg := said[a]; msg != "" {
+				why = append(why, msg)
+			}
+			continue
+		}
+		v.Listening = append(v.Listening, ln.Addr().String())
+		if ta, ok := ln.Addr().(*net.TCPAddr); ok && ta.IP.IsUnspecified() {
+			v.Any = true
+		}
+	}
+	v.Error = strings.Join(why, "; ")
+	return v
+}
+
+// serveWeb serves the web UI on addr until ctx ends. An address that does
+// not exist yet (a LAN interface still coming up) is tried again; for an
+// interface, the page follows its addresses as they change.
 func serveWeb(ctx context.Context, s *Service, addr string) {
-	srv := &http.Server{Handler: WebHandler(s), ReadHeaderTimeout: 10 * time.Second}
-	go func() {
-		<-ctx.Done()
-		sctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		_ = srv.Shutdown(sctx)
-	}()
-	for wait := time.Second; ; wait = min(wait*2, 30*time.Second) {
-		la, err := webListenAddr(addr)
-		var ln net.Listener
-		if err == nil {
-			ln, err = net.Listen("tcp", la)
+	handler := WebHandler(s)
+	// One server per address, so that an address that goes away takes its
+	// open connections with it: a browser kept on the old address by a
+	// keep-alive connection would otherwise go on being served there.
+	servers := map[string]*http.Server{}
+	open := map[string]net.Listener{}
+	said := map[string]string{} // the last error logged for an address
+	say := func(key, msg string) {
+		if said[key] != msg {
+			said[key] = msg
+			log.Printf("linkerd: web UI: %s", msg)
 		}
-		if err == nil {
+	}
+	noPassword := false
+	wait := time.Second
+	for {
+		want, iface, err := webListenAddrs(addr)
+		if err != nil {
+			say(addr, err.Error())
+		} else {
+			delete(said, addr)
+		}
+		for a, ln := range open {
+			if (err == nil || errors.Is(err, errWebNoAddress) || errors.Is(err, errWebNoInterface)) && !slices.Contains(want, a) {
+				_ = servers[a].Close() // the address is gone: its listener and connections (Serve returns)
+				_ = ln.Close()
+				delete(open, a)
+				delete(servers, a)
+				log.Printf("linkerd: web UI: no longer on http://%s (the address is gone)", a)
+			}
+		}
+		for _, a := range want {
+			if open[a] != nil {
+				continue
+			}
+			ln, lerr := net.Listen("tcp", a)
+			if lerr != nil {
+				say(a, lerr.Error())
+				continue
+			}
+			delete(said, a)
+			open[a] = ln
+			srv := &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second}
+			servers[a] = srv
 			log.Printf("linkerd: web UI on http://%s", ln.Addr())
-			if len(readWebPassword(s.home)) == 0 {
-				log.Printf("linkerd: web UI: no password yet; set one with `linker web password`")
-			}
-			if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
-				log.Printf("linkerd: web UI: %v", err)
-			}
-			return
+			go func() {
+				if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) && !errors.Is(err, net.ErrClosed) {
+					log.Printf("linkerd: web UI: %v", err)
+				}
+			}()
 		}
-		log.Printf("linkerd: web UI: %v; trying again in %s", err, wait)
+		s.webServing.set(webNow(addr, want, open, err, said))
+		if len(open) > 0 && !noPassword && len(readWebPassword(s.home)) == 0 {
+			noPassword = true
+			log.Printf("linkerd: web UI: no password yet; set one with `%s`", webPasswordCommand(s.home))
+		}
+		var next time.Duration
+		switch {
+		case err != nil || len(open) < len(want):
+			next, wait = wait, min(wait*2, 30*time.Second)
+			if iface {
+				next = min(next, webIfaceCheck)
+			}
+		case iface:
+			next, wait = webIfaceCheck, time.Second
+		default:
+			next = -1 // every address is served and none can change
+		}
+		var tick <-chan time.Time
+		if next > 0 {
+			tick = time.After(next)
+		}
 		select {
 		case <-ctx.Done():
+			sctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			var wg sync.WaitGroup
+			for _, srv := range servers {
+				wg.Add(1)
+				go func() { defer wg.Done(); _ = srv.Shutdown(sctx) }()
+			}
+			wg.Wait()
 			return
-		case <-time.After(wait):
+		case <-tick:
 		}
 	}
 }

@@ -6,7 +6,8 @@ import os.path
 app = defines["app"]  # noqa: F821 (given by dmgbuild)
 appname = os.path.basename(app)
 
-format = "UDZO"
+# LZMA needs macOS 10.15+; Linker itself requires macOS 12+.
+format = "ULMO"
 filesystem = "HFS+"
 files = [app]
 symlinks = {"Applications": "/Applications"}

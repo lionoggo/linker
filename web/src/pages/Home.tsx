@@ -6,6 +6,7 @@ import { AddSubscriptionDialog, ImportDialog } from "../components/dialogs";
 import { MigrationDialog } from "../components/MigrationDialog";
 import { Onboarding } from "../components/Onboarding";
 import { setGuideState, showGuide } from "../onboarding";
+import { PageLoad } from "../components/ui";
 import { HomeGrid } from "../home/HomeGrid";
 import { useTrackLastMode } from "../home/lastMode";
 
@@ -18,7 +19,12 @@ export default function Home() {
   const [subURL, setSubURL] = useState("");
   const [, setGuideTick] = useState(0);
   useTrackLastMode(status?.mode);
-  if (!status) return null;
+  if (!status)
+    return (
+      <div className="mx-auto flex min-h-0 w-full max-w-[1040px] flex-1 flex-col overflow-hidden px-8 pb-6 pt-10">
+        <PageLoad shape="home" onRetry={refresh} />
+      </div>
+    );
 
   if (showGuide(status)) {
     return (

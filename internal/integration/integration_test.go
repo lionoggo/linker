@@ -77,6 +77,10 @@ func (h *harness) ok(v any, args ...string) {
 	}
 }
 
+// harnessConfig, when set, changes the daemon's Config in newHarness
+// (tests here do not run in parallel).
+var harnessConfig func(*daemon.Config)
+
 func newHarness(t *testing.T, sources ...*migration.Detector) *harness {
 	home := t.TempDir()
 	mixed := freePort(t)
@@ -98,6 +102,9 @@ rules:
 	cfg := daemon.Config{Home: home, Core: singbox.New(), SystemProxy: sys, Secrets: secretstore.NewFileStore(filepath.Join(home, "secrets"))}
 	if len(sources) > 0 {
 		cfg.MigrationSources = sources[0]
+	}
+	if harnessConfig != nil {
+		harnessConfig(&cfg)
 	}
 	svc, err := daemon.New(cfg)
 	if err != nil {

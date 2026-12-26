@@ -61,6 +61,13 @@ func apiAddr() string {
 	if a := os.Getenv("LINKER_API_ADDR"); a != "" {
 		return a
 	}
+	return defaultAPIAddr()
+}
+
+// defaultAPIAddr is the flavour's usual API address. When it is taken by
+// another program, the daemon moves to a free port (daemon.RunOptions
+// FallbackPort); an address set in LINKER_API_ADDR is used as given.
+func defaultAPIAddr() string {
 	if isPreview() {
 		return "127.0.0.1:9098"
 	}

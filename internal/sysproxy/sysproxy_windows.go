@@ -76,3 +76,17 @@ func get() (Status, error) {
 	server, _, _ := k.GetStringValue("ProxyServer")
 	return Status{Enabled: en == 1, Server: server}, nil
 }
+
+// effective reads the WinINet settings apps use (the same key Linker
+// writes), PAC included.
+func effective() (Proxies, error) {
+	k, err := open()
+	if err != nil {
+		return Proxies{}, err
+	}
+	defer k.Close()
+	en, _, _ := k.GetIntegerValue("ProxyEnable")
+	server, _, _ := k.GetStringValue("ProxyServer")
+	pac, _, _ := k.GetStringValue("AutoConfigURL")
+	return parseWinINet(en == 1, server, pac), nil
+}

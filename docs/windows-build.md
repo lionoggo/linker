@@ -44,6 +44,82 @@ The check requires Python 3 and inspects the PE architecture/subsystem,
 extracted version fields, execution manifest and all five embedded icon sizes.
 CI checks both executables on both architectures and rejects leftover objects.
 
+## Installing on Windows
+
+The desktop app installs itself to a fixed location the first time a
+downloaded `Linker_v<version>_windows_amd64.exe` runs (#294):
+
+- **Program**: `%LOCALAPPDATA%\Programs\Linker\Linker.exe`. The running
+  executable is copied there (through a temporary file, so a half-written
+  copy never replaces a good one) and the app starts again from that path.
+  Started from an old update file in `%APPDATA%\linker\updates` or from
+  `Downloads`, the same migration happens on that first start.
+  An installed copy that is newer is never replaced by an older one: a
+  desktop shortcut or taskbar pin that still starts the first download,
+  after in-app updates, starts the installed `Linker.exe` as it is. The
+  versions are compared by the `ProductVersion` in each file's version
+  resource, without running the installed copy. The first time that
+  happens Linker says so once, with the old copy's path, so the person can
+  pin Linker again from the Start menu. A Linker downloaded before this
+  check existed still copies itself over a newer install; delete that old
+  download or its shortcut once.
+- **Start menu**: a `Linker` shortcut in
+  `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Linker.lnk`, pointing
+  at the fixed `Linker.exe`.
+- **Uninstall**: an entry under
+  `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\Linker`,
+  shown in Settings → Apps → Installed apps. Its Uninstall runs
+  `"…\Linker.exe" --uninstall`, which removes what the app set up:
+  1. a running Linker for this profile is asked to quit through its API
+     (the same path a second launch uses) and waited for; if it does not
+     quit, the person is asked to quit it and nothing is deleted;
+  2. the system proxy is turned off only when it still points at
+     Linker's listen address; another program's proxy is left alone;
+  3. the login item is removed when it starts this Linker;
+  4. the Linker Helper service (enhanced mode), when installed, is
+     removed — it needs administrator rights, so from a normal account
+     the person is told to run `"…\Linker.exe" --uninstall-helper` in an
+     administrator terminal;
+  5. the Start menu shortcut, the uninstall entry, `~/.local/bin/linker.exe`
+     (only when its version resource says it is Linker's CLI; a shim the
+     person put there stays) and the installed files are removed. The
+     running executable cannot be deleted while it runs, so it is moved
+     to the temporary folder as `Linker-uninstalled-<pid>.exe` and the
+     empty install folder goes; Windows' temporary-file cleanup, or the
+     next install, deletes that file. The data folder
+     (`%APPDATA%\linker`: profile, subscriptions, logs) is kept.
+- **Updates**: this fork does not update itself (see `disabled` in
+  `GET /v1/update`): run the new `Linker_v*.exe` by hand. The code behind
+  upstream's in-app update is still there: it replaces the installed `Linker.exe` in
+  place after the old process exits. The downloaded, checksum-verified
+  `Linker_v*.exe` does that itself: the running app starts it with a
+  hidden `--finish-update` argument and quits only once it reports that
+  it runs (otherwise the app stays open with an error). It waits for the
+  old process, moves `Linker.exe` to `Linker.exe.old`, copies itself in
+  (putting `.old` back if that fails), removes `.old` and the other
+  downloaded `Linker_v*.exe` files from `%APPDATA%\linker\updates`, and
+  starts the installed `Linker.exe`, which then deletes that last
+  downloaded file once it has exited. `finish-update.log` in the updates
+  folder records the last run. Nothing versioned stays behind.
+- **Login item**: when Linker opened at login, the Run entry is moved to
+  the installed `Linker.exe`, keeping whether it starts hidden (that entry
+  is `dev.linker.app`; the preview build uses its own).
+- **CLI**: `linker` stays at `%USERPROFILE%\.local\bin\linker.exe`; the
+  app never moves or replaces an existing shim. When the download came with
+  the CLI beside the app (the `linker_v<version>_windows_amd64.zip` has
+  `linker-windows-amd64.exe`), a copy is put there if the path is empty.
+- The preview build (`FLAVOR=preview`) is not installed: it keeps to its
+  own folder, data folder and API port, beside the official app.
+
+None of this starts a script host or shell: no `powershell.exe`,
+`cmd.exe`, `wscript.exe` or `rundll32.exe` (security software such as
+Huorong blocks programs that run hidden PowerShell, V2EX #318). The Start
+menu shortcut is written through the shell's link object (`IShellLinkW`),
+app icons in the app are read from the executable's icon resource
+(`SHDefExtractIconW` and GDI), and web links open through
+`ShellExecuteW`. Updating from Linker 0.7.14 or older still runs that
+version's PowerShell installer once; updates after that do not.
+
 ## Taskbar jump list
 
 Right-clicking Linker's taskbar button (or a pinned Linker) shows a jump list
@@ -73,6 +149,18 @@ the running preview again to get its jump list. Windows keeps the lists under
 `%APPDATA%\Microsoft\Windows\Recent\CustomDestinations`; deleting the
 `*.customDestinations-ms` file there that changed when Linker last started
 clears a stale list.
+
+## Window size, position and maximised state
+
+The app remembers the main window's size, maximised state and position in
+`window.json` beside the profile (`%APPDATA%\linker\window.json` for the
+release app, `%APPDATA%\linker-preview\window.json` for the preview) and
+opens the next window that way (#292). The position is only put back when
+its top-left corner is on a screen that exists now: after a monitor is
+unplugged, the window opens centred on the primary screen with the
+remembered size instead of off screen. The default size is 1120 × 860, tall
+enough for Overview's bottom cards (the quickest lines and the apps online) on
+a 1080p screen.
 
 ## Signing options (research, 2026-12-01)
 
@@ -106,6 +194,10 @@ verify Authenticode, and only then calculate `SHA256SUMS` and publish. Sign
 both architectures and any separately shipped helper/CLI. Keep signing
 authorization restricted to approved release commits. Code signing proves
 publisher and integrity; SmartScreen reputation can still take time.
+
+The signed Wintun DLL (0.14.1) that sing-tun embeds for the TUN interface is
+covered by [THIRD-PARTY-NOTICES.md](../THIRD-PARTY-NOTICES.md); Linker does
+not modify it or ship a separate DLL.
 
 Sources:
 

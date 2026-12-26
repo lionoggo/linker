@@ -1,0 +1,59 @@
+name: Benchmark
+
+# The quick benchmark set for Linker alone (scripts/bench, docs/benchmark.md),
+# weekly, checked against scripts/bench/baseline.json: the job fails when a
+# gated number is more than 15% worse than the baseline for the runner's kind
+# of machine (runners differ more than runs do). Changes to the benchmark
+# itself run it too, so a new baseline can be taken from that run's artifact.
+on:
+  schedule:
+    - cron: '41 4 * * 1' # Mondays
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'scripts/bench/**'
+      - '.github/workflows/bench.yml'
+
+concurrency:
+  group: bench-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  linker:
+    # Weekly runs belong to the upstream repository; a fork runs it by hand.
+    if: github.event_name != 'schedule' || github.repository == 'chenhg5/linker'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: iperf3
+        run: sudo apt-get update -q && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends iperf3
+      - name: Benchmark (quick set, Linker)
+        env:
+          CLIENTS: linker
+          RUNS: '5'
+          BENCH_OUT: ${{ runner.temp }}/bench
+        run: make bench QUICK=1
+      - name: Results
+        if: always()
+        run: cat "$RUNNER_TEMP/bench/results.md" >> "$GITHUB_STEP_SUMMARY" || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bench-results
+          path: ${{ runner.temp }}/bench
+      - name: Compare with the baseline
+        run: |
+          if [ ! -f scripts/bench/baseline.json ]; then
+            echo "No baselines yet: nothing to compare." | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          set -o pipefail
+          { echo; echo "### Against the baseline"; echo; } >> "$GITHUB_STEP_SUMMARY"
+          go run ./scripts/bench compare --baseline scripts/bench/baseline.json --result "$RUNNER_TEMP/bench/results.json" | tee -a "$GITHUB_STEP_SUMMARY"

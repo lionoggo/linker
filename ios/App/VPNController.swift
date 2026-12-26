@@ -19,6 +19,14 @@ final class VPNController: NSObject, LinkerkitHostProtocol {
     /// (needs Location access for the Wi-Fi name; v0.2).
     func networkJSON() -> String { "" }
 
+    // MARK: Secrets (the Keychain; Keychain.swift)
+
+    func secretGet(_ name: String?) -> String { Keychain.get(name ?? "") }
+
+    func secretSet(_ name: String?, value: String?) throws { try Keychain.set(name ?? "", value ?? "") }
+
+    func secretDelete(_ name: String?) throws { try Keychain.delete(name ?? "") }
+
     // MARK: VPN configuration
 
     private func load() throws -> NETunnelProviderManager? {

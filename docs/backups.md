@@ -16,13 +16,15 @@ private and pre-shared keys, ShadowTLS passwords), transport authentication
 parameters, REALITY key/ID fields, the same secrets in the nodes an override
 adds and the `transport.headers` values of override patches,
 subscription/rule-set URLs, module addresses, DNS policy server URLs, named
-resolver URLs and other configured URLs. URLs can contain access
+resolver URLs and other configured URLs, and the LAN password (`lan_auth`, kept back on restore only for the same username on a computer that has it; else it is listed as missing and no port is opened to the network until one is set). URLs can contain access
 credentials in paths as well as queries. The file still contains configuration
 names, server addresses, rules and network-policy matches.
 
-Selecting the option creates an **unencrypted sensitive file** containing
-credentials and URLs. Store it privately. Full local recovery points can also
-be downloaded; they use the same export option, which defaults to public.
+Selecting the option turns on **Encrypt with a passphrase** (see
+[Encrypted backups](#encrypted-backups)); turned off, it creates an
+**unencrypted sensitive file** containing credentials and URLs. Store it
+privately. Full local recovery points can also be downloaded; they use the
+same export options, which default to public and unencrypted.
 
 CLI exports create a new file with mode `0600` and refuse an existing path
 or stdout. Browser downloads use the browser's file-saving and OS permissions;
@@ -30,8 +32,52 @@ Linker's local recovery-point files are always created with mode `0600`.
 
 ```sh
 linker profile backup --file ./public.linker-backup.json
+linker profile backup --file ./private.linker-backup.enc --include-secrets --passphrase-file ~/.linker-pass
 linker profile backup --file ./private.linker-backup.json --include-secrets
 linker profile backup --file ./test.json --dry-run
+```
+
+## Encrypted backups
+
+**Encrypt with a passphrase** seals the whole file, with or without
+credentials, as `….linker-backup.enc` (recovery points downloaded from the
+list too). Type the passphrase twice (at least 8 characters, counted as
+characters, not bytes), or use the saved backup passphrase (the one WebDAV uploads
+use, when one is saved). The file is the same format as encrypted WebDAV
+uploads: scrypt (N 32768, r 8, p 1) and AES-256-GCM, with a header (format,
+version, KDF and its parameters, salt and a key check) sealed as additional
+data, so a later Linker can raise the parameters and still open older files.
+Nothing in the file is readable without the passphrase, and **Linker cannot
+recover a forgotten passphrase**.
+
+If Linker answers with a file that is not encrypted (an older daemon still
+running after an upgrade), the app and the CLI refuse to save it. Encrypted
+files may be up to 16 MiB (8 MiB for the backup inside).
+
+Choosing an encrypted file (or `linker profile restore --file …`) asks for
+its passphrase; the saved one is tried first when there is one. A wrong
+passphrase (`unauthorized`, reason `backup.passphrase`) and a damaged file
+(`invalid`, reason `backup.damaged`) are told apart; neither shows anything
+of the content. Unencrypted backups import as before, and without a
+passphrase nothing changes.
+
+The passphrase is never written to the profile, `state.json`, the log or a
+diagnostics report; it is masked in the log once used. The CLI reads it from
+stdin (`--passphrase -`) or a file's first line (`--passphrase-file`), never
+from the command line; MCP can only use the saved one
+(`use_saved_passphrase`). The saved passphrase is kept as described under
+[WebDAV sync](#webdav-sync) (keychain, Windows data protection or an
+encrypted file).
+
+Scheduled backups and recovery points stay local `0600` snapshots that
+Linker opens without asking, so rollback never needs a passphrase. Copies
+that leave this computer through WebDAV are encrypted whenever they include
+credentials.
+
+```sh
+echo "$PASSPHRASE" | linker profile backup --include-secrets --passphrase - --file ./full.linker-backup.enc
+linker profile backup --include-secrets --saved-passphrase
+linker profile restore --file ./full.linker-backup.enc --passphrase-file ~/.linker-pass
 ```
 
 ## Preview and apply
@@ -192,6 +238,15 @@ WebDAV): **Backups → WebDAV**, `linker webdav set`, or MCP `set_webdav`.
   `.home.arpa` or `.internal` name), and the app and CLI warn that the
   password then crosses the network in the clear (Basic authentication).
   No user or password in the address: the user name is a field of its own.
+  Linker makes the folder itself (MKCOL) when it is missing; the folder
+  above it must exist.
+- **坚果云 (Jianguoyun)**: the address `https://dav.jianguoyun.com/dav/` is
+  its root, which takes folders but refuses files put directly in it (403).
+  Given that root, Linker uses (and makes) the folder `linker` inside it and
+  saves `https://dav.jianguoyun.com/dav/linker/` as the address; any other
+  folder inside `/dav/` is used as given. The password is not the account
+  password but an app password made in 坚果云 under Account info › Security ›
+  Third-party apps (账户信息 › 安全选项 › 第三方应用管理).
 - **Password**: write-only. It is kept in the system keychain on macOS, with
   Windows data protection on Windows, and elsewhere in an AES-encrypted file
   under `<home>/secrets` (0600) whose key is in a file next to it: that keeps
@@ -240,6 +295,10 @@ WebDAV): **Backups → WebDAV**, `linker webdav set`, or MCP `set_webdav`.
   sent on to another address.
 - **Failures**: recorded each time; after three in a row Linker says so once
   (category `backup`, code `backup.upload_failed`) until an upload works.
+  A 401 from the server is the user name or password (`reason_code`
+  `webdav.unauthorized`). A 403 is not: the server took them but refuses
+  the request, most often because the folder does not allow writing there
+  (`webdav.forbidden`); choose a folder you can write to.
 
 ```sh
 echo "$DAV_PASSWORD" | linker webdav set --url https://dav.example.com/linker --username me --password - --enabled

@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-box/adapter/outbound"
 	"github.com/sagernet/sing-box/log"
 	M "github.com/sagernet/sing/common/metadata"
@@ -450,5 +451,38 @@ func TestSmartDiagnose(t *testing.T) {
 	p = g.diagnose(context.Background(), dest, true)
 	if p.Pick != "A" || !strings.Contains(p.PickReason, "on A for 1m0s") || p.Fastest != "" || p.Members[0].MS != 0 {
 		t.Fatalf("dry run: %+v", p)
+	}
+}
+
+// The group remembers which member each open connection went through,
+// by its source address, until it closes.
+func TestSmartRemembersEachConnectionsMember(t *testing.T) {
+	a := newLazyMember("A", func(string) string { return replyOK })
+	b := newLazyMember("B", func(string) string { return replyOK })
+	g, _ := newLazySmart(t, a, b)
+	g.seed(5, 30)
+	g.mu.Lock()
+	d := g.dests.get("other.example")
+	d.cur, d.switched = 1, g.clock // this site is on B, the group on A
+	g.mu.Unlock()
+	open := func(host, src string) net.Conn {
+		meta := &adapter.InboundContext{Source: M.ParseSocksaddr(src)}
+		c, err := g.DialContext(adapter.WithContext(context.Background(), meta), N.NetworkTCP, M.ParseSocksaddrHostPort(host, 443))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	c1 := open("www.example.com", "10.0.0.2:50001")
+	c2 := open("www.other.example", "[::ffff:10.0.0.2]:50002")
+	for src, want := range map[string]string{"10.0.0.2:50001": "A", "10.0.0.2:50002": "B"} {
+		if m, ok := g.MemberFor(src); !ok || m != want {
+			t.Fatalf("%s: %q %v, want %s", src, m, ok, want)
+		}
+	}
+	_ = c1.Close()
+	_ = c2.Close()
+	if _, ok := g.MemberFor("10.0.0.2:50001"); ok {
+		t.Fatal("still remembered after close")
 	}
 }

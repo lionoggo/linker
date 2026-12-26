@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  The Linker Helper, registered by the app with SMAppService (macOS 13+):
+  launchd runs the linker CLI in this app bundle as root. `make app` fills
+  in the labels and the app's bundle id, and puts this file in
+  Contents/Library/LaunchDaemons/@DAEMON_LABEL@.plist. The Helper works
+  out its owner itself (`helper run --managed`), so nothing here is per
+  user. See docs/enhanced-mode.md.
+-->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>@DAEMON_LABEL@</string>
+	<key>BundleProgram</key>
+	<string>Contents/Resources/linker</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>linker</string>
+		<string>helper</string>
+		<string>run</string>
+		<string>--label</string>
+		<string>@HELPER_LABEL@</string>
+		<string>--managed</string>
+	</array>
+	<key>AssociatedBundleIdentifiers</key>
+	<array>
+		<string>@ID@</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<true/>
+</dict>
+</plist>

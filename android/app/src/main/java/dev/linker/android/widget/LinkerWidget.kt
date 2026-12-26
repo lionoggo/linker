@@ -8,7 +8,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.glance.GlanceId
 import androidx.glance.GlanceModifier
-import androidx.glance.GlanceTheme
+import androidx.glance.ColorFilter
 import androidx.glance.Image
 import androidx.glance.ImageProvider
 import androidx.glance.action.ActionParameters
@@ -35,7 +35,10 @@ import androidx.glance.layout.width
 import androidx.glance.text.FontWeight
 import androidx.glance.text.Text
 import androidx.glance.text.TextStyle
-import androidx.glance.unit.ColorProvider
+import androidx.glance.color.ColorProvider as DayNightColorProvider
+import dev.linker.android.ui.Accent
+import dev.linker.android.ui.Appearance
+import dev.linker.android.ui.LinkerColors
 import dev.linker.android.MainActivity
 import dev.linker.android.QuickActions
 import dev.linker.android.R
@@ -57,33 +60,44 @@ class LinkerWidget : GlanceAppWidget() {
             s.line.isNotEmpty() -> s.line
             else -> context.getString(R.string.home_no_line)
         }
-        provideContent { GlanceTheme { Content(s.running, line, needsApp, context) } }
+        // The app's colours (ui/Theme.kt), not the wallpaper's: the accent
+        // last seen from Linker, light or dark with the system.
+        val accent = Appearance.cachedAccent(context)
+        provideContent { Content(s.running, line, needsApp, context, accent) }
     }
 
     @Composable
-    private fun Content(running: Boolean, line: String, needsApp: Boolean, context: Context) {
-        val on = ColorProvider(Color(0xFF2E7D5B))
-        val muted = GlanceTheme.colors.onSurfaceVariant
+    private fun Content(running: Boolean, line: String, needsApp: Boolean, context: Context, accent: Accent) {
+        val light = LinkerColors.of(false, accent)
+        val dark = LinkerColors.of(true, accent)
+        fun tone(pick: (LinkerColors) -> Color) = DayNightColorProvider(pick(light), pick(dark))
+        val fg = tone { it.fg }
         Column(
-            GlanceModifier.fillMaxSize().background(GlanceTheme.colors.widgetBackground).cornerRadius(20.dp).padding(14.dp)
+            GlanceModifier.fillMaxSize().background(tone { it.panel }).cornerRadius(20.dp).padding(14.dp)
                 .clickable(actionStartActivity<MainActivity>()),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Image(ImageProvider(R.drawable.ic_linker), contentDescription = null, modifier = GlanceModifier.size(18.dp))
+                Image(
+                    ImageProvider(R.drawable.ic_logo_mark), contentDescription = null,
+                    modifier = GlanceModifier.size(16.dp), colorFilter = ColorFilter.tint(fg),
+                )
+                Spacer(GlanceModifier.width(8.dp))
+                // The state dot, as on Home.
+                Box(GlanceModifier.size(8.dp).cornerRadius(4.dp).background(if (running) tone { it.good } else tone { it.fg.copy(alpha = 0.25f) })) {}
                 Spacer(GlanceModifier.width(6.dp))
                 Text(
                     context.getString(if (running) R.string.connected else R.string.not_connected),
-                    style = TextStyle(fontSize = 14.sp, fontWeight = FontWeight.Medium, color = if (running) on else GlanceTheme.colors.onSurface),
+                    style = TextStyle(fontSize = 14.sp, fontWeight = FontWeight.Medium, color = fg),
                     maxLines = 1,
                 )
             }
             Spacer(GlanceModifier.height(4.dp))
-            Text(line, style = TextStyle(fontSize = 12.sp, color = muted), maxLines = 1)
+            Text(line, style = TextStyle(fontSize = 12.sp, color = tone { it.muted }), maxLines = 1)
             Spacer(GlanceModifier.height(10.dp))
             Box(
-                GlanceModifier.fillMaxWidth().height(40.dp).cornerRadius(20.dp)
-                    .background(if (running) GlanceTheme.colors.secondaryContainer else GlanceTheme.colors.primary)
+                GlanceModifier.fillMaxWidth().height(40.dp).cornerRadius(10.dp)
+                    .background(if (running) tone { it.wash(0.07f) } else tone { it.accent })
                     .clickable(if (needsApp) actionStartActivity<MainActivity>() else actionRunCallback<ToggleAction>()),
                 contentAlignment = Alignment.Center,
             ) {
@@ -92,7 +106,7 @@ class LinkerWidget : GlanceAppWidget() {
                     style = TextStyle(
                         fontSize = 14.sp,
                         fontWeight = FontWeight.Medium,
-                        color = if (running) GlanceTheme.colors.onSecondaryContainer else GlanceTheme.colors.onPrimary,
+                        color = if (running) fg else tone { it.onAccent },
                     ),
                 )
             }

@@ -3,6 +3,7 @@ package singbox
 import (
 	"context"
 	"errors"
+	"github.com/chenhg5/linker/internal/core"
 	"net"
 	"net/netip"
 	"slices"
@@ -14,9 +15,6 @@ import (
 	M "github.com/sagernet/sing/common/metadata"
 	N "github.com/sagernet/sing/common/network"
 	"github.com/sagernet/sing/service"
-
-	"github.com/chenhg5/linker/internal/compile"
-	"github.com/chenhg5/linker/internal/profile"
 )
 
 // This path receives only unresolved TCP/UDP domains that have already won a
@@ -51,7 +49,7 @@ func (t *deferredTailscaleDirect) resolveRoute(ctx context.Context, network stri
 	if !ok || registered != t {
 		return nil, nil, nil, errors.New("deferred Tailscale DIRECT route is not registered")
 	}
-	ordinary, ok := manager.Outbound(profile.PolicyDirect)
+	ordinary, ok := manager.Outbound(core.PolicyDirect)
 	if !ok || ordinary.Type() != C.TypeDirect {
 		return nil, nil, nil, errors.New("ordinary DIRECT outbound is unavailable")
 	}
@@ -64,16 +62,16 @@ func (t *deferredTailscaleDirect) resolveRoute(ctx context.Context, network stri
 		return nil, nil, nil, errors.New("Tailscale DIRECT DNS router is unavailable")
 	}
 	options := adapter.DNSQueryOptions{}
-	if t.resolve == compile.TailscaleResolveDirect {
+	if t.resolve == core.TailscaleResolveDirect {
 		transports := service.FromContext[adapter.DNSTransportManager](ctx)
 		if transports == nil {
 			return nil, nil, nil, errors.New("Tailscale DIRECT DNS transport manager is unavailable")
 		}
-		options.Transport, ok = transports.Transport(compile.TagDNSDirect)
+		options.Transport, ok = transports.Transport(core.TagDNSDirect)
 		if !ok {
 			return nil, nil, nil, errors.New("Tailscale DIRECT default DNS transport is unavailable")
 		}
-		if options.Transport.Type() == compile.TypeTailscaleDNS {
+		if options.Transport.Type() == core.TypeTailscaleDNS {
 			options.DisableCache = true
 			options.DisableOptimisticCache = true
 		}
@@ -113,7 +111,7 @@ func (t *deferredTailscaleDirect) ListenSerialNetworkPacket(ctx context.Context,
 	if err != nil {
 		return nil, netip.Addr{}, err
 	}
-	if t.resolve == compile.TailscaleResolveDirect {
+	if t.resolve == core.TailscaleResolveDirect {
 		return conn, selected, nil // ordinary default lookup had no pre-route hint
 	}
 	// The tracker runs before deferred resolution. Preserve the ordinary

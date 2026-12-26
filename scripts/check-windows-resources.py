@@ -51,6 +51,8 @@ def check(exe, resource_json, version, kind, arch):
 
     icons = entries("RT_GROUP_ICON")
     assert icons, "missing icon group"
+    if kind == "gui":
+        assert "#3" in resources["RT_GROUP_ICON"], "Wails loads window icon resource #3"
     for filename in icons:
         icon = (path.parent / filename).read_bytes()
         reserved, image_type, count = struct.unpack_from("<HHH", icon)
@@ -59,7 +61,7 @@ def check(exe, resource_json, version, kind, arch):
             tuple(n or 256 for n in struct.unpack_from("<BB", icon, 6 + i * 16))
             for i in range(count)
         }
-        assert sizes == {(16, 16), (32, 32), (48, 48), (64, 64), (256, 256)}, sizes
+        assert sizes == {(16, 16), (20, 20), (24, 24), (32, 32), (40, 40), (48, 48), (64, 64), (256, 256)}, sizes
 
     manifests = entries("RT_MANIFEST")
     assert manifests, "missing manifest"

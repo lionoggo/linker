@@ -37,6 +37,8 @@ final class LinkerClient {
     private static func open() throws -> LinkerClient {
         var error: NSError?
         let dir = Shared.directory.path
+        // A new profile starts with this country's rules.
+        LinkerkitSetSystemRegion(Locale.current.region?.identifier ?? "", Locale.preferredLanguages.joined(separator: ","))
         #if targetEnvironment(simulator)
         let manager = LinkerkitNewInProcessManager(dir, Int32(Shared.simulatorProxyPort), &error)
         #else
@@ -62,6 +64,12 @@ final class LinkerClient {
 
     func post<T: Decodable>(_ path: String, _ body: some Encodable, as type: T.Type) throws -> T {
         try call("POST", path, body: try encoder.encode(body), as: type)
+    }
+
+    /// PATCH: changes only the fields in body (PATCH /v1/settings).
+    @discardableResult
+    func patch(_ path: String, _ body: some Encodable) throws -> Change {
+        try call("PATCH", path, body: try encoder.encode(body), as: Change.self)
     }
 
     private func call<T: Decodable>(_ method: String, _ path: String, body: Data?, as type: T.Type) throws -> T {
@@ -126,6 +134,10 @@ struct Change: Decodable {
     var warnings: [String]?
     /// Set when the change picked a line on its own.
     var selected: Selection?
+    /// The profile's revision after the change, and the recovery point
+    /// saved just before it (when one was): what an Undo restores.
+    var revision: String?
+    var backupId: String?
 
     struct Selection: Decodable {
         var group: String
@@ -144,9 +156,15 @@ struct Status: Decodable {
     var nodes: Int?
     var groups: [GroupState]?
     var lastError: String?
+    /// Which known problem lastError is, for the person's language (Words).
+    var lastErrorCode: String?
+    var lastErrorArgs: [String: String]?
     var warnings: [String]?
     /// Names people gave lines, by line.
     var nicknames: [String: String]?
+    /// The accent colour chosen in Linker's settings (mist, sage, mint,
+    /// clay or mono), shared with the desktop app; nil from an older Linker.
+    var accent: String?
 }
 
 struct GroupState: Decodable, Identifiable {
@@ -219,7 +237,17 @@ struct Traffic: Decodable {
     var running: Bool
     var upBps: Int64
     var downBps: Int64
+    /// Bytes since Linker started.
+    var upTotal: Int64?
+    var downTotal: Int64?
     var connections: Int
+    /// One point a second, oldest first (Home's sparkline).
+    var history: [TrafficPoint]?
+}
+
+struct TrafficPoint: Decodable {
+    var up: Int64
+    var down: Int64
 }
 
 struct RequestList: Decodable {
@@ -294,6 +322,54 @@ struct SelectRequest: Encodable {
 
 struct ModeRequest: Encodable {
     var mode: String
+}
+
+/// POST /v1/route/explain: which rule and line a site would use. No app:
+/// on iPhone the tunnel is not told which app made a connection.
+struct ExplainRequest: Encodable {
+    var host: String
+}
+
+/// What /v1/route/explain answers (the fields the app shows).
+struct Explanation: Decodable {
+    var mode: String
+    /// The matching rule; none in Global or Direct mode.
+    var rule: String?
+    var policy: String
+    /// policy → chosen member → … → line.
+    var chain: [String]?
+    var node: String?
+    /// Earlier rules (GEOIP, GEOSITE, RULE-SET) only checked live.
+    var uncertain: [Ignored]?
+}
+
+/// POST /v1/groups/add-auto: an automatic group (fastest line) in the main
+/// group, or the main group back when it was made automatic itself.
+struct AddAutoRequest: Encodable {
+    var name: String
+}
+
+/// POST /v1/profile/restore/preview: a recovery point, only while the
+/// profile is still at expectRevision (nothing changed since).
+struct RestoreSource: Encodable {
+    var backupId: String
+    var expectRevision: String?
+}
+
+struct RestorePreview: Decodable {
+    var previewId: String
+    var canApply: Bool
+    var issues: [String]?
+}
+
+/// POST /v1/profile/restore: applies a preview.
+struct RestoreApply: Encodable {
+    var previewId: String
+}
+
+/// PATCH /v1/settings with only the accent colour.
+struct AccentPatch: Encodable {
+    var accent: String
 }
 
 struct TestRequest: Encodable {
@@ -520,4 +596,125 @@ struct ModuleSkip: Decodable {
         let why = Words.text("mod.reason.\(code)", ["key": key ?? ""]) ?? reason ?? code
         return "\(where_): \(why)"
     }
+}
+
+// MARK: Sites & services (GET /v1/sites, POST /v1/sites/route, /v1/rulelists)
+
+/// Where traffic for a kind of site, a site or a rule list goes: off (no
+/// rule of its own), proxy (the Home choice), auto, a country code,
+/// node:<name>, direct, reject or custom.
+struct SitesInfo: Decodable {
+    var categories: [SiteCategoryInfo]
+    var sites: [SiteRuleInfo]
+    var lists: [RuleListInfo]
+    var `final`: SiteRouteInfo
+}
+
+struct SiteRouteInfo: Decodable {
+    var route: String
+    var policy: String?
+    /// The enabled module whose rules decide this first.
+    var overriddenBy: String?
+}
+
+struct SiteCategoryInfo: Decodable, Identifiable {
+    var id: String
+    var route: String
+    var policy: String?
+    var overriddenBy: String?
+}
+
+struct SiteRuleInfo: Decodable, Identifiable {
+    var domain: String
+    /// Only this name; otherwise subdomains match too.
+    var exact: Bool?
+    var route: String
+    var policy: String?
+    var overriddenBy: String?
+    var id: String { "\(domain):\(exact == true)" }
+}
+
+struct RuleListInfo: Decodable, Identifiable {
+    var name: String
+    var url: String
+    var rules: Int?
+    var updatedAt: String?
+    var error: String?
+    var route: String
+    var policy: String?
+    var overriddenBy: String?
+    var id: String { name }
+}
+
+/// POST /v1/sites/route: one of category, domain, list or final.
+struct SiteRouteRequest: Encodable {
+    var category: String?
+    var domain: String?
+    var list: String?
+    var `final`: Bool?
+    var exact: Bool?
+    var via: String
+}
+
+/// POST /v1/rulelists.
+struct RuleListAdd: Encodable {
+    var url: String
+    var via: String
+}
+
+/// One list's result from POST /v1/rulelists/update.
+struct RuleListUpdateResult: Decodable {
+    var name: String
+    var rules: Int?
+    var error: String?
+}
+
+// MARK: Data usage (GET /v1/stats, GET /v1/stats/series)
+
+/// Data used per day (the last N days) and per month, oldest first.
+struct UsageInfo: Decodable {
+    var days: [UsageDay]
+    var months: [UsageDay]
+}
+
+/// One day (2006-01-02) or month (2006-01), split by line (vias).
+struct UsageDay: Decodable {
+    var date: String
+    var up: Int64
+    var down: Int64
+    var vias: [UsageItem]?
+}
+
+struct UsageItem: Decodable {
+    var name: String
+    var up: Int64
+    var down: Int64
+}
+
+/// Data used over time by line: buckets are hours of today
+/// (2006-01-02T15) or days (2006-01-02), oldest first; total and each
+/// item's series line up with them. Items are largest first, then at most
+/// one with other: true (the rest).
+struct UsageSeries: Decodable {
+    var by: String
+    var range: String
+    var buckets: [String]
+    var total: [UsagePoint]
+    var up: Int64
+    var down: Int64
+    var items: [UsageSeriesItem]
+}
+
+struct UsagePoint: Decodable {
+    var up: Int64
+    var down: Int64
+}
+
+struct UsageSeriesItem: Decodable {
+    var name: String
+    var label: String?
+    var up: Int64
+    var down: Int64
+    var series: [UsagePoint]
+    var other: Bool?
 }

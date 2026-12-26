@@ -6,15 +6,19 @@
 package singbox
 
 import (
+	"bytes"
 	"context"
 	"fmt"
-	"github.com/sagernet/sing-box/common/trafficcontrol"
+	"maps"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/gofrs/uuid/v5"
 	box "github.com/sagernet/sing-box"
 	"github.com/sagernet/sing-box/adapter"
+	"github.com/sagernet/sing-box/common/trafficcontrol"
 	"github.com/sagernet/sing-box/common/urltest"
 	C "github.com/sagernet/sing-box/constant"
 	"github.com/sagernet/sing-box/log"
@@ -24,19 +28,24 @@ import (
 	"github.com/sagernet/sing/service"
 
 	"github.com/chenhg5/linker/internal/core"
+	"github.com/chenhg5/linker/internal/neighbor"
 )
 
 // Core runs sing-box in-process.
 type Core struct {
-	mu     sync.Mutex
-	box    *box.Box
-	cancel context.CancelFunc
-	ctrl   *controller
+	mu  sync.Mutex
+	box *box.Box
+	// pending is the box CheckRules built last, for Start (prepared).
+	pmu     sync.Mutex
+	pending *prepared
+	cancel  context.CancelFunc
+	ctrl    *controller
 	// totals counts bytes in process, so the once-a-second traffic sample
 	// does not fetch and decode every connection over the clash API.
 	totals *trafficcontrol.Manager
-	closed *closedLog // numbers totals' closed connections (ClosedConnections)
-	notes  *connNotes // failure reasons and direct destinations (noteTracker)
+	closed *closedLog   // numbers totals' closed connections (ClosedConnections)
+	notes  *connNotes   // failure reasons and direct destinations (noteTracker)
+	owner  *ownerLookup // apps looked up after routing (noteTracker), or nil
 	ctx    context.Context
 	dnsVia map[string]string // named DNS transports and their detours
 	// platform, when set, is the host's platform interface (the iOS
@@ -47,6 +56,15 @@ type Core struct {
 	sink atomic.Pointer[func(core.LogLine)]
 	// logRank is the least important log level passed to sink.
 	logRank atomic.Int32
+	// limits are the listeners' speed limits (limit.go); runConfig is the
+	// running config without them (canonical), so a config that changes only the
+	// limits keeps the box and its connections.
+	limits    *limits
+	runConfig []byte
+	runLimits map[string]core.Limit
+	// runPinned are the rule-set files the running box read once and does
+	// not watch (prepared).
+	runPinned []fileStamp
 	// probeTest is set by tests only (probe.go).
 	probeTest *probeHook
 	// tn watches the config's tailnet endpoint, when it has one (tailnet.go).
@@ -69,10 +87,23 @@ func (c *Core) Name() string { return "sing-box" }
 // Version implements core.Core.
 func (c *Core) Version() string { return C.Version }
 
-func parse(ctx context.Context, config []byte) (option.Options, error) {
+// decode reads a config (without Linker's own limits key) into options.
+func decode(ctx context.Context, config []byte) (option.Options, error) {
 	opts, err := json.UnmarshalExtendedContext[option.Options](ctx, config)
 	if err != nil {
 		return option.Options{}, fmt.Errorf("sing-box config: %w", err)
+	}
+	return opts, nil
+}
+
+func parse(ctx context.Context, config []byte) (option.Options, error) {
+	config, _, err := splitLimits(config)
+	if err != nil {
+		return option.Options{}, err
+	}
+	opts, err := decode(ctx, config)
+	if err != nil {
+		return option.Options{}, err
 	}
 	if err := prepareNamedDNSRuleSets(ctx, &opts); err != nil {
 		return option.Options{}, err
@@ -89,45 +120,205 @@ func (c *Core) Check(config []byte) error {
 
 // CheckRules implements core.RuleChecker: Check, and the text of each
 // route rule as Connections reports it (cleanRule).
+//
+// On a desktop or the Helper (no platform interface), the box it built is
+// kept for a moment (prepared), and a Start of the same config right after
+// starts that box instead of building it again: with a large profile,
+// building is most of the time a start takes. A check of another config,
+// or preparedTTL without a start, closes it.
+//
+// A config with a tailnet is not kept: its identity may be replaced on the
+// disk between the check and the start (core.TailnetState), and the endpoint
+// must be built after that.
 func (c *Core) CheckRules(config []byte) ([]string, error) {
-	core.ClearTailscaleEnv()
-	ctx, cancel := context.WithCancel(c.baseContext())
-	defer cancel()
-	opts, err := parse(ctx, config)
+	rest, _, err := splitLimits(config)
 	if err != nil {
 		return nil, err
 	}
-	ctx = withULAQueryFilter(ctx, opts)
-	b, err := box.New(box.Options{Options: opts, Context: ctx})
+	keep := c.platform == nil
+	var key []byte
+	if keep {
+		key = canonical(rest)
+		if names, ok := c.preparedNames(key); ok {
+			return names, nil
+		}
+	}
+	p, err := c.parseBox(rest)
 	if err != nil {
-		return nil, fmt.Errorf("sing-box: %w", err)
+		return nil, err
 	}
-	var names []string
+	// Whatever Start would refuse is refused here, while the previous core
+	// still serves.
+	if err := p.build(); err != nil {
+		return nil, err
+	}
+	if keep && !hasTailscale(p.opts) {
+		p.key = key
+		c.prepare(p)
+		return p.names, nil
+	}
+	c.takePrepared(nil) // the box of a config checked before
+	if err := p.discard(); err != nil {
+		return nil, err
+	}
+	return p.names, nil
+}
+
+// preparedTTL is how long a checked box waits for its Start.
+var preparedTTL = 30 * time.Second
+
+// prepared is a config parsed and built, not started (CheckRules, Start).
+type prepared struct {
+	key    []byte // canonical config without limits
+	box    *box.Box
+	ctx    context.Context
+	cancel context.CancelFunc
+	opts   option.Options
+	names  []string
+	timer  *time.Timer
+	// files are the local rule sets the box read when it was built;
+	// pinned are those it does not watch (prepareNamedDNSRuleSets).
+	files, pinned []fileStamp
+}
+
+// parseBox reads config (without limits) for build. It changes nothing
+// outside itself, so Start calls it while the previous core still runs.
+func (c *Core) parseBox(config []byte) (*prepared, error) {
+	// The Tailscale library reads an auth key and a control server from
+	// the environment when the config leaves them empty.
+	core.ClearTailscaleEnv()
+	ctx, cancel := context.WithCancel(c.baseContext())
+	p := &prepared{ctx: ctx, cancel: cancel}
+	var err error
+	if p.opts, err = decode(ctx, config); err != nil {
+		cancel()
+		return nil, err
+	}
+	// Stamped before anything reads them: a later change is then seen.
+	local := localRuleSets(p.opts)
+	for _, i := range local {
+		p.files = append(p.files, stampRuleSet(ctx, p.opts.Route.RuleSet[i])...)
+	}
+	var sets []option.RuleSet
+	if p.opts.Route != nil {
+		sets = slices.Clone(p.opts.Route.RuleSet)
+	}
+	if err := prepareNamedDNSRuleSets(ctx, &p.opts); err != nil {
+		cancel()
+		return nil, err
+	}
+	for _, i := range local {
+		if p.opts.Route.RuleSet[i].Type == C.RuleSetTypeInline {
+			p.pinned = append(p.pinned, stampRuleSet(ctx, sets[i])...)
+		}
+	}
+	// The DNS servers read this from the context when they are made, so it
+	// stays with the box.
+	p.ctx = withULAQueryFilter(ctx, p.opts)
+	return p, nil
+}
+
+// build makes p's box: everything that can be refused before it starts, and
+// everything that may be done only once to a box (prepareNamedDNSRouting
+// wraps its rules). On an error nothing is left behind.
+func (p *prepared) build() error {
+	b, err := box.New(box.Options{Options: p.opts, Context: p.ctx})
+	if err != nil {
+		p.cancel()
+		return fmt.Errorf("sing-box: %w", err)
+	}
+	p.box = b
+	// The device rule (bindDeviceIdentity) wraps the first rule and
+	// names it as the rule it wraps.
 	for _, r := range b.Router().Rules() {
-		names = append(names, cleanRule(r.String()))
+		p.names = append(p.names, cleanRule(r.String()))
 	}
-	// Start enforces this too, but only after the running core is stopped:
-	// catch it here, while the previous core still serves.
-	routeErr := prepareNamedDNSRouting(b.Router(), opts)
-	// A WireGuard endpoint builds its network stack when created but
-	// registers the stack's cleanup only when it starts, and a checked
-	// box never starts: run just that registration and clean up, or every
-	// check of such a config leaks a stack and its goroutines.
+	if err := prepareNamedDNSRouting(b.Router(), p.opts); err != nil {
+		_ = p.discard()
+		return err
+	}
+	return nil
+}
+
+func (p *prepared) discard() error { return discard(p.ctx, p.box, p.cancel) }
+
+func hasTailscale(opts option.Options) bool {
+	return slices.ContainsFunc(opts.Endpoints, func(e option.Endpoint) bool { return e.Type == C.TypeTailscale })
+}
+
+// prepare keeps p for a Start of the same config, closing the box kept
+// before it.
+func (c *Core) prepare(p *prepared) {
+	c.pmu.Lock()
+	old := c.pending
+	c.pending = p
+	p.timer = time.AfterFunc(preparedTTL, func() {
+		c.pmu.Lock()
+		mine := c.pending == p
+		if mine {
+			c.pending = nil
+		}
+		c.pmu.Unlock()
+		if mine {
+			_ = p.discard()
+		}
+	})
+	c.pmu.Unlock()
+	if old != nil {
+		old.timer.Stop()
+		_ = old.discard()
+	}
+}
+
+// preparedNames is the rule names of the kept box when it was built from
+// the config key and the rule-set files are still the ones it read.
+func (c *Core) preparedNames(key []byte) ([]string, bool) {
+	c.pmu.Lock()
+	defer c.pmu.Unlock()
+	if c.pending == nil || !bytes.Equal(c.pending.key, key) || !unchanged(c.pending.files) {
+		return nil, false
+	}
+	c.pending.timer.Reset(preparedTTL)
+	return c.pending.names, true
+}
+
+// takePrepared hands the kept box to Start when it was built from the
+// config key and the rule-set files are still the ones it read; any other
+// kept box is closed.
+func (c *Core) takePrepared(key []byte) *prepared {
+	c.pmu.Lock()
+	p := c.pending
+	c.pending = nil
+	c.pmu.Unlock()
+	if p == nil {
+		return nil
+	}
+	p.timer.Stop()
+	if !bytes.Equal(p.key, key) || !unchanged(p.files) {
+		_ = p.discard()
+		return nil
+	}
+	return p
+}
+
+// discard closes a box that was built and never started.
+//
+// A WireGuard endpoint (sing-box's, or Linker's AmneziaWG one) builds its
+// network stack when created but registers the stack's cleanup only when
+// it starts, and such a box never starts: run just that registration and
+// clean up, or every check of such a config leaks a stack and its
+// goroutines.
+func discard(ctx context.Context, b *box.Box, cancel context.CancelFunc) error {
+	defer cancel()
 	scope := adapter.NewScope(ctx, log.NewNOPFactory().Logger())
 	for _, e := range b.Endpoint().Endpoints() {
-		if e.Type() == C.TypeWireGuard {
+		if t := e.Type(); t == C.TypeWireGuard || t == core.TypeAmneziaWG {
 			_ = e.Start(adapter.StartStateInitialize, scope)
 		}
 	}
-	err = b.Close()
+	err := b.Close()
 	_ = scope.Close()
-	if err != nil {
-		return nil, err
-	}
-	if routeErr != nil {
-		return nil, routeErr
-	}
-	return names, nil
+	return err
 }
 
 // baseContext is the box context, with the platform interface when the
@@ -145,32 +336,59 @@ func (c *Core) baseContext() context.Context {
 
 // Start implements core.Core.
 func (c *Core) Start(config []byte) error {
-	// The Tailscale library reads an auth key and a control server from
-	// the environment when the config leaves them empty.
-	core.ClearTailscaleEnv()
-	ctx, cancel := context.WithCancel(c.baseContext())
-	opts, err := parse(ctx, config)
+	rest, lims, err := splitLimits(config)
 	if err != nil {
-		cancel()
 		return err
 	}
-	ctx = withULAQueryFilter(ctx, opts)
+	same := canonical(rest)
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	// Listeners must be released before the new box binds the same ports.
-	c.stopLocked()
-	b, err := box.New(box.Options{Options: opts, Context: ctx})
-	if err != nil {
-		cancel()
-		return fmt.Errorf("sing-box: %w", err)
+	if c.limits == nil {
+		c.limits = newLimits()
+	}
+	if c.box != nil && bytes.Equal(same, c.runConfig) && !maps.Equal(lims, c.runLimits) && unchanged(c.runPinned) {
+		// Only the limits changed: open connections keep going, at the
+		// new rates. The same config with the same limits still restarts:
+		// it is how Linker starts afresh after a network change.
+		c.limits.setAll(lims)
+		c.runLimits = lims
+		return nil
+	}
+	p := c.takePrepared(same)
+	if p != nil {
+		// Checked just now (CheckRules): start the box that check built.
+		// A box binds its ports when it starts, not when it is built.
+		c.stopLocked()
+	} else {
+		if p, err = c.parseBox(rest); err != nil {
+			return err
+		}
+		// Listeners must be released before the new box binds the same ports.
+		c.stopLocked()
+		if err := p.build(); err != nil {
+			return err
+		}
+	}
+	ctx, cancel, opts, b := p.ctx, p.cancel, p.opts, p.box
+	// Refusals of public IPv6 (IPv6 off) are recorded as requests. Before
+	// bindDeviceIdentity: the first rule binds the device before any rule
+	// records it.
+	closed := newClosedLog()
+	// Desktop and Helper: name the apps sing-box does not look up.
+	var owner *ownerLookup
+	if c.platform == nil {
+		owner = newOwnerLookup(log.NewNOPFactory().Logger(), b.Router().NeedFindProcess)
+	}
+	recordRefusals(b.Router().Rules(), ipv6OffRules(opts), closed, owner)
+	if c.platform != nil {
+		bindOwnerRules(b.Router().Rules(), opts, c.platform.UsePlatformConnectionOwnerFinder(), selfUID())
+	}
+	logLANRefusals(b.Router().Rules(), lanSourceRules(opts), c.lanRefusalLogf)
+	if c.platform == nil && opts.Route != nil {
+		bindDeviceIdentity(b.Router().Rules(), neighbor.Lookup)
 	}
 	dnsVia := dnsDetours(opts)
 	prepareDNSSelections(ctx, b.Outbound(), dnsVia, opts.Outbounds)
-	if err := prepareNamedDNSRouting(b.Router(), opts); err != nil {
-		_ = b.Close()
-		cancel()
-		return err
-	}
 	// The log factory takes the writer after the box is made: passed as
 	// box.Options.PlatformLogWriter, it would also turn on the cache file
 	// (cache.db in the working directory) and the traffic API.
@@ -181,13 +399,19 @@ func (c *Core) Start(config []byte) error {
 	b.Router().AppendTracker(totals)
 	// After totals: notes why connections failed and where direct ones went.
 	notes := newConnNotes()
-	b.Router().AppendTracker(&noteTracker{notes: notes})
+	b.Router().AppendTracker(&noteTracker{notes: notes, owner: owner, open: func(id uuid.UUID) bool { return totals.Connection(id) != nil }})
+	// Last: listeners' speed limits wrap what the others hand on.
+	c.limits.setAll(lims)
+	b.Router().AppendTracker(&limitTracker{limits: c.limits})
 	if err := b.Start(); err != nil {
 		_ = b.Close()
+		owner.Close()
 		cancel()
 		return fmt.Errorf("sing-box start: %w", err)
 	}
-	c.box, c.cancel, c.ctrl, c.totals, c.closed, c.ctx, c.notes = b, cancel, controllerFrom(opts), totals, newClosedLog(), ctx, notes
+	c.owner = owner
+	c.box, c.cancel, c.ctrl, c.totals, c.closed, c.ctx, c.notes = b, cancel, controllerFrom(opts), totals, closed, ctx, notes
+	c.runConfig, c.runLimits, c.runPinned = same, lims, p.pinned
 	c.dnsVia = dnsVia
 	c.tn = nil
 	if ep, tag := tailnetEndpoint(b.Endpoint().Endpoints()); ep != nil {
@@ -207,9 +431,13 @@ func (c *Core) stopLocked() error {
 	if c.box == nil {
 		return nil
 	}
+	// The context first: it ends dials in flight, which Close would wait for.
 	c.cancel()
 	err := c.box.Close()
+	c.owner.Close()
+	c.owner = nil
 	c.box, c.cancel, c.ctrl, c.dnsVia, c.tn = nil, nil, nil, nil, nil
+	c.runConfig, c.runLimits, c.runPinned = nil, nil, nil
 	return err
 }
 
@@ -403,5 +631,6 @@ func (c *Core) Test(ctx context.Context, names []string, url string, timeout tim
 		}(i, ob)
 	}
 	wg.Wait()
+	c.recordSpeedTest(ctx, b, out)
 	return out, nil
 }

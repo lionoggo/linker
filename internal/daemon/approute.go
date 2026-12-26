@@ -46,6 +46,13 @@ func (s *Service) RouteApp(req api.AppRoute) (api.Change, error) {
 			return api.Change{}, err
 		}
 	}
+	if policy == profile.PolicyDirect && s.blockedApp(req.Name, matches) {
+		return api.Change{}, actFirst(errorf(api.CodeInvalid, "turn the block off first (linker app unblock)", "%s is blocked when Linker is off, so it can't go direct", req.Name))
+	}
+	// A policy group the person chose is named by the app's rules
+	// themselves (PROCESS-NAME,<app>,<group>): no "App:" group of its own,
+	// which would list every node again beside the group (#311).
+	asGroup := strings.HasPrefix(via, "group:")
 
 	name := req.Name
 	if name == "" {
@@ -79,7 +86,7 @@ func (s *Service) RouteApp(req api.AppRoute) (api.Change, error) {
 	// Fast path: the app already routes through its own group, and the
 	// new choice is one of that group's members. Switching the member is
 	// instant and leaves every other app's connections alone; no reload.
-	if policy != "" && added == "" && s.appRoutesThrough(matches, appGroup) {
+	if policy != "" && !asGroup && added == "" && s.appRoutesThrough(matches, appGroup) {
 		if r, err := s.resolve(s.prof); err == nil {
 			if g, ok := r.Group(appGroup); ok && slices.Contains(g.Members, policy) {
 				ch := sm.change(api.Change{DryRun: req.DryRun, Revision: s.rev})
@@ -127,6 +134,10 @@ func (s *Service) RouteApp(req api.AppRoute) (api.Change, error) {
 	}
 
 	// Slow path: write the rules and the app's group, then reload once.
+	target := appGroup
+	if asGroup {
+		target = policy
+	}
 	kept := make([]string, 0, len(p.Rules)+len(matches))
 	have := make([]bool, len(matches))
 	for _, line := range p.Rules {
@@ -135,7 +146,7 @@ func (s *Service) RouteApp(req api.AppRoute) (api.Change, error) {
 			if i >= 0 {
 				have[i] = true
 				if policy != "" {
-					line = fmt.Sprintf("%s,%s,%s", profile.RuleProcessName, matches[i], appGroup)
+					line = fmt.Sprintf("%s,%s,%s", profile.RuleProcessName, matches[i], target)
 					if r.NoResolve {
 						line += ",no-resolve"
 					}
@@ -151,16 +162,19 @@ func (s *Service) RouteApp(req api.AppRoute) (api.Change, error) {
 	}
 	p.Rules = kept
 	if policy != "" {
-		p.Groups = slices.DeleteFunc(p.Groups, func(g profile.Group) bool { return g.Name == appGroup })
-		p.Groups = append(p.Groups, appGroupFor(p, appGroup))
+		if !asGroup {
+			p.Groups = slices.DeleteFunc(p.Groups, func(g profile.Group) bool { return g.Name == appGroup })
+			p.Groups = append(p.Groups, appGroupFor(p, appGroup))
+		}
 		lines := make([]string, 0, len(matches))
 		for i, m := range matches {
 			if !have[i] {
-				lines = append(lines, fmt.Sprintf("%s,%s,%s", profile.RuleProcessName, m, appGroup))
+				lines = append(lines, fmt.Sprintf("%s,%s,%s", profile.RuleProcessName, m, target))
 			}
 		}
 		p.Rules = slices.Insert(p.Rules, ruleEnd(p.Rules), lines...)
-	} else if !appGroupReferenced(p, appGroup) {
+	}
+	if (policy == "" || asGroup) && !appGroupReferenced(p, appGroup) {
 		p.Groups = slices.DeleteFunc(p.Groups, func(g profile.Group) bool { return g.Name == appGroup })
 	}
 	if added != "" {
@@ -168,7 +182,7 @@ func (s *Service) RouteApp(req api.AppRoute) (api.Change, error) {
 	}
 	var prevSel string
 	hadSel := false
-	if policy != "" && !req.DryRun {
+	if policy != "" && !asGroup && !req.DryRun {
 		// The reloaded core starts the app's group on the choice.
 		if s.st.Selected == nil {
 			s.st.Selected = map[string]string{}
@@ -189,7 +203,7 @@ func (s *Service) RouteApp(req api.AppRoute) (api.Change, error) {
 		// The core's cache file restores each selector's last member on
 		// reload, which would override the new choice (an app just moved
 		// to a group that blocks would keep its old line): set it again.
-		if policy != "" && ch.Reloaded {
+		if policy != "" && !asGroup && ch.Reloaded {
 			if err := s.core.Select(appGroup, policy); err != nil {
 				s.event("route", "%s: could not select %s after reload: %v", name, policy, err)
 			}
@@ -211,15 +225,20 @@ func appGroupReferenced(p *profile.Profile, group string) bool {
 
 // policyFor turns a route choice into the policy a rule names, creating
 // the automatic group it needs in p (added names it). via is node:<name>
-// (or a node's exact name), proxy (the main group, the home page choice),
-// auto (the fastest node), a country code such as US (the fastest node
-// exiting there), direct or reject. Callers hold s.mu.
+// (or a node's exact name), group:<name> (one of the person's policy
+// groups), proxy (the main group, the home page choice), auto (the
+// fastest node), a country code such as US (the fastest node exiting
+// there), direct or reject. Callers hold s.mu.
 func (s *Service) policyFor(p *profile.Profile, via string) (policy, added string, err error) {
 	via = strings.TrimSpace(via)
 	// The built-in tailnet is a policy too (plan 6.5): a site, an app or a
 	// device can be routed into it by its name.
 	if name := p.TailnetPolicy(); name != "" && strings.EqualFold(via, name) {
 		return name, "", nil
+	}
+	if n, ok := strings.CutPrefix(via, "group:"); ok {
+		g, err := groupChoice(p, n)
+		return g, "", err
 	}
 	if n, ok := strings.CutPrefix(via, "node:"); ok || s.isNode(via) {
 		if !ok {
@@ -267,16 +286,21 @@ func (s *Service) tailnetRouteWarning(p *profile.Profile, policy string) string 
 	return fmt.Sprintf("%s has no exit node: only tailnet addresses will work through it", policy)
 }
 
-// mainGroupOf is the main group: the first select group that is not an
-// automatic or per-app one (what the home page picks).
-func mainGroupOf(p *profile.Profile) string {
-	for _, g := range p.Groups {
-		if g.Type == profile.GroupSelect {
-			return g.Name
-		}
+// groupChoice checks that name is a policy group a rule may name
+// directly: not an app's own group, and without a comma.
+func groupChoice(p *profile.Profile, name string) (string, error) {
+	name = strings.TrimSpace(name)
+	if !slices.ContainsFunc(p.Groups, func(g profile.Group) bool { return g.Name == name }) || strings.HasPrefix(name, "App: ") {
+		return "", errorf(api.CodeNotFound, "policy groups: linker group list", "no policy group %q", name)
 	}
-	return ""
+	if strings.Contains(name, ",") {
+		return "", errorf(api.CodeInvalid, "rename the group", "policy group %q has a comma in its name, which a rule cannot name", name)
+	}
+	return name, nil
 }
+
+// mainGroupOf is the main group (what the home page picks).
+func mainGroupOf(p *profile.Profile) string { return p.MainGroup() }
 
 // appGroupName is the group an app's choice lives in.
 func appGroupName(app string) string { return "App: " + app }
@@ -396,19 +420,33 @@ func migrateAutoGroups(p *profile.Profile) bool {
 }
 
 // isNode reports whether name is a node (not a group). Callers hold s.mu.
-func (s *Service) isNode(name string) bool {
-	if name == "" {
-		return false
+// It resolves the whole profile: in a loop, use one nodeLookup instead.
+func (s *Service) isNode(name string) bool { return s.nodeLookup()(name) }
+
+// nodeLookup is isNode for many names: it resolves the profile once, on its
+// first use, so a loop over the rules stays linear (#206: thousands of rules
+// each resolving every rule kept the tray's refresh spinning). Callers hold
+// s.mu while they use it.
+func (s *Service) nodeLookup() func(string) bool {
+	var nodes map[string]bool
+	return func(name string) bool {
+		if name == "" {
+			return false
+		}
+		if nodes == nil {
+			nodes = map[string]bool{}
+			if r, err := s.resolve(s.prof); err == nil {
+				for _, n := range r.Nodes {
+					nodes[n.Name] = true
+				}
+			}
+		}
+		return nodes[name]
 	}
-	r, err := s.resolve(s.prof)
-	if err != nil {
-		return false
-	}
-	_, ok := r.Node(name)
-	return ok
 }
 
-// routeOf names an app's current choice (see api.AppInfo.Route).
+// routeOf names an app's current choice (see api.AppInfo.Route): a
+// policy group other than the main and automatic ones is group:<name>.
 func routeOf(p *profile.Profile, policy string, isNode func(string) bool) string {
 	if policy == "" {
 		return "follow"
@@ -441,6 +479,23 @@ func routeOf(p *profile.Profile, policy string, isNode func(string) bool) string
 				}
 			}
 		}
+		return "group:" + policy
 	}
 	return "custom"
+}
+
+// routeGroups are the policy groups a route can name as group:<name>
+// (api.Status.RouteGroups): the person's own, in profile order, without
+// the main group (the home page choice), the automatic groups (fastest,
+// a country) and apps' own groups.
+func routeGroups(p *profile.Profile) []string {
+	main := mainGroupOf(p)
+	var out []string
+	for _, g := range p.Groups {
+		if g.Name == main || isAutoGroup(g) || strings.HasPrefix(g.Name, "App: ") || strings.Contains(g.Name, ",") {
+			continue
+		}
+		out = append(out, g.Name)
+	}
+	return out
 }

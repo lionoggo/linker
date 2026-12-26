@@ -80,22 +80,56 @@
     }
   ],
   "route": {
-    "auto_detect_interface": true,
     "default_domain_resolver": {
       "server": "dns-direct"
     },
     "final": "Proxy",
     "rule_set": [
       {
-        "download_detour": "DIRECT",
-        "format": "binary",
+        "rules": [
+          {
+            "domain": [
+              "linker.invalid"
+            ]
+          }
+        ],
         "tag": "geoip-cn",
-        "type": "remote",
-        "update_interval": "72h",
-        "url": "https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set/geoip-cn.srs"
+        "type": "inline"
       }
     ],
     "rules": [
+      {
+        "action": "reject",
+        "mode": "and",
+        "rules": [
+          {
+            "inbound": [
+              "mixed-in"
+            ]
+          },
+          {
+            "invert": true,
+            "source_ip_cidr": [
+              "127.0.0.0/8",
+              "::ffff:127.0.0.0/104",
+              "10.0.0.0/8",
+              "::ffff:10.0.0.0/104",
+              "172.16.0.0/12",
+              "::ffff:172.16.0.0/108",
+              "192.168.0.0/16",
+              "::ffff:192.168.0.0/112",
+              "169.254.0.0/16",
+              "::ffff:169.254.0.0/112",
+              "100.64.0.0/10",
+              "::ffff:100.64.0.0/106",
+              "::1/128",
+              "fc00::/7",
+              "fe80::/10"
+            ]
+          }
+        ],
+        "type": "logical"
+      },
       {
         "action": "sniff"
       },

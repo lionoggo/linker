@@ -6,6 +6,7 @@
 package node
 
 import (
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"slices"
@@ -150,6 +151,9 @@ func (n Node) CredentialFields() []string {
 				out = append(out, fmt.Sprintf("wireguard.peers.%d.pre_shared_key", i))
 			}
 		}
+		if w.Amnezia != nil && w.Amnezia.HeaderProtectionKey != "" {
+			out = append(out, "wireguard.amnezia.header_protection_key")
+		}
 	}
 	if n.ShadowTLS != nil && n.ShadowTLS.Password != "" {
 		out = append(out, "shadow_tls.password")
@@ -176,7 +180,7 @@ func (n Node) Supplies(missing []string) bool {
 
 // Transport is the V2Ray-style transport carried under the protocol.
 type Transport struct {
-	Type        string            `yaml:"type" json:"type"` // ws, grpc, http (h2), httpupgrade
+	Type        string            `yaml:"type" json:"type"` // ws, grpc, http (h2), httpupgrade, xhttp
 	Path        string            `yaml:"path,omitempty" json:"path,omitempty"`
 	Host        string            `yaml:"host,omitempty" json:"host,omitempty"`
 	ServiceName string            `yaml:"service_name,omitempty" json:"service_name,omitempty"`
@@ -185,7 +189,17 @@ type Transport struct {
 	// that carries them (default: in the path).
 	MaxEarlyData    int    `yaml:"max_early_data,omitempty" json:"max_early_data,omitempty"`
 	EarlyDataHeader string `yaml:"early_data_header,omitempty" json:"early_data_header,omitempty"`
+	// Mode is XHTTP's upload mode: auto (default), packet-up, stream-up
+	// or stream-one.
+	Mode string `yaml:"mode,omitempty" json:"mode,omitempty"`
+	// Extra are XHTTP's further settings, with Xray's names and values
+	// (xPaddingBytes, noGRPCHeader, scMaxEachPostBytes, xmux, ...): the
+	// "extra" object of a share link.
+	Extra map[string]any `yaml:"extra,omitempty" json:"extra,omitempty"`
 }
+
+// XHTTPModes are the upload modes of the xhttp transport.
+var XHTTPModes = []string{"auto", "packet-up", "stream-up", "stream-one"}
 
 // WireGuard holds a WireGuard interface and its peers.
 type WireGuard struct {
@@ -195,6 +209,8 @@ type WireGuard struct {
 	MTU          int      `yaml:"mtu,omitempty" json:"mtu,omitempty"`
 	// Peers; a peer without a server uses the node's server and port.
 	Peers []WireGuardPeer `yaml:"peers" json:"peers"`
+	// Amnezia makes the line AmneziaWG; without it, it is plain WireGuard.
+	Amnezia *Amnezia `yaml:"amnezia,omitempty" json:"amnezia,omitempty"`
 }
 
 // WireGuardPeer is one WireGuard peer.
@@ -232,8 +248,27 @@ type TLS struct {
 	Insecure    bool     `yaml:"insecure,omitempty" json:"insecure,omitempty"`
 	ALPN        []string `yaml:"alpn,omitempty" json:"alpn,omitempty"`
 	Fingerprint string   `yaml:"fingerprint,omitempty" json:"fingerprint,omitempty"` // uTLS: chrome, firefox, safari, ...
-	Reality     *Reality `yaml:"reality,omitempty" json:"reality,omitempty"`
-	ECH         *ECH     `yaml:"ech,omitempty" json:"ech,omitempty"`
+	// CertSHA256 pins the server's certificate: the SHA-256 of the
+	// certificate the server sends, in lowercase hex (Clash's
+	// "fingerprint"). A pinned line accepts that certificate whatever its
+	// issuer and names, and no other.
+	CertSHA256 string   `yaml:"certificate_sha256,omitempty" json:"certificate_sha256,omitempty"`
+	Reality    *Reality `yaml:"reality,omitempty" json:"reality,omitempty"`
+	ECH        *ECH     `yaml:"ech,omitempty" json:"ech,omitempty"`
+}
+
+// CertSHA256Of returns a certificate's SHA-256 as Linker keeps it
+// (lowercase hex, no colons) from the forms tools print it in (openssl's
+// AB:CD:..., or plain hex in either case), and false when s is not one.
+func CertSHA256Of(s string) (string, bool) {
+	h := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(s), ":", ""))
+	if len(h) != 64 {
+		return "", false
+	}
+	if _, err := hex.DecodeString(h); err != nil {
+		return "", false
+	}
+	return h, true
 }
 
 // Reality holds VLESS REALITY parameters.
@@ -243,6 +278,18 @@ type Reality struct {
 }
 
 // Validate reports the first problem that would stop the node from working.
+// TakesTLS says whether lines of type typ can run over TLS in the core.
+// Shadowsocks, Snell and SSH have their own encryption (mihomo ignores
+// tls: true on them); WireGuard is not TCP; the core's SOCKS client has
+// no TLS.
+func TakesTLS(typ string) bool {
+	switch typ {
+	case TypeVMess, TypeVLESS, TypeTrojan, TypeHysteria2, TypeHysteria, TypeTUIC, TypeAnyTLS, TypeHTTP:
+		return true
+	}
+	return false
+}
+
 func (n *Node) Validate() error {
 	if strings.TrimSpace(n.Name) == "" {
 		return errors.New("node has no name")
@@ -257,6 +304,11 @@ func (n *Node) Validate() error {
 	// credentials skips only those (it connects nowhere until they are
 	// given); everything else is checked as usual.
 	need := !n.MissingCredentials
+	if t := n.TLS; t != nil && t.CertSHA256 != "" {
+		if _, ok := CertSHA256Of(t.CertSHA256); !ok {
+			return fmt.Errorf("node %q: certificate_sha256 %q is not a SHA-256 in hex", n.Name, t.CertSHA256)
+		}
+	}
 	switch n.Type {
 	case TypeShadowsocks:
 		if n.Method == "" || (need && n.Password == "") {
@@ -307,6 +359,14 @@ func (n *Node) Validate() error {
 	default:
 		return fmt.Errorf("node %q: unsupported type %q", n.Name, n.Type)
 	}
+	if t := n.Transport; t != nil && t.Type == "xhttp" {
+		if n.Type != TypeVLESS {
+			return fmt.Errorf("node %q: the xhttp transport is supported for vless only", n.Name)
+		}
+		if t.Mode != "" && !slices.Contains(XHTTPModes, t.Mode) {
+			return fmt.Errorf("node %q: xhttp mode %q, want one of %s", n.Name, t.Mode, strings.Join(XHTTPModes, ", "))
+		}
+	}
 	if need && n.TLS != nil && n.TLS.Reality != nil && n.TLS.Reality.PublicKey == "" {
 		return fmt.Errorf("node %q: reality needs a public key", n.Name)
 	}
@@ -353,8 +413,12 @@ func (w *WireGuard) validate(needKey bool) error {
 				return fmt.Errorf("wireguard peer %d: reserved byte %d out of range", i+1, b)
 			}
 		}
+		if len(p.Reserved) != 0 && !w.Amnezia.Plain() {
+			// AmneziaWG's message types take those bytes.
+			return fmt.Errorf("wireguard peer %d: reserved bytes and AmneziaWG settings can't be used together", i+1)
+		}
 	}
-	return nil
+	return w.Amnezia.validate()
 }
 
 // PortRange parses "443" or "20000-30000" (also "20000:30000").
@@ -383,6 +447,9 @@ func (n Node) Secrets() []string {
 		out = append(out, w.PrivateKey)
 		for _, p := range w.Peers {
 			out = append(out, p.PreSharedKey)
+		}
+		if w.Amnezia != nil {
+			out = append(out, w.Amnezia.HeaderProtectionKey)
 		}
 	}
 	if n.ShadowTLS != nil {
@@ -424,6 +491,11 @@ func (n Node) Redacted() Node {
 		w.Peers = append([]WireGuardPeer(nil), w.Peers...)
 		for i := range w.Peers {
 			w.Peers[i].PreSharedKey = mask(w.Peers[i].PreSharedKey)
+		}
+		if w.Amnezia != nil {
+			a := *w.Amnezia
+			a.HeaderProtectionKey = mask(a.HeaderProtectionKey)
+			w.Amnezia = &a
 		}
 		n.WireGuard = &w
 	}

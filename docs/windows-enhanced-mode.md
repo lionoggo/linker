@@ -1,14 +1,15 @@
 # Windows enhanced mode: release gates
 
-Status: **design baseline; Windows core activation remains disabled**. LNK-6 is P1.
-This describes the remaining Windows work, not functionality available today.
-The existing Windows Helper deliberately rejects core Check/Start, and the app
-still reports enhanced mode unavailable. See [enhanced mode](enhanced-mode.md)
-for the already shipped macOS/Linux behavior.
-The owner selected the v1 upgrade contract below: App-only continuity, and a
-bounded Helper/core interruption with automatic TUN restoration and rollback.
+Status (2026-12-07): **paused**. The owner selected the "elevated app" variant
+for Windows enhanced mode: one UAC prompt, Linker restarts elevated, and the
+core creates the TUN interface in-process; there is no Linker Helper service.
+See [enhanced mode](enhanced-mode.md#windows-the-app-runs-elevated) for the
+model that ships. This file is kept as the paused SYSTEM-service design and
+its release gates, not as the current implementation plan. The merged M1
+transport/service foundation stays in the tree but the app does not use it on
+Windows.
 
-## Current state and blockers
+## Service-path state (paused)
 
 | Area | Implemented | Still required before enabling |
 |---|---|---|

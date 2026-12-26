@@ -49,12 +49,14 @@ func allowsPrivateIPv6Only(opts option.Options) bool {
 	return false
 }
 
-// isPublicIPv6Reject matches the compiler's rule:
-// ip_version=6 && ip_is_private=false -> reject.
+// isPublicIPv6Reject matches the compiler's rule (ipv6Reject), as
+// ipv6OffRules does: ip_version=6 && ip_is_private=false -> reject, known by
+// its first two conditions. More may follow: what it leaves alone (port 53,
+// Linker's own process, the gateway's devices left alone).
 func isPublicIPv6Reject(rule option.Rule) bool {
 	if rule.Type != C.RuleTypeLogical || rule.LogicalOptions.Mode != C.LogicalTypeAnd ||
 		rule.LogicalOptions.Action != C.RuleActionTypeReject || rule.LogicalOptions.Invert ||
-		len(rule.LogicalOptions.Rules) != 2 {
+		len(rule.LogicalOptions.Rules) < 2 {
 		return false
 	}
 	first, second := rule.LogicalOptions.Rules[0], rule.LogicalOptions.Rules[1]
@@ -186,6 +188,8 @@ func wrapULA(t adapter.DNSTransport) adapter.DNSTransport {
 }
 
 type ulaDNSTransport struct{ adapter.DNSTransport }
+
+func (t *ulaDNSTransport) unwrapDNS() adapter.DNSTransport { return t.DNSTransport }
 
 func (t *ulaDNSTransport) Exchange(ctx context.Context, q *dns.Msg) (*dns.Msg, error) {
 	resp, err := t.DNSTransport.Exchange(ctx, q)

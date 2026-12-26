@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -31,6 +32,12 @@ var FallbackTraceURLs = []string{"https://api.ip.sb/geoip", "https://www.cloudfl
 // regionTTL is how long a measured region is trusted.
 const regionTTL = 24 * time.Hour
 
+// maxRegions bounds the region cache, which is saved by node name: a
+// subscription that renames its nodes at each update would otherwise
+// add a set of names every time. Past it, the regions measured longest
+// ago are forgotten.
+const maxRegions = 4096
+
 type regionCache struct {
 	mu   sync.Mutex
 	path string
@@ -42,6 +49,22 @@ func (c *regionCache) load(path string) {
 	c.m = map[string]api.Region{}
 	if b, err := os.ReadFile(path); err == nil {
 		_ = json.Unmarshal(b, &c.m)
+	}
+	c.trim()
+}
+
+// trim forgets the regions measured longest ago past maxRegions.
+func (c *regionCache) trim() {
+	if len(c.m) <= maxRegions {
+		return
+	}
+	names := make([]string, 0, len(c.m))
+	for n := range c.m {
+		names = append(names, n)
+	}
+	sort.Slice(names, func(i, j int) bool { return c.m[names[i]].CheckedAt.Before(c.m[names[j]].CheckedAt) })
+	for _, n := range names[:len(names)-maxRegions] {
+		delete(c.m, n)
 	}
 }
 
@@ -66,6 +89,7 @@ func (c *regionCache) put(name string, r api.Region) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.m[name] = r
+	c.trim()
 	if c.path == "" {
 		return
 	}

@@ -31,4 +31,13 @@ class LinkerHost(private val context: Context) : Host {
 
     // For network policies and SUBNET rules; the Wi-Fi name is not read yet.
     override fun networkJSON(): String = NetworkInfo.snapshotJSON(context)
+
+    // Secrets, encrypted with an Android Keystore key (SecretBox).
+    private val secrets by lazy { SecretBox(context) }
+
+    override fun secretGet(name: String): String = secrets.get(name)
+
+    override fun secretSet(name: String, value: String) = secrets.set(name, value)
+
+    override fun secretDelete(name: String) = secrets.delete(name)
 }

@@ -101,3 +101,52 @@ sys.exit(0 if d.startswith(b"HTTP/1.1 200") else 3)`
 		t.Fatalf("root: %v", err)
 	}
 }
+
+// Any Helper hands its owner the ends of its logs over its socket, and
+// nobody else.
+func TestHelperLogsOverSocket(t *testing.T) {
+	sock, _ := serve(t, os.Getuid())
+	dir := filepath.Join(filepath.Dir(sock), "d")
+	if err := os.WriteFile(filepath.Join(dir, "crash.log"), []byte("fatal error: unexpected signal\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "helper.log"), []byte("linker helper: starting pid 7\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	l, err := remote.Dial(sock).HelperLogs(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if l.Crash != "fatal error: unexpected signal\n" || l.Log != "linker helper: starting pid 7\n" || l.Dir != dir || l.CrashModified == nil {
+		t.Fatalf("got %+v", l)
+	}
+	if runtime.GOOS != "linux" || os.Getuid() != 0 {
+		return // the refusal below needs root to connect as another user
+	}
+	if err := os.Chmod(sock, 0o666); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(filepath.Dir(sock), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	py := `import socket,sys
+try:
+    s=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM); s.settimeout(3); s.connect(sys.argv[1])
+    s.sendall(b"POST /helper-logs HTTP/1.1\r\nHost: h\r\nContent-Length: 2\r\n\r\n{}")
+    d=s.recv(100)
+except OSError:
+    d=b""
+sys.exit(0 if d.startswith(b"HTTP/1.1 200") else 3)`
+	owned, err := remote.Dial(sock).HelperLogs(context.Background())
+	if err != nil || owned.Crash == "" {
+		t.Fatalf("owner: %+v, %v", owned, err)
+	}
+	cmd := exec.Command("python3", "-c", py, sock)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: 65534, Gid: 65534}}
+	var exit *exec.ExitError
+	if err := cmd.Run(); err == nil {
+		t.Fatal("uid 65534 read the logs of a helper it does not own")
+	} else if !errors.As(err, &exit) || exit.ExitCode() != 3 {
+		t.Fatalf("uid 65534: %v, want refused (exit 3)", err)
+	}
+}

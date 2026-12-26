@@ -1,5 +1,9 @@
 # Appearance
 
+The colour tokens below are one part of the design standard for every
+Linker client; type, spacing, components, page layouts and the rules the
+phone apps follow are in [design/ui-standard.md](design/ui-standard.md).
+
 Settings → **Appearance** sets light, dark or the computer's choice, and the
 **Accent colour**: the one colour on top of black, white and grey. It colours
 primary buttons, links, switches, the current item and the keyboard focus
@@ -86,7 +90,16 @@ browser's old choice is dropped.
 
 Not affected: the tray or menu-bar icon and menu, and the native parts of the
 window (title bar, system dialogs) follow the operating system, not the
-accent colour. The phone apps have their own appearance.
+accent colour. The iPhone app reads the accent from its Linker the same
+way and can change it in Settings > Appearance
+([ios-design.md](ios-design.md)); light or dark is its own choice there,
+as in each browser or window.
+
+The Android app uses the same colours (`android/app/src/main/java/dev/linker/android/ui/Theme.kt`,
+checked against `index.css` by `ThemeTest`) and follows the accent its
+Linker keeps, as the desktop app does; Settings → Appearance there sets it
+and chooses light, dark or the phone's setting. Its home screen widget
+uses the accent last seen.
 
 Light, dark or system stays a choice of each browser or window: a phone
 using the LAN web UI can follow its own dark mode while the computer stays

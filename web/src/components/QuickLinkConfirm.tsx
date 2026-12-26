@@ -6,7 +6,7 @@ import { dateLocale, useT } from "../i18n";
 import { changeText } from "../errors";
 import { countryName } from "../region";
 import { lineName } from "./dialogs";
-import { Modal, useToast } from "./ui";
+import { Checkbox, Modal, useToast } from "./ui";
 
 // QuickLinkConfirm asks before a linker:// link changes something. Such
 // links come from other programs and web pages; the system does not say
@@ -134,7 +134,7 @@ export function QuickLinkConfirm() {
       )}
       {(a.kind === "mode" || a.kind === "select" || a.kind === "route") && (
         <label className="mt-4 flex items-center gap-2 text-[12.5px]">
-          <input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} />
+          <Checkbox checked={remember} onChange={(e) => setRemember(e.target.checked)} />
           {t(a.kind === "mode" ? "link.rememberMode" : a.kind === "route" ? "link.rememberRoute" : "link.rememberSelect")}
         </label>
       )}

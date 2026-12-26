@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -45,7 +46,7 @@ func TestUpdateCheckDownloadInstall(t *testing.T) {
 
 	var installed string
 	var on bool
-	s, err := New(Config{Home: t.TempDir(), Core: fakeCore{on: &on}, SystemProxy: nopProxy{}, UpdateAPI: srv.URL + "/latest",
+	s, err := New(Config{Home: t.TempDir(), Core: fakeCore{on: &on}, SystemProxy: nopProxy{}, UpdateAPI: srv.URL + "/latest", UpdateSums: srv.URL + "/fallback",
 		InstallUpdate: func(p string) error { installed = p; return nil }})
 	if err != nil {
 		t.Fatal(err)
@@ -70,7 +71,7 @@ func TestUpdateCheckDownloadInstall(t *testing.T) {
 	}
 
 	// A preview build does not update itself.
-	p, _ := New(Config{Home: t.TempDir(), Core: fakeCore{on: &on}, SystemProxy: nopProxy{}, UpdateAPI: srv.URL + "/latest", NoUpdates: "preview build"})
+	p, _ := New(Config{Home: t.TempDir(), Core: fakeCore{on: &on}, SystemProxy: nopProxy{}, UpdateAPI: srv.URL + "/latest", UpdateSums: srv.URL + "/fallback", NoUpdates: "preview build"})
 	if i := p.UpdateInfo(context.Background(), true); i.Disabled == "" || i.Latest != "" {
 		t.Fatalf("preview: %+v", i)
 	}
@@ -121,7 +122,7 @@ func TestUpdateDownloadProgressCancelAndFailures(t *testing.T) {
 	defer func() { version.Version = old }()
 	var on bool
 	home := t.TempDir()
-	s, err := New(Config{Home: home, Core: fakeCore{on: &on}, SystemProxy: nopProxy{}, UpdateAPI: srv.URL + "/latest", InstallUpdate: func(string) error { return nil }})
+	s, err := New(Config{Home: home, Core: fakeCore{on: &on}, SystemProxy: nopProxy{}, UpdateAPI: srv.URL + "/latest", UpdateSums: srv.URL + "/fallback", InstallUpdate: func(string) error { return nil }})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -189,5 +190,127 @@ func TestUpdateDownloadProgressCancelAndFailures(t *testing.T) {
 	// Cancelling with nothing under way is harmless.
 	if i := s.CancelUpdateDownload(ctx); !i.Downloaded {
 		t.Fatalf("cancel after: %+v", i)
+	}
+}
+
+// With update reminders off Linker looks for releases only when asked
+// (force) and announces nothing; the dismissed release is kept on this
+// computer, across restarts.
+func TestUpdateReminders(t *testing.T) {
+	var asks atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asks.Add(1)
+		w.Write([]byte(`{"tag_name":"v9.0.0","html_url":"https://example/r","body":"notes","published_at":"2026-12-01T00:00:00Z","assets":[]}`))
+	}))
+	defer srv.Close()
+	old := version.Version
+	version.Version = "v0.3.0"
+	defer func() { version.Version = old }()
+	home := t.TempDir()
+	var on bool
+	s, err := New(Config{Home: home, Core: fakeCore{on: &on}, SystemProxy: nopProxy{}, UpdateAPI: srv.URL, UpdateSums: srv.URL + "/fallback"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	announced := func() int {
+		n := 0
+		for _, e := range s.Events(100).Events {
+			if e.Code == api.EvUpdateAvailable {
+				n++
+			}
+		}
+		return n
+	}
+	if !*s.Settings().UpdateReminders {
+		t.Fatal("reminders are off by default")
+	}
+	off := false
+	if _, err := s.PatchSettings(api.SettingsPatch{UpdateReminders: &off}); err != nil {
+		t.Fatal(err)
+	}
+	info := s.UpdateInfo(context.Background(), false)
+	if asks.Load() != 0 || info.Reminders || info.Latest != "" {
+		t.Fatalf("reminders off: asked %d times, %+v", asks.Load(), info)
+	}
+	// Asked for (the Check button): it looks, says what it found, and
+	// announces nothing.
+	info = s.UpdateInfo(context.Background(), true)
+	if asks.Load() != 1 || !info.Newer || info.Latest != "v9.0.0" || announced() != 0 {
+		t.Fatalf("forced check with reminders off: asked %d, %+v, announced %d", asks.Load(), info, announced())
+	}
+	// Dismissed: kept, and a dry run changes nothing.
+	if i, err := s.DismissUpdate(context.Background(), api.UpdateDismiss{Version: "v9.0.0", DryRun: true}); err != nil || i.Dismissed != "v9.0.0" {
+		t.Fatalf("dry run: %+v %v", i, err)
+	}
+	if i := s.UpdateInfo(context.Background(), false); i.Dismissed != "" {
+		t.Fatalf("a dry run dismissed: %+v", i)
+	}
+	if _, err := s.DismissUpdate(context.Background(), api.UpdateDismiss{Version: "v9.0.0"}); err != nil {
+		t.Fatal(err)
+	}
+	s.Shutdown()
+	s2, err := New(Config{Home: home, Core: fakeCore{on: &on}, SystemProxy: nopProxy{}, UpdateAPI: srv.URL, UpdateSums: srv.URL + "/fallback"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if i := s2.UpdateInfo(context.Background(), false); i.Reminders || i.Dismissed != "v9.0.0" || *s2.Settings().UpdateReminders {
+		t.Fatalf("after a restart: %+v", i)
+	}
+	// On again: it looks by itself and announces a new release.
+	yes := true
+	if _, err := s2.PatchSettings(api.SettingsPatch{UpdateReminders: &yes}); err != nil {
+		t.Fatal(err)
+	}
+	before := asks.Load()
+	if i := s2.UpdateInfo(context.Background(), false); !i.Reminders || asks.Load() != before+1 || !i.Newer {
+		t.Fatalf("reminders on: asked %d, %+v", asks.Load()-before, i)
+	}
+	n := 0
+	for _, e := range s2.Events(100).Events {
+		if e.Code == api.EvUpdateAvailable {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Fatalf("announced %d times", n)
+	}
+}
+
+// A build that does not update itself says why, asks nobody for releases
+// (not even when told to check, or when its window opens), announces none
+// and installs none.
+func TestNoSelfUpdateAsksNobody(t *testing.T) {
+	var asked atomic.Int32
+	count := asnTransport(func(*http.Request) (*http.Response, error) {
+		asked.Add(1)
+		return nil, errors.New("no network in this test")
+	})
+	on := true
+	s, err := New(Config{Home: t.TempDir(), Core: fakeCore{on: &on}, SystemProxy: nopProxy{}, HTTPClient: &http.Client{Transport: count},
+		UpdateAPI: "http://releases.invalid/latest", UpdateSums: "http://releases.invalid/sums", NoUpdates: version.NoSelfUpdate})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, force := range []bool{false, true} {
+		if i := s.UpdateInfo(t.Context(), force); i.Disabled != version.NoSelfUpdate || i.Error != "" || i.Newer || i.CanInstall || !i.CheckedAt.IsZero() {
+			t.Fatalf("force %t: %+v", force, i)
+		}
+	}
+	s.CheckUpdateOnShow()
+	s.UpdateLoop(t.Context()) // returns at once
+	if _, err := s.DownloadUpdate(t.Context()); err == nil {
+		t.Fatal("a download was started")
+	}
+	if _, err := s.InstallUpdate(t.Context()); err == nil {
+		t.Fatal("an install was started")
+	}
+	s.bg.wg.Wait()
+	if n := asked.Load(); n != 0 {
+		t.Fatalf("%d requests for releases", n)
+	}
+	for _, e := range s.Events(0).Events {
+		if e.Code == api.EvUpdateAvailable {
+			t.Fatalf("announced: %+v", e)
+		}
 	}
 }

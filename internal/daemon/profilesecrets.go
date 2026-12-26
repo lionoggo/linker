@@ -35,6 +35,10 @@ func maskedProfile(p *profile.Profile) *profile.Profile {
 	for i := range m.Overrides {
 		maskOverride(&m.Overrides[i])
 	}
+	maskListeners(m.Listeners)
+	if a := m.LANAuth; a != nil && a.Password != "" {
+		a.Password = secretPlaceholder
+	}
 	return m
 }
 
@@ -73,6 +77,56 @@ func mergeDNSResolverURLs(p, cur *profile.Profile) error {
 	return nil
 }
 
+// mergeLANSecret puts the saved LAN password back where p has the
+// placeholder, for the same username.
+func mergeLANSecret(p, cur *profile.Profile) error {
+	a := p.LANAuth
+	if a == nil || a.Password != secretPlaceholder {
+		return nil
+	}
+	if c := cur.LANAuth; c != nil && c.Username == a.Username && c.Password != "" {
+		a.Password = c.Password
+		return nil
+	}
+	return placeholderErr("lan_auth", "a new username needs its password again")
+}
+
+// maskListeners replaces listeners' passwords with ***.
+func maskListeners(ls []profile.Listener) {
+	for i := range ls {
+		users := append([]profile.ListenerUser(nil), ls[i].Users...)
+		for j := range users {
+			users[j].Password = secretPlaceholder
+		}
+		ls[i].Users = users
+	}
+}
+
+// mergeListenerSecrets puts saved listener passwords back where ls has
+// placeholders: by listener name and username, from cur. A placeholder
+// with no such password is an error.
+func mergeListenerSecrets(ls, cur []profile.Listener) error {
+	saved := map[[2]string]string{}
+	for _, l := range cur {
+		for _, u := range l.Users {
+			saved[[2]string{l.Name, u.Username}] = u.Password
+		}
+	}
+	for i, l := range ls {
+		for j, u := range l.Users {
+			if u.Password != secretPlaceholder {
+				continue
+			}
+			orig, ok := saved[[2]string{l.Name, u.Username}]
+			if !ok {
+				return placeholderErr("listener "+l.Name, "a new user or a renamed listener needs its own password")
+			}
+			ls[i].Users[j].Password = orig
+		}
+	}
+	return nil
+}
+
 // nodeSecrets lists n's non-empty secrets.
 func nodeSecrets(n node.Node) []string {
 	var out []string
@@ -91,6 +145,9 @@ func nodeSecrets(n node.Node) []string {
 		for _, p := range n.WireGuard.Peers {
 			add(p.PreSharedKey)
 		}
+		if n.WireGuard.Amnezia != nil {
+			add(n.WireGuard.Amnezia.HeaderProtectionKey)
+		}
 	}
 	if n.ShadowTLS != nil {
 		add(n.ShadowTLS.Password)
@@ -102,7 +159,7 @@ func nodeSecrets(n node.Node) []string {
 // encoded (ss userinfo in base64, a vmess JSON payload) and so cannot be
 // cut out, everything but the scheme and the #name is replaced.
 func maskURI(uri string) string {
-	n, err := node.ParseURI(uri)
+	n, err := node.ParseSavedURI(uri)
 	if err != nil {
 		return wholeMasked(uri, "")
 	}
@@ -132,7 +189,7 @@ func revealsSecret(s string, secrets []string) bool {
 			return true
 		}
 	}
-	if n, err := node.ParseURI(s); err == nil {
+	if n, err := node.ParseSavedURI(s); err == nil {
 		got := nodeSecrets(*n)
 		for _, x := range secrets {
 			for _, g := range got {
@@ -178,6 +235,12 @@ func mergeSecrets(p, cur *profile.Profile) (keptSecrets, error) {
 		return kept, err
 	}
 	kept.nodes = nodes
+	if err := mergeListenerSecrets(p.Listeners, cur.Listeners); err != nil {
+		return kept, err
+	}
+	if err := mergeLANSecret(p, cur); err != nil {
+		return kept, err
+	}
 	for i := range p.Overrides {
 		k, err := mergeOverrideSecrets(&p.Overrides[i], cur.Overrides)
 		if err != nil {
@@ -285,6 +348,15 @@ func mergeEntrySecrets(entries, cur []profile.ProxyEntry) ([]string, error) {
 				}
 				ok = ok && keep(&w.Peers[j].PreSharedKey, psk)
 			}
+			if w.Amnezia != nil {
+				a := *w.Amnezia
+				hpk := ""
+				if ow.Amnezia != nil {
+					hpk = ow.Amnezia.HeaderProtectionKey
+				}
+				ok = ok && keep(&a.HeaderProtectionKey, hpk)
+				w.Amnezia = &a
+			}
 			n.WireGuard = &w
 		}
 		if ok && n.ShadowTLS != nil {
@@ -310,7 +382,7 @@ func entryName(e profile.ProxyEntry) string {
 	if e.Name != "" || e.URI == "" {
 		return e.Name
 	}
-	if n, err := node.ParseURI(e.URI); err == nil {
+	if n, err := node.ParseSavedURI(e.URI); err == nil {
 		return n.Name
 	}
 	if i := strings.LastIndex(e.URI, "#"); i >= 0 {
@@ -354,6 +426,9 @@ func hasPlaceholder(n node.Node) bool {
 			if p.PreSharedKey == secretPlaceholder {
 				return true
 			}
+		}
+		if a := n.WireGuard.Amnezia; a != nil && a.HeaderProtectionKey == secretPlaceholder {
+			return true
 		}
 	}
 	return n.ShadowTLS != nil && n.ShadowTLS.Password == secretPlaceholder

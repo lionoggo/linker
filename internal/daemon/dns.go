@@ -45,6 +45,7 @@ func (s *Service) failDNSReload(cause error, named bool, previous ...*profile.Pr
 	s.runDNSRevision = ""
 	s.runDNSGeneration++
 	s.dnsReloadSuspended = true
+	s.coreDownLocked() // stopped on purpose: the watchers leave it stopped
 	var err error
 	sw, switched := s.core.(switcher)
 	if s.st.HelperCore && switched && !sw.Remoted() {

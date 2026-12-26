@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Activity, ArrowDown, ArrowUp, ChevronRight, Loader2, Power } from "lucide-react";
-import { api } from "../../api";
+import { api, proxyFailure } from "../../api";
 import { goTo, useApp } from "../../state";
 import { useT } from "../../i18n";
 import { bytes, speed } from "../../format";
@@ -40,8 +40,9 @@ function Connection({ size }: CardProps) {
     setBusy(true);
     try {
       await api.patchSettings({ [issue.setting]: freeListen });
-      await api.start(true);
+      const why = proxyFailure(await api.start(true));
       toast.ok(t("home.movedPort", { addr: freeListen }));
+      if (why) toast.fail(why);
     } catch (e) {
       toast.fail(e);
     } finally {
@@ -72,6 +73,8 @@ function Connection({ size }: CardProps) {
         if (status.mode === "direct") await api.setMode(lastMode());
         const proxied = !ch.warnings?.some((w) => w.startsWith("system proxy"));
         toast.ok(proxied ? t("home.onToast") : t("ov.startedNoProxy", { addr: status.listen }));
+        const why = proxyFailure(ch);
+        if (why) toast.fail(why);
       }
     } catch (e) {
       toast.fail(e);

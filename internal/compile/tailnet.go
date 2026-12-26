@@ -168,6 +168,12 @@ func (c *compiler) ownPorts() []int {
 			}
 		}
 	}
+	if c.opt.Fetch != nil {
+		if _, port, err := net.SplitHostPort(c.opt.Fetch.Listen); err == nil {
+			p, _ := strconv.Atoi(port)
+			add(p)
+		}
+	}
 	for _, p := range c.opt.Tailnet.ReservedPorts {
 		add(p)
 	}

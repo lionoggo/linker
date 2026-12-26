@@ -26,7 +26,14 @@ type Client struct {
 	// take longer than the five minutes Do allows, and only the caller's
 	// context bounds it.
 	upload *http.Client
+	// daemon is the daemon's version from its last answer ("" before
+	// one, or from a daemon that does not say).
+	daemon string
 }
+
+// DaemonVersion is the version the daemon gave in its last answer, or ""
+// (no answer yet, or a daemon from before it said).
+func (c *Client) DaemonVersion() string { return c.daemon }
 
 // New connects to the daemon recorded under home.
 func New(home string) (*Client, error) {
@@ -98,6 +105,9 @@ func (c *Client) finish(resp *http.Response, err error, out any) error {
 			Suggestion: "start it with `linker daemon run`", Retryable: true}
 	}
 	defer resp.Body.Close()
+	if v := resp.Header.Get(api.VersionHeader); v != "" {
+		c.daemon = v
+	}
 	b, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return err

@@ -24,10 +24,21 @@ type Info struct {
 	// Kind is "auto" for a scheduled backup; empty for a recovery point
 	// saved before a change or on request.
 	Kind string `json:"kind,omitempty"`
+	Change
 }
+
+// Change is the change a recovery point was saved before, as a summary
+// code with its values (docs/api.md, summary codes), for apps that say the
+// reason in their own language. Empty when the reason is all there is.
+type Change struct {
+	ChangeCode string            `json:"change_code,omitempty"`
+	ChangeArgs map[string]string `json:"change_args,omitempty"`
+}
+
 type stored struct {
 	Document *Document `json:"document"`
 	Reason   string    `json:"reason"`
+	Change
 }
 
 // Store keeps backups in Dir, the newest Keep of them (Keep 0: the
@@ -90,10 +101,15 @@ func (s Store) ready() error {
 	return nil
 }
 func (s Store) Save(d *Document, reason string) (Info, error) {
+	return s.SaveBefore(d, reason, Change{})
+}
+
+// SaveBefore is Save, also keeping which change comes next.
+func (s Store) SaveBefore(d *Document, reason string, change Change) (Info, error) {
 	if err := s.ready(); err != nil {
 		return Info{}, err
 	}
-	b, err := encodeStored(stored{d, reason})
+	b, err := encodeStored(stored{d, reason, change})
 	if err != nil {
 		return Info{}, err
 	}
@@ -113,7 +129,7 @@ func (s Store) Save(d *Document, reason string) (Info, error) {
 	if err = syncDirectory(s.Dir); err != nil {
 		return Info{}, errors.New("cannot sync completed recovery point")
 	}
-	info := Info{ID: id, CreatedAt: d.CreatedAt, Reason: reason, IncludesSecrets: d.IncludesSecrets, Size: int64(len(b)), Kind: s.Kind}
+	info := Info{ID: id, CreatedAt: d.CreatedAt, Reason: reason, IncludesSecrets: d.IncludesSecrets, Size: int64(len(b)), Kind: s.Kind, Change: change}
 	if err := s.prune(id); err != nil {
 		return info, fmt.Errorf("%w: %v", ErrNotPruned, err)
 	}
@@ -225,7 +241,7 @@ func (s Store) Scan() (list []Info, unreadable []string, err error) {
 			unreadable = append(unreadable, name[:32])
 			continue
 		}
-		out = append(out, Info{ID: name[:32], CreatedAt: v.Document.CreatedAt, Reason: v.Reason, IncludesSecrets: v.Document.IncludesSecrets, Size: size, Kind: s.Kind})
+		out = append(out, Info{ID: name[:32], CreatedAt: v.Document.CreatedAt, Reason: v.Reason, IncludesSecrets: v.Document.IncludesSecrets, Size: size, Kind: s.Kind, Change: v.Change})
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].CreatedAt.Equal(out[j].CreatedAt) {

@@ -27,7 +27,9 @@ func TestNodeListFilters(t *testing.T) {
 	if _, err := s.AddSubscription(context.Background(), req); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.ImportNodes(api.ImportRequest{Text: "ss://" + cred + "@127.0.0.1:9#Home"}); err != nil {
+	// Home is the profile's own line: another port than the subscription's
+	// (a line a subscription serves is not added again).
+	if _, err := s.ImportNodes(api.ImportRequest{Text: "ss://" + cred + "@127.0.0.1:10#Home"}); err != nil {
 		t.Fatal(err)
 	}
 	h := InProcessHandler(s)

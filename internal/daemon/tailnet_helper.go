@@ -83,7 +83,11 @@ func (t *tailnetSync) setGenerationLocked(n uint64) error {
 	return os.Rename(p+".tmp", p)
 }
 
-// helperState is what the Helper side of the hand-over offers.
+// helperState is what the Helper side of the hand-over offers. A remote
+// core without it runs in this process (Windows, elevated): it uses the
+// daemon's own folders, so there is no identity to hand over, and its
+// received files are already where they belong. Moving them would copy each
+// one next to itself.
 type helperState interface {
 	SetTailnetState(*core.TailnetState)
 	TailnetState(ctx context.Context, name string) (core.TailnetState, error)
@@ -183,9 +187,11 @@ func (t *tailnetSync) BeforeHelperStart(r dual.Remote, config []byte) {
 
 // AfterHelperStart records what the Helper's core runs now.
 func (t *tailnetSync) AfterHelperStart(r dual.Remote, config []byte, err error) {
-	if h, ok := r.(helperState); ok {
-		h.SetTailnetState(nil) // used by that start, or not at all
+	h, ok := r.(helperState)
+	if !ok {
+		return // this process's own: inHelper stays ""
 	}
+	h.SetTailnetState(nil) // used by that start, or not at all
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	switch {
