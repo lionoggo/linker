@@ -101,6 +101,8 @@ func run() error {
 		Assets:         application.AssetOptions{Handler: assets},
 		SingleInstance: singleInstance(home, links, jumps),
 		ShouldQuit:     quitting.shouldQuit,
+		// The macOS glass sidebar (nil elsewhere).
+		RawMessageHandler: glassMessage,
 		// The GTK and Wayland app id: matches dev.linker.app.desktop, so
 		// docks show Linker's name and icon for the window.
 		// The window may close and be built again later (lightweight mode),
@@ -246,7 +248,6 @@ func run() error {
 		Mac: application.MacWindow{
 			TitleBar:                application.MacTitleBarHiddenInset,
 			InvisibleTitleBarHeight: 44,
-			Backdrop:                application.MacBackdropTranslucent,
 		},
 	}}
 	// Opened at login, Linker starts silently in the tray (menu bar) unless

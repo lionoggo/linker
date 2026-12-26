@@ -136,6 +136,38 @@ select,
   --wails-draggable: no-drag;
 }
 
+/* macOS glass sidebar (glass.ts): the native window draws Liquid Glass
+   under the sidebar, and data-glass is set only while it does. The tint
+   keeps sidebar text at 4.5:1 or more: it was set from captures over black,
+   white and busy backdrops on macOS 26
+   (docs/testing/glass-sidebar-20261227.md), and depends on what the system
+   material does. */
+html[data-glass],
+html[data-glass] body {
+  background: transparent;
+}
+html[data-glass] [data-sidebar] {
+  --muted: 50 50 56;
+  background: rgb(var(--sidebar) / 0.45);
+}
+@media (prefers-color-scheme: dark) {
+  html[data-glass]:not([data-theme="light"]) [data-sidebar] {
+    --muted: 208 208 214;
+    background: rgb(var(--sidebar) / 0.68);
+  }
+}
+html[data-glass][data-theme="dark"] [data-sidebar] {
+  --muted: 208 208 214;
+  background: rgb(var(--sidebar) / 0.68);
+}
+/* Coloured icon and status dots, pulled towards the text colour. */
+html[data-glass] [data-sidebar] .text-accent2 {
+  color: color-mix(in srgb, rgb(var(--accent2)) 70%, rgb(var(--fg)));
+}
+html[data-glass] [data-sidebar] :is(.bg-good, .bg-warn, .bg-bad) {
+  filter: contrast(1.3);
+}
+
 /* A single selection surface follows navigation across both sidebar groups. */
 .sidebar-selection {
   transition: transform 260ms cubic-bezier(0.22, 1, 0.36, 1), height 200ms ease;

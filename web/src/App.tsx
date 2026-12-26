@@ -219,7 +219,7 @@ export default function App() {
 
   return (
     <div className="flex h-full overflow-hidden">
-      <aside className="drag flex h-full min-h-0 w-[220px] shrink-0 flex-col border-r border-line bg-sidebar pt-12">
+      <aside data-sidebar className="drag flex h-full min-h-0 w-[220px] shrink-0 flex-col border-r border-line bg-sidebar pt-12">
         {/* The list scrolls on its own when the window is shorter than it, so
             the page itself never moves. */}
         <div className="no-drag sidebar-scroll min-h-0 flex-1 overflow-y-auto px-2.5 pb-2">

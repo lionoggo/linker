@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { NetworkPolicies } from "../components/NetworkPolicies";
 import { TailscaleSettings } from "../components/TailscaleSettings";
 import { api, type Settings as S } from "../api";
@@ -9,6 +9,7 @@ import { PageHeader, PageLoad, Segmented, Switch, useToast } from "../components
 import { EnhancedState, EnhancedSwitch, HelperUpdate } from "../components/Enhanced";
 import { UpdateRow } from "../components/Update";
 import { DnsHosts, DnsLookup, DnsPolicyList, DnsResolverList } from "../components/DnsSettings";
+import { getGlassSnapshot, onGlass, setGlass } from "../glass";
 import { accents, chooseAccent, getAccent, getTheme, isAccent, setTheme, type Accent, type Theme } from "../theme";
 
 // Field edits a text setting and saves it when the field loses focus or on
@@ -75,6 +76,30 @@ function FakeIPFilter({ value, busy, save }: { value: string[]; busy: boolean; s
         </span>
       </div>
     </div>
+  );
+}
+
+// Offered only where the app says it can show it (macOS 26 or later).
+function GlassRow() {
+  const { t } = useT();
+  const glass = useSyncExternalStore(onGlass, getGlassSnapshot);
+  if (!glass.available) return null;
+  return (
+    <Row
+      title={t("set.glass")}
+      hint={
+        <>
+          {t("set.glass.hint")}
+          {glass.wanted && glass.held && (
+            <span className="block text-warn" role="status" data-glass-held={glass.held}>
+              {t(`set.glass.${glass.held}`)}
+            </span>
+          )}
+        </>
+      }
+    >
+      <Switch label={t("set.glass")} on={glass.wanted} onChange={setGlass} />
+    </Row>
   );
 }
 
@@ -331,6 +356,7 @@ export default function Settings() {
               }}
             />
           </Row>
+          <GlassRow />
           <Row title={t("set.accent")} hint={t("set.accent.hint")}>
             <div className="flex items-center gap-2" role="radiogroup" aria-label={t("set.accent")}>
               {accents.map((a) => (

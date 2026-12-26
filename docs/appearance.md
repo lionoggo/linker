@@ -132,3 +132,58 @@ linker settings set --accent sage    # mist, sage, mint, clay or mono
 
 MCP: `get_settings` and `set_settings` with `accent`. API: `accent` in
 `GET /v1/status` and GET/PUT/PATCH `/v1/settings` ([api.md](api.md)).
+
+## Glass sidebar (macOS)
+
+Settings → **Glass sidebar**, next to Appearance: the sidebar and the title
+bar strip above it show Liquid Glass, so the desktop's colours come through.
+It is off by default, takes effect at once, and off is the ordinary opaque
+window. The content to the right is always solid.
+
+The switch is shown only in the macOS app on macOS 26 or later. Older macOS,
+Windows, Linux, the LAN web UI and a browser have no switch and a solid
+sidebar.
+
+The choice is kept in the app window's web storage (`linker.glass`), like
+light, dark or system: it is not in the profile, the daemon's state or the
+API. The page asks the app over the webview's message handler and the app
+answers whether it offers glass and whether it shows
+(`web/src/glass.ts`, `cmd/linker-app/glass_darwin.go`, `internal/glass`).
+
+The sidebar stays solid, and the line under the switch says why, while:
+
+- **Reduce transparency** or **Increase contrast** is on (also when changed
+  while Linker runs);
+- the web view refuses to be made clear, or the glass view cannot be made.
+
+If a future WebKit accepts the private key below and ignores it, the app
+cannot tell: the switch stays on and the sidebar is its tint over the web
+view's own background, solid and readable.
+
+In full screen there is nothing behind the window, so the glass looks flat
+grey. At launch in dark mode the sidebar may be a plain dark grey for under a
+tenth of a second before the glass is there.
+
+### Sidebar contrast on glass
+
+The sidebar is `--sidebar` at 45% (light) or 68% (dark) over the glass, and
+its secondary text is darker or lighter than usual: `--muted` 50 50 56 (light)
+and 208 208 214 (dark). These were set from captures on macOS 26, not
+computed: they depend on what the system material does with what is behind
+it. Measurements are in
+[testing/glass-sidebar-20261227.md](testing/glass-sidebar-20261227.md).
+
+### Private API and the App Store
+
+A `WKWebView` can only be made clear through its private `drawsBackground`
+key. Linker compiles that only with `-tags private_mac_apis`, which
+`make app` adds through `MAC_APP_TAGS` (so local, preview, CI and release
+builds of the macOS app have it; the CLI and other platforms do not).
+
+The Mac App Store allows only public API (guideline 2.5.1). A build for it
+must use `make app MAC_APP_TAGS=`, which leaves the key out and offers no
+switch. That alone does not make Linker acceptable there: it also needs the
+sandbox (guideline 2.4.5), and it already calls another private method
+(`-[WKWebView _close]`). Notarisation of the direct download is not App
+Review; that the key does not affect it is expected but has not been tried
+with this build.

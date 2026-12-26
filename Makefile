@@ -136,11 +136,15 @@ GO_WINRES = GOOS= GOARCH= CGO_ENABLED=0 go run github.com/tc-hib/go-winres@v0.3.
 # Set APP_BUILD_DIR for an isolated build without replacing an existing app.
 APP_BUILD_DIR ?= bin
 APP = "$(APP_BUILD_DIR)/$(APP_NAME).app"
+# The glass sidebar (Settings, macOS 26) needs one private WebKit key, which
+# this tag allows. An App Store build may not use private API: build it with
+# MAC_APP_TAGS= and the app offers no switch (docs/appearance.md).
+MAC_APP_TAGS ?= private_mac_apis
 app:
 	@test "$$(uname)" = Darwin || { echo "make app needs macOS"; exit 1; }
 	mkdir -p "$(APP_BUILD_DIR)"
 	CGO_ENABLED=1 CGO_CFLAGS=-mmacosx-version-min=12.0 CGO_LDFLAGS=-mmacosx-version-min=12.0 \
-		go build -tags "production,$(TAGS)" -trimpath -ldflags "$(LDFLAGS) -X main.flavor=$(FLAVOR)" -o "$(APP_BUILD_DIR)/linker-app" ./cmd/linker-app
+		go build -tags "production,$(TAGS),$(MAC_APP_TAGS)" -trimpath -ldflags "$(LDFLAGS) -X main.flavor=$(FLAVOR)" -o "$(APP_BUILD_DIR)/linker-app" ./cmd/linker-app
 	rm -rf $(APP) "$(APP_BUILD_DIR)/Linker.iconset"
 	mkdir -p $(APP)/Contents/MacOS $(APP)/Contents/Resources "$(APP_BUILD_DIR)/Linker.iconset"
 	cp "$(APP_BUILD_DIR)/linker-app" $(APP)/Contents/MacOS/linker-app
