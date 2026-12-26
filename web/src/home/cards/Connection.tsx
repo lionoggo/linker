@@ -9,7 +9,7 @@ import { ago, useToast } from "../../components/ui";
 import { reasonText } from "../../errors";
 import { Spark } from "../../components/Spark";
 import { dismissBypass } from "../bypass";
-import { spentPlan, wifiCause } from "../health";
+import { spentPlan, localCause } from "../health";
 import { useNodes, useSubscriptions } from "../kit";
 import { lastMode } from "../lastMode";
 import { Popover } from "../Popover";
@@ -87,9 +87,9 @@ function Connection({ editing }: CardProps) {
         return t("home.cause.slow");
       case "unsteady":
         return t("home.cause.unsteady");
-      case "wifi": {
+      case "local": {
         const p = diag!.local;
-        return t(`home.cause.wifi.${wifiCause(p)}`, { lost: p.lost, n: p.samples });
+        return t(`home.cause.local.${localCause(p)}`, { lost: p.lost, n: p.samples });
       }
     }
   };
@@ -118,7 +118,7 @@ function Connection({ editing }: CardProps) {
       button("btn-primary", t("home.switchLine"), () => goTo("locations"))
     ) : k === "slow" || k === "unsteady" ? (
       button("btn-ghost", t("home.switchLine"), () => goTo("locations"))
-    ) : k === "wifi" || k === "offline" ? (
+    ) : k === "local" || k === "offline" ? (
       button("btn-ghost", <>{checking && <Loader2 size={13} className="animate-spin" />} {t("net.again")}</>, retest, checking)
     ) : null;
 
@@ -186,7 +186,7 @@ function Connection({ editing }: CardProps) {
 function Numbers({ d, checking, onRetest }: { d: Diagnosis; checking: boolean; onRetest: () => void }) {
   const { t } = useT();
   const rows = [
-    ["Wi-Fi", d.local],
+    [t("net.localShort"), d.local],
     [t("net.line"), d.line],
   ] as const;
   return (

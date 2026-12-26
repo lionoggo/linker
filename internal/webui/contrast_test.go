@@ -271,3 +271,23 @@ func TestStatusContrast(t *testing.T) {
 	}
 	t.Log("\n" + tab.String())
 }
+
+// Secondary text (text-muted) is read on the page, cards, the sidebar and
+// what floats over the page: 4.5:1 on each.
+func TestMutedContrast(t *testing.T) {
+	b, err := os.ReadFile(filepath.Join("..", "..", "web", "src", "index.css"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, theme := range []struct{ name, sel string }{{"light", ":root"}, {"dark", `:root[data-theme="dark"]`}} {
+		vars := cssBlock(t, string(b), theme.sel)
+		muted := parseRGB(t, vars["--muted"], vars)
+		for _, on := range []string{"--bg", "--panel", "--sidebar", "--raised"} {
+			r := ratio(muted, parseRGB(t, vars[on], vars))
+			t.Logf("%s: --muted on %s %.2f:1", theme.name, on, r)
+			if r < 4.5 {
+				t.Errorf("%s: --muted on %s is %.2f:1, want 4.5:1", theme.name, on, r)
+			}
+		}
+	}
+}

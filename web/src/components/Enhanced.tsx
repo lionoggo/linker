@@ -164,7 +164,7 @@ export function HelperSetup({ disabled, onBusyChange }: { disabled?: boolean; on
   if (!status?.helper || status.helper === "ready") return null;
   const manual = needsManualHelper(status);
   const label = t(status.helper === "outdated" ? "tun.upgradeHelper" : "tun.installHelper");
-  return <div className="space-y-2 rounded-lg border border-line p-3 text-[12px]" data-helper-setup>
+  return <div className="space-y-2 rounded-lg bg-fg/[0.035] p-3 text-[12px]" data-helper-setup>
     <div className="flex flex-wrap items-center justify-between gap-3">
       <div className="min-w-0 flex-1">{manual ? <EnhancedState /> : <><p className="font-medium">Linker Helper</p><p className="mt-1 text-[11px] text-muted">{t(status.helper === "outdated" ? "tun.helperNeedsUpdate" : "tun.helperNeedsInstall")}</p><p className="mt-1 text-[11px] text-muted">{t("tun.helperInstallHint")}</p></>}</div>
       {!manual && <button className="btn-ghost" disabled={disabled || busy} onClick={open}>{label}</button>}

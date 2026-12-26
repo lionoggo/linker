@@ -197,7 +197,7 @@ export default function App() {
         aria-keyshortcuts={key ? `${mac ? "Meta" : "Control"}+${key}` : undefined}
         onClick={() => setPage(p.id)}
         title={key ? `${t(p.label)}  ${mac ? "⌘" : "Ctrl+"}${key}` : t(p.label)}
-        className={`relative z-10 flex h-8 items-center gap-2.5 rounded-[7px] px-2.5 text-[13px] transition-colors ${
+        className={`relative z-10 flex h-7 items-center gap-2.5 rounded-[7px] px-2.5 text-[13px] transition-colors ${
           active ? "font-medium text-fg" : "text-fg/75 hover:bg-fg/[0.05] hover:text-fg"
         }`}
       >
@@ -219,7 +219,7 @@ export default function App() {
 
   return (
     <div className="flex h-full overflow-hidden">
-      <aside className="drag flex h-full min-h-0 w-[220px] shrink-0 flex-col bg-sidebar pt-12">
+      <aside className="drag flex h-full min-h-0 w-[220px] shrink-0 flex-col border-r border-line bg-sidebar pt-12">
         {/* The list scrolls on its own when the window is shorter than it, so
             the page itself never moves. */}
         <div className="no-drag sidebar-scroll min-h-0 flex-1 overflow-y-auto px-2.5 pb-2">
@@ -236,7 +236,7 @@ export default function App() {
               if (!ids.length) return null;
               return (
                 <div key={s.label ?? i} className={s.label ? "mt-3" : undefined}>
-                  {s.label && <div aria-hidden="true" className="px-2.5 pb-1 pt-1 text-[11px] text-muted/85">{t(s.label)}</div>}
+                  {s.label && <div aria-hidden="true" className="px-2.5 pb-0.5 pt-1 text-[11px] text-muted">{t(s.label)}</div>}
                   <div role={s.label ? "group" : undefined} aria-label={s.label ? t(s.label) : undefined} className="relative flex flex-col gap-px">
                     {ids.map(item)}
                   </div>

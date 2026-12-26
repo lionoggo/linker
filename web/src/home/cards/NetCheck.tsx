@@ -8,8 +8,9 @@ import { CardHeader } from "../kit";
 import { diagnosisStore, useDiagnosis, useDiagnosisWatch } from "../useHealth";
 import type { CardProps, HomeCardDef } from "../types";
 
-// NetCheck tells whether slowness comes from this computer's own network
-// (Wi-Fi, mobile data) or from the node, so people know what to change.
+// NetCheck tells whether slowness comes from this computer's own connection
+// (measured without the line: Wi-Fi or cable, router and broadband
+// together) or from the node, so people know what to change.
 // The check itself is shared with the status card (useHealth.ts).
 function NetCheck({ editing }: CardProps) {
   const { status, delays } = useApp();

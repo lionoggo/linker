@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Delay, Diagnosis, NodeInfo, Probe, Status, Subscription } from "../api";
-import { healthOf, lineDown, serviceNotes, spentPlan, suggestLines, wifiCause, type HealthInput } from "./health";
+import { healthOf, lineDown, serviceNotes, spentPlan, suggestLines, localCause, type HealthInput } from "./health";
 
 const status = (over: Partial<Status> = {}): Status =>
   ({
@@ -20,7 +20,7 @@ const input = (over: Partial<HealthInput> = {}): HealthInput => ({ status: statu
 const proxyOff = status({ system_proxy: { enabled: false, owned: false, server: "" } });
 const gone = probe({ lost: 6, samples: 6, avg_ms: undefined, bad: true });
 const offline = diag({ verdict: "offline", local: probe({ lost: 10, bad: true }), line: undefined, node: undefined });
-const weakWifi = diag({ verdict: "local", local: probe({ lost: 3, bad: true }) });
+const unsteadyLocal = diag({ verdict: "local", local: probe({ lost: 3, bad: true }) });
 const unsteady = diag({ verdict: "line", line: probe({ lost: 3, samples: 6, bad: true }) });
 
 describe("healthOf", () => {
@@ -33,7 +33,7 @@ describe("healthOf", () => {
     ["down", { delays: { hk: delay(undefined, "timeout") } }],
     ["down", { diagnosis: diag({ line: gone }) }],
     ["bypass", { status: proxyOff }],
-    ["wifi", { diagnosis: weakWifi }],
+    ["local", { diagnosis: unsteadyLocal }],
     ["unsteady", { diagnosis: unsteady }],
     ["slow", { delays: { hk: delay(900) } }],
     ["ok", { diagnosis: diag() }],
@@ -52,7 +52,7 @@ describe("healthOf", () => {
     expect(healthOf(input({ ...bad, delays: dead, diagnosis: offline }))).toBe("offline");
     expect(healthOf(input({ ...bad, delays: dead }))).toBe("down");
     expect(healthOf(input(bad))).toBe("bypass");
-    expect(healthOf(input({ ...bad, status: status() }))).toBe("wifi");
+    expect(healthOf(input({ ...bad, status: status() }))).toBe("local");
     expect(healthOf(input({ ...bad, status: status(), diagnosis: unsteady }))).toBe("unsteady");
   });
 
@@ -94,9 +94,9 @@ describe("lineDown", () => {
 });
 
 it("names the trouble with the router", () => {
-  expect(wifiCause(probe({ lost: 2 }))).toBe("loss");
-  expect(wifiCause(probe({ jitter_ms: 90 }))).toBe("jitter");
-  expect(wifiCause(probe({ avg_ms: 400 }))).toBe("slow");
+  expect(localCause(probe({ lost: 2 }))).toBe("loss");
+  expect(localCause(probe({ jitter_ms: 90 }))).toBe("jitter");
+  expect(localCause(probe({ avg_ms: 400 }))).toBe("slow");
 });
 
 describe("suggestLines", () => {

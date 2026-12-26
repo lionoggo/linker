@@ -834,7 +834,7 @@ async function interactions(browser, base, api, shots) {
       }
       if (!(await page.locator('aside nav [role=group][aria-label="Tools"] button', { hasText: "Diagnostics" }).count())) throw new Error("no Diagnostics under Tools");
       if (await page.locator("aside button", { hasText: /^Advanced$/ }).count()) throw new Error("Advanced still folds pages away");
-      if (!/^(Connected|Not connected|Direct mode|No internet|Line not reachable|Line is|Browsers skip Linker|Weak Wi-Fi)/.test((await page.locator("aside [data-sidebar-status]").innerText()).trim())) throw new Error("no connection state at the bottom");
+      if (!/^(Connected|Not connected|Direct mode|No internet|Line not reachable|Line is|Browsers skip Linker|Your network is unsteady)/.test((await page.locator("aside [data-sidebar-status]").innerText()).trim())) throw new Error("no connection state at the bottom");
       if ((await page.locator("main h1").innerText()) !== "Overview") throw new Error("Overview has no title");
       await page.keyboard.press("ControlOrMeta+,");
       await page.getByRole("heading", { name: "Settings", exact: true }).waitFor();
@@ -1545,8 +1545,9 @@ async function interactions(browser, base, api, shots) {
           ["US West", "gemini", "Gemini !", "error"],
         ];
         for (const [line, svc, text, status] of want) {
+          // textContent: a tag that does not fit is behind "+N", not shown.
           const el = tag(line, svc);
-          if ((await el.innerText()).trim() !== text) throw new Error(`${line} ${svc} tag: ${await el.innerText()}`);
+          if ((await el.textContent()).trim() !== text) throw new Error(`${line} ${svc} tag: ${await el.textContent()}`);
           if ((await el.getAttribute("data-unlock-status")) !== status) throw new Error(`${line} ${svc} status`);
         }
         // Works first: the blocked one after them.
@@ -1557,6 +1558,17 @@ async function interactions(browser, base, api, shots) {
         if (/127\.0\.0\.1/.test(title)) throw new Error("an address in a tag's title");
         // Screen readers hear what the hover says.
         if ((await tag("US West", "gemini").getAttribute("aria-label")) !== title) throw new Error("a tag's aria-label is not its title");
+        // What does not fit on the line is listed by "+N", by keyboard too.
+        const more = page.locator('main [data-line="US West"] [data-unlock-more]');
+        if (await more.count()) {
+          await more.focus();
+          await page.keyboard.press("Enter");
+          const all = page.locator("[role=dialog] [data-unlock-all]");
+          await all.first().waitFor();
+          if ((await all.count()) !== (await page.locator('main [data-line="US West"] [data-unlock-tag]').count())) throw new Error("+N does not list every result");
+          await page.keyboard.press("Escape");
+          if (await all.count()) throw new Error("Esc leaves the service list open");
+        }
         await page.locator('main [data-line="Smoke unchecked"]').waitFor();
         if (await page.locator('main [data-line="Smoke unchecked"] [data-unlock-tags]').count()) throw new Error("a line never checked has tags");
 

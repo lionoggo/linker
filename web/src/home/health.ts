@@ -6,7 +6,7 @@ import type { Lang } from "../i18n";
 import { placeOf, qualityOf } from "../region";
 import { currentNode, mainGroup } from "../simple";
 
-export type Health = "loading" | "noLines" | "off" | "paused" | "offline" | "down" | "bypass" | "wifi" | "unsteady" | "slow" | "ok";
+export type Health = "loading" | "noLines" | "off" | "paused" | "offline" | "down" | "bypass" | "local" | "unsteady" | "slow" | "ok";
 
 export interface HealthInput {
   status?: Status;
@@ -40,7 +40,7 @@ export function healthOf({ status, delays, diagnosis, server, dismissed }: Healt
   const delay = node ? delays[node] : undefined;
   if (lineDown(node, delay, diagnosis)) return "down";
   if (server === false && !dismissed && !status.tun && status.system_proxy?.enabled === false) return "bypass";
-  if (diagnosis?.local.bad) return "wifi";
+  if (diagnosis?.local.bad) return "local";
   if (node && node !== "DIRECT") {
     if (diagnosis?.line?.bad && diagnosis.node === node && !goneProbe(diagnosis.line)) return "unsteady";
     if (qualityOf(delay?.ms, delay?.error) === "slow") return "slow";
@@ -48,12 +48,14 @@ export function healthOf({ status, delays, diagnosis, server, dismissed }: Healt
   return "ok";
 }
 
-// The daemon's limits for a bad link to the router
-// (internal/daemon/diagnose.go), to say which of them it was.
+// The daemon's limits for a bad result without the line
+// (internal/daemon/diagnose.go), to say which of them it was. The check
+// dials public DNS servers directly, so Wi-Fi, the cable, the router and
+// the broadband are all in it.
 const LOCAL_LOSS_PCT = 20;
 const LOCAL_JITTER_MS = 60;
 
-export function wifiCause(p: Probe): "loss" | "jitter" | "slow" {
+export function localCause(p: Probe): "loss" | "jitter" | "slow" {
   if (p.samples > 0 && p.lost * 100 >= LOCAL_LOSS_PCT * p.samples) return "loss";
   return (p.jitter_ms ?? 0) > LOCAL_JITTER_MS ? "jitter" : "slow";
 }

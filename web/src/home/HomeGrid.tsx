@@ -124,7 +124,7 @@ export function HomeGrid() {
         {/* The page's title, as on the other pages, with Customize beside it. */}
         <div className="drag shrink-0">
           <div className="mx-auto flex w-full max-w-[1040px] items-end justify-between gap-4 px-8 pb-5 pt-10">
-            <h1 className="truncate text-[24px] font-semibold tracking-tight">{t("nav.overview")}</h1>
+            <h1 className="truncate text-[18px] font-semibold tracking-tight">{t("nav.overview")}</h1>
             {!editing && (
               <button className="no-drag flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2 text-[12px] text-muted transition-colors hover:bg-fg/[0.05] hover:text-fg" onClick={() => setDraft(layout)}>
                 <LayoutDashboard size={13} /> {t("homecard.edit.start")}

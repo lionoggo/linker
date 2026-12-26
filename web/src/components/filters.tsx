@@ -114,7 +114,7 @@ function WrapChips({
         </Chip>
       ))}
       {options.length > max && (
-        <button className="h-7 px-2 text-[12.5px] text-accent2 hover:underline" onClick={() => setOpen((v) => !v)}>
+        <button className="h-7 px-2 text-[12px] text-accent2 hover:underline" onClick={() => setOpen((v) => !v)}>
           {open ? t("loc.fewer") : t("loc.moreRegions", { n: options.length - max })}
         </button>
       )}
@@ -182,10 +182,10 @@ function FitChips({
           {head.map((o) => (
             <span key={o.key} className={chipClass(false)}>
               <span className="flex min-w-0 items-center gap-1.5 truncate">{o.label}</span>
-              {o.count !== undefined && <span className="shrink-0 text-[11.5px] tabular-nums">{o.count}</span>}
+              {o.count !== undefined && <span className="shrink-0 text-[11px] tabular-nums">{o.count}</span>}
             </span>
           ))}
-          <span className="h-7 whitespace-nowrap px-2 text-[12.5px]">{t("loc.moreRegions", { n: 99 })}</span>
+          <span className="h-7 whitespace-nowrap px-2 text-[12px]">{t("loc.moreRegions", { n: 99 })}</span>
         </div>
       </div>
       <Chip on={value === "all"} onClick={() => onChange("all")}>
@@ -200,7 +200,7 @@ function FitChips({
         <div className="relative shrink-0" ref={more.wrapRef} onBlur={more.onBlur}>
           <button
             ref={more.buttonRef}
-            className={`h-7 whitespace-nowrap rounded-full px-2 text-[12.5px] ${chosen && rest.includes(chosen) ? "bg-accent/[0.12] font-medium text-fg" : "text-accent2 hover:underline"}`}
+            className={`h-7 whitespace-nowrap rounded-full px-2 text-[12px] ${chosen && rest.includes(chosen) ? "bg-accent/[0.12] font-medium text-fg" : "text-accent2 hover:underline"}`}
             title={chosen && rest.includes(chosen) ? chosen.title : undefined}
             aria-expanded={more.open}
             aria-haspopup="dialog"
@@ -236,7 +236,7 @@ function FitChips({
 }
 
 const chipClass = (on: boolean) =>
-  `flex h-7 min-w-0 max-w-[16rem] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-3 text-[12.5px] transition-colors ${
+  `flex h-7 min-w-0 max-w-[16rem] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-3 text-[12px] transition-colors ${
     on ? "border-accent bg-accent/[0.12] font-medium text-fg" : "border-line text-muted hover:border-fg/20 hover:text-fg"
   }`;
 
@@ -244,7 +244,7 @@ export function Chip({ on, onClick, count, title, children }: { on: boolean; onC
   return (
     <button type="button" aria-pressed={on} title={title} onClick={onClick} className={chipClass(on)}>
       <span className="flex min-w-0 items-center gap-1.5 truncate">{children}</span>
-      {count !== undefined && <span className="shrink-0 tabular-nums text-[11.5px] opacity-70">{count}</span>}
+      {count !== undefined && <span className="shrink-0 tabular-nums text-[11px]">{count}</span>}
     </button>
   );
 }
@@ -416,7 +416,7 @@ export function FilterPopover({ count: n, children }: { count: number; children:
     <div className="relative shrink-0" ref={p.wrapRef} onBlur={p.onBlur}>
       <button
         ref={p.buttonRef}
-        className={`btn-ghost h-8 whitespace-nowrap px-2.5 text-[12.5px] ${n ? "border-accent text-fg" : ""}`}
+        className={`btn-ghost h-8 whitespace-nowrap px-2.5 text-[12px] ${n ? "border-accent text-fg" : ""}`}
         aria-expanded={p.open}
         aria-haspopup="dialog"
         onClick={p.toggle}

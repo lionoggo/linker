@@ -5,12 +5,13 @@
 :root {
   /* Black, white and grey, with one accent colour (Settings → Appearance,
      data-accent on <html>). Greys are neutral: no warm or blue tint. */
-  --bg: 246 246 247;
+  --bg: 255 255 255;
   --panel: 255 255 255;
-  --sidebar: 239 239 241;
-  --line: 226 226 230;
+  --raised: 255 255 255; /* dialogs, menus and popovers */
+  --sidebar: 238 238 240;
+  --line: 229 229 233;
   --fg: 18 18 20;
-  --muted: 113 113 122;
+  --muted: 92 92 100;
   --soft: 161 161 170;   /* neutral highlight; used at low opacity */
   --good: 45 112 73;
   --warn: 135 91 18;
@@ -36,12 +37,13 @@
    the user picked dark. Settings → Appearance sets data-theme on <html>. */
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
-    --bg: 10 10 11;
-    --panel: 22 22 24;
-    --sidebar: 15 15 17;
-    --line: 40 40 44;
+    --bg: 26 26 28;
+    --panel: 26 26 28;
+    --raised: 36 36 40;
+    --sidebar: 17 17 19;
+    --line: 50 50 55;
     --fg: 236 236 238;
-    --muted: 142 142 150;
+    --muted: 164 164 172;
     --soft: 90 90 98;
     --good: 132 186 150;
     --warn: 218 182 118;
@@ -56,12 +58,13 @@
 }
 
 :root[data-theme="dark"] {
-  --bg: 10 10 11;
-  --panel: 22 22 24;
-  --sidebar: 15 15 17;
-  --line: 40 40 44;
+  --bg: 26 26 28;
+  --panel: 26 26 28;
+  --raised: 36 36 40;
+  --sidebar: 17 17 19;
+  --line: 50 50 55;
   --fg: 236 236 238;
-  --muted: 142 142 150;
+  --muted: 164 164 172;
   --soft: 90 90 98;
   --good: 132 186 150;
   --warn: 218 182 118;
@@ -157,12 +160,10 @@ select,
 }
 
 @layer components {
+  /* A hairline edge instead of a heavy shadow: the page and a card share
+     their colour, so the edge is what sets a card apart. */
   .card {
-    @apply bg-panel rounded-2xl shadow-card;
-  }
-  /* The Overview's cards: a hairline edge instead of a shadow. */
-  .home-grid > .card {
-    @apply rounded-[11px] border border-line/60;
+    @apply bg-panel rounded-[11px] border border-line;
     box-shadow: 0 1px 2px rgb(0 0 0 / 0.05);
   }
   .btn {
@@ -181,11 +182,17 @@ select,
     @apply inline-flex items-center justify-center rounded-md w-7 h-7 text-muted hover:text-fg hover:bg-fg/5;
   }
   .field {
-    @apply h-8 rounded-lg border border-line bg-panel px-3 text-[13px] outline-none focus:border-accent focus:ring-2 focus:ring-accent/20 placeholder:text-muted/70;
+    @apply h-8 rounded-lg border border-line bg-panel px-3 text-[13px] outline-none focus:border-accent focus:ring-2 focus:ring-accent/20 placeholder:text-muted/80;
   }
   .label {
     @apply text-[11px] font-semibold uppercase tracking-wide text-muted;
   }
+}
+
+/* What floats over the page sits one step above it (only dark differs). */
+[role="dialog"],
+[role="menu"] {
+  --panel: var(--raised);
 }
 
 /* Flags keep their shapes but not their loud colours, so they sit quietly

@@ -113,14 +113,14 @@ export default function GroupsTab({ tabs }: { tabs: ReactNode }) {
 
   return (
     <>
-      <PageHeader title={t("loc.title")} subtitle={t("ln.subtitle")}>
+      <PageHeader full title={t("loc.title")} subtitle={t("ln.subtitle")}>
         <button className="btn-primary" onClick={() => setDialog({})} data-new-group>
           <Plus size={14} /> {t("ln.newGroup")}
         </button>
       </PageHeader>
       <div className="flex-1 space-y-4 overflow-y-auto overflow-x-hidden px-10 pb-10">
         {tabs}
-        <p className="max-w-[62ch] text-[12.5px] leading-relaxed text-muted">{t("ln.groupsIntro")}</p>
+        <p className="max-w-[62ch] text-[12px] leading-relaxed text-muted">{t("ln.groupsIntro")}</p>
         {groups.length === 0 && (
           <Empty icon={<Layers size={28} />} title={t("pol.empty")}>
             {t("pol.emptyBody")}
@@ -143,7 +143,7 @@ export default function GroupsTab({ tabs }: { tabs: ReactNode }) {
                 >
                   <Flag code={cc} size={18} />
                   <span className="min-w-0 flex-1">
-                    <span className="block truncate text-[13.5px] font-medium">{countryName(cc, lang)}</span>
+                    <span className="block truncate text-[13px] font-medium">{countryName(cc, lang)}</span>
                     <span className="block truncate text-[12px] text-muted">{t("ln.regionLines", { n })}</span>
                   </span>
                   <span className="flex shrink-0 items-center gap-1 text-[12px] text-accent2">
@@ -492,7 +492,7 @@ function GroupDialog({ edit, nodes, onClose, onDone }: { edit?: GroupState; node
     <label key={m} className="flex cursor-pointer items-center gap-2.5 rounded-md px-2 py-1.5 text-[13px] hover:bg-fg/[0.04]">
       <input type="checkbox" checked={picked.includes(m)} onChange={() => flip(m)} />
       <span className="min-w-0 flex-1 truncate">{label}</span>
-      {hint && <span className="shrink-0 text-[11.5px] text-muted">{hint}</span>}
+      {hint && <span className="shrink-0 text-[11px] text-muted">{hint}</span>}
     </label>
   );
   return (
@@ -513,7 +513,7 @@ function GroupDialog({ edit, nodes, onClose, onDone }: { edit?: GroupState; node
     >
       <div className="space-y-3">
         <label className="block">
-          <span className="mb-1 block text-[12.5px] text-muted">{t("ln.groupName")}</span>
+          <span className="mb-1 block text-[12px] text-muted">{t("ln.groupName")}</span>
           <input
             className="field h-9 w-full px-2.5 text-[14px]"
             value={name}
@@ -524,7 +524,7 @@ function GroupDialog({ edit, nodes, onClose, onDone }: { edit?: GroupState; node
           />
         </label>
         <div>
-          <span className="mb-1 block text-[12.5px] text-muted">{t("ln.groupType")}</span>
+          <span className="mb-1 block text-[12px] text-muted">{t("ln.groupType")}</span>
           <div className="flex flex-wrap gap-4 text-[13px]">
             {(
               [
@@ -540,12 +540,12 @@ function GroupDialog({ edit, nodes, onClose, onDone }: { edit?: GroupState; node
           </div>
         </div>
         <div>
-          <span className="mb-1 block text-[12.5px] text-muted">{t("ln.members")}</span>
+          <span className="mb-1 block text-[12px] text-muted">{t("ln.members")}</span>
           <input className="field mb-2 h-8 w-full px-2.5 text-[13px]" value={q} onChange={(e) => setQ(e.target.value)} placeholder={t("ln.viaSearch")} aria-label={t("ln.viaSearch")} />
           <div className="max-h-[42vh] overflow-y-auto rounded-lg border border-line p-1">
             {bySource.map(([src, list]) => (
               <div key={src}>
-                <div className="px-2 pb-1 pt-2 text-[11.5px] font-medium text-muted">{src === "profile" ? t("loc.manual") : src.replace(/^subscription:/, "")}</div>
+                <div className="px-2 pb-1 pt-2 text-[11px] font-medium text-muted">{src === "profile" ? t("loc.manual") : src.replace(/^subscription:/, "")}</div>
                 {list.map((n) => {
                   const p = placeOf(n.name, lang, regions[n.name]?.country, regions[n.name]?.city);
                   return row(
@@ -561,7 +561,7 @@ function GroupDialog({ edit, nodes, onClose, onDone }: { edit?: GroupState; node
             ))}
             {!needle && (
               <div>
-                <div className="px-2 pb-1 pt-2 text-[11.5px] font-medium text-muted">{t("ln.groupsAndDirect")}</div>
+                <div className="px-2 pb-1 pt-2 text-[11px] font-medium text-muted">{t("ln.groupsAndDirect")}</div>
                 {row("DIRECT", t("pol.viaDirect"))}
                 {otherGroups.map((g) => row(g, g, t("pol.group")))}
               </div>

@@ -1174,8 +1174,9 @@ type Probe struct {
 	Bad      bool   `json:"bad"`                 // unstable by Linker's thresholds
 }
 
-// Diagnosis is POST /v1/diagnose: is the slowness the local network
-// (Wi-Fi, mobile data) or the node?
+// Diagnosis is POST /v1/diagnose: is the slowness this computer's own
+// connection (measured without the node: Wi-Fi, cable, router, broadband
+// or mobile data together) or the node?
 //
 // Verdict is "ok", "local" (this computer's own network is unstable:
 // switching nodes will not help), "line" (the local network is fine, the

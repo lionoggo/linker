@@ -48,7 +48,7 @@ function Location({ editing }: CardProps) {
   // Switching does not help when the trouble is the link to the router.
   // Nor do lines of a used-up or expired subscription. Until both lists
   // are read, which those are is not known.
-  const others = health.kind === "wifi" || !nodes || !subs ? [] : suggestLines(status, delays, regions, lang, (n) => !spentPlan(n, nodes.nodes, subs));
+  const others = health.kind === "local" || !nodes || !subs ? [] : suggestLines(status, delays, regions, lang, (n) => !spentPlan(n, nodes.nodes, subs));
   const use = async (name: string) => {
     if (!group) return;
     setSwitching(name);

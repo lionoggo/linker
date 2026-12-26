@@ -52,7 +52,7 @@ The Connection card's headline and the status at the foot of the sidebar come
 from one function (`web/src/home/health.ts`), so they always agree. When
 several apply, the first of these wins: no lines yet, off, direct mode, no
 internet, line not reachable, browsers skip Linker (system proxy and enhanced
-mode both off), weak Wi-Fi, line unsteady, line slow, connected.
+mode both off), local network unsteady, line unsteady, line slow, connected.
 
 The network check behind it runs while the Connection card or the Network
 check card is shown, every 90 seconds, once however many ask, and again when

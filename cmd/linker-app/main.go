@@ -242,7 +242,7 @@ func run() error {
 		MinWidth:         860,
 		MinHeight:        560,
 		URL:              "/",
-		BackgroundColour: application.NewRGB(246, 246, 248),
+		BackgroundColour: application.NewRGB(255, 255, 255),
 		Mac: application.MacWindow{
 			TitleBar:                application.MacTitleBarHiddenInset,
 			InvisibleTitleBarHeight: 44,

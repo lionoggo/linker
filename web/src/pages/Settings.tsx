@@ -119,17 +119,19 @@ function NotificationSettings() {
     }
   };
   return (
-    <section className="card overflow-hidden" aria-label={t("set.notes")}>
-      <div className="border-b border-line px-5 py-2.5">
-        <div className="label">{t("set.notes")}</div>
-        <div className="mt-0.5 text-[12px] text-muted">{t("set.notes.hint")}</div>
-      </div>
+    <section aria-label={t("set.notes")}>
+          <div className="px-1 pb-1.5">
+            <h2 className="label">{t("set.notes")}</h2>
+            <p className="mt-0.5 text-[12px] text-muted">{t("set.notes.hint")}</p>
+          </div>
+          <div className="card overflow-hidden">
       {noteKinds.map((k) => (
         <Row key={k} title={t(`set.note.${k}`)} hint={t(`set.note.${k}.hint`)}>
           <Switch label={t(`set.note.${k}`)} on={!!on?.[k]} disabled={!on || busy} onChange={(v) => set(k, v)} />
         </Row>
       ))}
-    </section>
+    </div>
+        </section>
   );
 }
 
@@ -207,7 +209,7 @@ export default function Settings() {
   if (!s)
     return (
       <>
-        <PageHeader title={t("set.title")} subtitle={t("set.subtitle")} />
+        <PageHeader full title={t("set.title")} subtitle={t("set.subtitle")} />
         <div className="flex-1 px-10 pb-10">
           <PageLoad error={loadError} onRetry={load} />
         </div>
@@ -263,7 +265,7 @@ export default function Settings() {
 
   return (
     <>
-      <PageHeader title={t("set.title")} subtitle={t("set.subtitle")} />
+      <PageHeader full title={t("set.title")} subtitle={t("set.subtitle")} />
       <div className="flex-1 space-y-4 overflow-y-auto px-10 pb-10">
         {status?.features?.tailscale === true && <TailscaleSettings preserve={!!s.tun_preserve_tailscale} settingsBusy={busy} onChanged={() => { void load(); refresh(); }} />}
         {web && (
@@ -299,8 +301,9 @@ export default function Settings() {
             </button>
           </Row>
         </section>
-        <section className="card overflow-hidden">
-          <div className="label border-b border-line px-5 py-2.5">{t("set.general")}</div>
+        <section>
+          <h2 className="label px-1 pb-1.5">{t("set.general")}</h2>
+          <div className="card overflow-hidden">
           <UpdateRow />
           <Row title={t("set.lang")} hint={t("set.lang.hint")}>
             <Segmented<LangPref>
@@ -384,11 +387,11 @@ export default function Settings() {
           {s.quick_links_trusted !== undefined && (
             <Row title={t("link.settings")} hint={t("link.settingsHint")}>
               {s.quick_links_trusted.length === 0 ? (
-                <span className="text-[12.5px] text-muted">{t("link.none")}</span>
+                <span className="text-[12px] text-muted">{t("link.none")}</span>
               ) : (
                 <div className="flex flex-col items-end gap-1.5">
                   {s.quick_links_trusted.map((k) => (
-                    <div key={k} className="flex items-center gap-2 text-[12.5px]">
+                    <div key={k} className="flex items-center gap-2 text-[12px]">
                       <span>{t(`link.kind.${k}` as "link.kind.mode")}</span>
                       <button
                         className="btn-ghost h-7 px-2.5 text-[12px]"
@@ -446,13 +449,15 @@ export default function Settings() {
           >
             <Switch label={t("set.lan")} on={s.allow_lan} disabled={busy} onChange={(v) => save({ allow_lan: v })} />
           </Row>
+        </div>
         </section>
 
         <NetworkPolicies />
 
         <NotificationSettings />
-        <section className="card overflow-hidden">
-          <div className="label border-b border-line px-5 py-2.5">{t("set.network")}</div>
+        <section>
+          <h2 className="label px-1 pb-1.5">{t("set.network")}</h2>
+          <div className="card overflow-hidden">
           <Row title={t("set.listen")} hint={t("set.listen.hint")}>
             <Field value={s.listen} label={t("set.listen")} onCommit={(v) => save({ listen: v })} />
           </Row>
@@ -462,10 +467,12 @@ export default function Settings() {
           <Row title={t("set.test")} hint={t("set.test.hint")}>
             <Field value={s.test_url} width="w-72" label={t("set.test")} onCommit={(v) => save({ test_url: v })} />
           </Row>
+        </div>
         </section>
 
-        <section className="card overflow-hidden">
-          <div className="label border-b border-line px-5 py-2.5">{t("set.dnsSection")}</div>
+        <section>
+          <h2 className="label px-1 pb-1.5">{t("set.dnsSection")}</h2>
+          <div className="card overflow-hidden">
           <Row title={t("set.dnsRemote")} hint={t("set.dnsRemote.hint")}>
             <Field value={list(s.dns_remote)} width="w-72" label={t("set.dnsRemote")} onCommit={(v) => save({ dns_remote: parse(v) })} />
           </Row>
@@ -476,6 +483,7 @@ export default function Settings() {
           <DnsResolverList s={s} save={save} busy={busy} />
           <DnsPolicyList s={s} save={save} busy={busy} />
           <DnsLookup />
+        </div>
         </section>
 
         <details className="card overflow-hidden" data-advanced-network>
