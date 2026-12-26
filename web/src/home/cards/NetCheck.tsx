@@ -20,6 +20,9 @@ function NetCheck({ editing }: CardProps) {
   const node = currentNode(status);
   const d0 = node ? delays[node] : undefined;
   const lineDown = on && status?.mode !== "direct" && node !== "DIRECT" && qualityOf(d0?.ms, d0?.error) === "down";
+  // The network's own DNS server (DHCP) not answering: direct lookups go to
+  // public servers meanwhile, said here so it can be traced.
+  const dnsDown = on && status?.direct_dns?.failing ? status.direct_dns : undefined;
   const [d, setD] = useState<Diagnosis | undefined>(lastCheck);
   const [busy, setBusy] = useState(false);
   const run = useCallback(async () => {
@@ -89,6 +92,15 @@ function NetCheck({ editing }: CardProps) {
         </div>
       ) : (
         <p className="mt-1.5 text-[11.5px] leading-snug text-muted">{t("net.body")}</p>
+      )}
+      {dnsDown && (
+        <div className="mt-1.5 text-[11.5px] text-muted" title={t("net.dnsDownHint", { fallback: dnsDown.fallbacks[0] })} data-dns-down>
+          <div className="flex items-baseline justify-between gap-2">
+            <span className="truncate">{t("net.dns")}</span>
+            <span className="shrink-0 text-warn">{t("net.noReply")}</span>
+          </div>
+          <div className="truncate text-[10.5px]">{t("net.dnsDown", { servers: dnsDown.fallbacks.join(", ") })}</div>
+        </div>
       )}
     </>
   );

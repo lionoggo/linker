@@ -11,6 +11,7 @@ import { reasonText } from "../../errors";
 import { Spark } from "../../components/Spark";
 import { Flag } from "../../components/Flag";
 import { lastMode } from "../lastMode";
+import { StatusChips } from "../StatusChips";
 import type { CardProps, HomeCardDef } from "../types";
 
 // Connection: on or off, through which place, how good the line is, the
@@ -102,21 +103,21 @@ function Connection({ size }: CardProps) {
               </button>
             )}
           </h2>
-          <p className={`mt-0.5 flex items-center text-[13px] text-muted ${narrow ? "flex-wrap gap-x-1.5" : "gap-1.5"}`}>
+          <p className={`mt-0.5 flex items-center text-[13px] text-muted ${narrow || !on ? "flex-wrap gap-x-1.5" : "gap-1.5"}`}>
             {active && place && <Flag code={place.code} size={15} />}
-            <span className="truncate">
-              {paused
-                ? t("home.pausedBodyMode")
-                : on
-                ? direct
-                  ? t("home.usingDirect")
-                  : place
-                  ? t("home.using", { place: isAuto ? t("home.autoPlace", { place: place.place }) : place.place })
-                  : t("home.usingUnknown")
-                : startError
-                ? ""
-                : t("home.tapToConnect")}
-            </span>
+            {(on || !startError) && (
+              <span className="truncate">
+                {paused
+                  ? t("home.pausedBodyMode")
+                  : on
+                  ? direct
+                    ? t("home.usingDirect")
+                    : place
+                    ? t("home.using", { place: isAuto ? t("home.autoPlace", { place: place.place }) : place.place })
+                    : t("home.usingUnknown")
+                  : t("home.tapToConnect")}
+              </span>
+            )}
             {active && !direct && (
               <span className={`shrink-0 font-medium ${qualityTone}`}>
                 · {qualityText}
@@ -134,6 +135,14 @@ function Connection({ size }: CardProps) {
                 {startError.hint && !freeListen && <span className="ml-1 text-muted">{startError.hint}</span>}
               </span>
             )}
+            {!on && issue?.reason === "port_in_use" && issue.holder_pid ? (
+              <span className="min-w-0" data-port-holder>
+                ·{" "}
+                {issue.holder_linker
+                  ? t("home.portHolderLinker", { pid: issue.holder_pid })
+                  : t("home.portHolder", { name: issue.holder_name || "?", pid: issue.holder_pid })}
+              </span>
+            ) : null}
             {!on && freeListen && (
               <button className="btn-ghost ml-1 h-7 shrink-0 px-2.5 text-[12px]" disabled={busy} onClick={useFreePort}>
                 {t("home.useFreePort", { port: freeListen.split(":").pop() ?? freeListen })}
@@ -158,11 +167,14 @@ function Connection({ size }: CardProps) {
       </div>
       <div className="mt-3">
         <Spark history={on ? traffic?.history ?? [] : []} height={56} id="home-spark" />
-        <div className="flex items-center justify-end gap-3 text-[10.5px] text-muted">
-          {on && traffic ? <span>{t("home.conns", { n: traffic.connections })}</span> : null}
-          <button className="flex items-center text-accent2 hover:underline" onClick={() => goTo("stats")}>
-            {t("home.usage")} <ChevronRight size={12} />
-          </button>
+        <div className={`mt-1.5 flex justify-between gap-x-3 gap-y-1.5 text-[10.5px] text-muted ${narrow ? "flex-col" : "items-start"}`}>
+          <StatusChips />
+          <div className="ml-auto flex shrink-0 items-center gap-3 pt-0.5">
+            {on && traffic ? <span>{t("home.conns", { n: traffic.connections })}</span> : null}
+            <button className="flex items-center text-accent2 hover:underline" onClick={() => goTo("stats")}>
+              {t("home.usage")} <ChevronRight size={12} />
+            </button>
+          </div>
         </div>
       </div>
     </>

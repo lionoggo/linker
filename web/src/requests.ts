@@ -72,3 +72,89 @@ export function collapseRequests(rs: Request[]): Request[] {
   }
   return out;
 }
+
+// ListRow is one row of the Requests page: a request, or a run of repeats
+// with the newest of them in r. key stays the same while the run grows
+// (new repeats come in front), so the row keeps its place and focus.
+export interface ListRow {
+  r: Request;
+  key: string;
+}
+
+export interface RowList {
+  rows: ListRow[];
+  at: Map<string, number>; // request id -> its row, also for folded ones
+}
+
+export function listRows(rs: Request[], fold: boolean): RowList {
+  const rows: ListRow[] = [];
+  const at = new Map<string, number>();
+  let i = 0;
+  for (const r of fold ? collapseRequests(rs) : rs) {
+    const n = fold ? r.count ?? 1 : 1;
+    for (const x of rs.slice(i, i + n)) at.set(x.id, rows.length);
+    i += n;
+    rows.push({ r, key: rs[i - 1].id });
+  }
+  return { rows, at };
+}
+
+// Rows drawn above and below those in view, for scrolling and Tab.
+export const SPARE = 10;
+
+// drawnFrom is the first row to draw with the list scrolled to top: in
+// steps of 5, so that not every pixel scrolled draws the list anew.
+export function drawnFrom(top: number, rowHeight: number): number {
+  const first = Math.floor(top / rowHeight);
+  return Math.max(0, first - (first % 5) - SPARE);
+}
+
+// drawnRows is the part of n rows to draw: from, moved up at the end of the
+// list so that the window is full, and enough for a window with room for fit.
+export function drawnRows(from: number, fit: number, n: number): [number, number] {
+  const start = Math.min(from, Math.max(0, n - fit));
+  return [start, Math.min(n, start + fit + 5 + 2 * SPARE)];
+}
+
+// rowShift is how many rows the ones being read moved down from one list to
+// the next: by the first of keep that is in both; 0 when none is.
+export function rowShift(was: ListRow[], now: ListRow[], keep: (string | undefined)[]): number {
+  const next = new Map(now.map((x, i) => [x.key, i]));
+  const key = keep.find((k) => k !== undefined && next.has(k));
+  const before = key === undefined ? -1 : was.findIndex((x) => x.key === key);
+  return before < 0 ? 0 : next.get(key!)! - before;
+}
+
+// AppTotal is one app of the By app view ("" for an unknown one).
+export interface AppTotal {
+  app: string;
+  active: number;
+  requests: number;
+  up: number;
+  down: number;
+  upBps: number;
+  downBps: number;
+}
+
+// appTotals sums requests by app: open connections, live speed (the open
+// ones' speeds added up) and bytes. Sorted by speed (then open connections,
+// then bytes) or by bytes, as GET /v1/requests/apps does.
+export function appTotals(rs: Request[], sort: "speed" | "total"): AppTotal[] {
+  const by = new Map<string, AppTotal>();
+  for (const r of rs) {
+    const app = r.app ?? "";
+    let a = by.get(app);
+    if (!a) by.set(app, (a = { app, active: 0, requests: 0, up: 0, down: 0, upBps: 0, downBps: 0 }));
+    a.requests++;
+    a.up += r.upload;
+    a.down += r.download;
+    if (r.active) {
+      a.active++;
+      a.upBps += r.up_bps ?? 0;
+      a.downBps += r.down_bps ?? 0;
+    }
+  }
+  const total = (a: AppTotal) => a.up + a.down;
+  const now = (a: AppTotal) => a.upBps + a.downBps;
+  return [...by.values()].sort((a, b) => (sort === "total" ? total(b) - total(a) || now(b) - now(a) : now(b) - now(a) || b.active - a.active || total(b) - total(a)));
+}

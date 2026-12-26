@@ -138,8 +138,12 @@ export function PageHeader({ title, subtitle, children }: { title: string; subti
 // of these by keyboard or touch). `disabled` is for the obvious cases.
 export function ReasonButton({ off, title, onClick, children, ...rest }: { off?: string } & ButtonHTMLAttributes<HTMLButtonElement>) {
   const id = useId();
+  // The note starts at the button's left edge; where its widest form (16rem)
+  // would pass the window's right edge there, it ends at the right one.
+  const [end, setEnd] = useState(false);
+  const place = (e: { currentTarget: HTMLElement }) => setEnd(e.currentTarget.getBoundingClientRect().left + 256 > window.innerWidth - 12);
   return (
-    <span className="group/off relative inline-flex shrink-0">
+    <span className="group/off relative inline-flex shrink-0" onPointerEnter={off ? place : undefined} onFocus={off ? place : undefined}>
       <button
         {...rest}
         title={off ? undefined : title}
@@ -154,7 +158,7 @@ export function ReasonButton({ off, title, onClick, children, ...rest }: { off?:
         <span
           id={id}
           role="tooltip"
-          className="pointer-events-none absolute start-0 top-full z-20 mt-1.5 floating hidden w-max max-w-[16rem] rounded-lg px-3 py-2 text-[12px] leading-relaxed text-fg group-focus-within/off:block group-hover/off:block"
+          className={`pointer-events-none absolute ${end ? "end-0" : "start-0"} top-full z-20 mt-1.5 floating hidden w-max max-w-[16rem] rounded-lg px-3 py-2 text-[12px] leading-relaxed text-fg group-focus-within/off:block group-hover/off:block`}
         >
           {off}
         </span>

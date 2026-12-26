@@ -2,13 +2,14 @@
 // request holds, beside the list, or floating over its right side in a
 // narrow window (no scrim, the list stays usable).
 import { forwardRef, type ReactNode } from "react";
-import { ArrowRight, X } from "lucide-react";
-import { type Request, type RuleList } from "../api";
+import { ArrowRight, Sparkles, X } from "lucide-react";
+import { api, type Request, type RuleList } from "../api";
 import { useT, type T } from "../i18n";
 import { bytes } from "../format";
 import { connFailure } from "../errors";
 import { inspectRequestRule } from "../rule-navigation";
-import { ago } from "./ui";
+import { askAssistant } from "./Assistant";
+import { ago, usePoll } from "./ui";
 
 export const stateOf = (r: Request): "active" | "closed" | "failed" => (r.error ? "failed" : r.active ? "active" : "closed");
 export const lineOf = (r: Request) => r.chain[r.chain.length - 1] ?? "";
@@ -112,6 +113,8 @@ interface Props {
 
 export const RequestPanel = forwardRef<HTMLDivElement, Props>(function RequestPanel({ r, rules, running, appLabel, device, floating, onClose, onDisconnect }, ref) {
   const { t } = useT();
+  // Offered only when the assistant can answer: on, with a key and a model.
+  const canAsk = !!usePoll(api.assistant, 60000).data?.ready;
   const same = !!r.rule_revision && r.rule_revision === rules?.revision;
   const canEdit = same && r.rule_index !== undefined && !!rules?.rules[r.rule_index];
   const canSource = same && !!r.layer;
@@ -227,6 +230,15 @@ export const RequestPanel = forwardRef<HTMLDivElement, Props>(function RequestPa
         </Section>
       </div>
       <footer className="flex flex-wrap justify-end gap-2 border-t border-line px-3 py-2">
+        {canAsk && (
+          <button
+            className="btn-ghost whitespace-nowrap"
+            onClick={() => askAssistant(t("asst.askRequest", { app: appLabel, host: r.host || r.dest_ip || "—", rule: ruleText(r, rules, t), route: r.chain.map((n) => lineName(n, t)).join(" → ") || "—" }))}
+            data-request-ask
+          >
+            <Sparkles size={13} /> {t("asst.ask")}
+          </button>
+        )}
         {r.active && running && (
           <button className="btn-ghost whitespace-nowrap" onClick={onDisconnect}>
             {t("req.close")}

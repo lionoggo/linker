@@ -32,6 +32,12 @@ const saveConv = (id: string) => {
 let pendingPrefill = "";
 export function askAssistant(text: string) {
   pendingPrefill = text;
+  // The page remembers its tab (pages/Agents.tsx): this is for the chat.
+  try {
+    localStorage.setItem("linker.assistant.tab", "chat");
+  } catch {
+    // without storage the page opens on the chat anyway
+  }
   window.dispatchEvent(new CustomEvent("linker-go", { detail: "agents" }));
   window.dispatchEvent(new CustomEvent("linker-assistant-prefill"));
 }

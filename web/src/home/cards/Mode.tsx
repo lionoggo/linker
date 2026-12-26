@@ -1,4 +1,5 @@
-import { SlidersHorizontal } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { Loader2, SlidersHorizontal } from "lucide-react";
 import { api } from "../../api";
 import { goTo, useApp } from "../../state";
 import { useT } from "../../i18n";
@@ -13,12 +14,34 @@ function Mode(_: CardProps) {
   const { server } = useHomeEnv();
   const { t } = useT();
   const toast = useToast();
+  // The mode being changed to: shown at once and until the status has it,
+  // since the answer comes before the next status and the old mode would
+  // flash in between.
+  const [want, setWant] = useState<string>();
+  const [answered, setAnswered] = useState(false);
+  const timer = useRef<ReturnType<typeof setTimeout>>();
+  const live = status?.mode;
+  useEffect(() => {
+    if (want && answered && live === want) setWant(undefined);
+  }, [live, want, answered]);
+  useEffect(() => () => clearTimeout(timer.current), []);
   if (!status) return null;
+  // One change at a time: Linker reloads for each (seconds in enhanced
+  // mode), so the control waits; the mode in effect is not sent again.
   const setMode = async (m: string) => {
+    if (want || m === status.mode) return;
+    clearTimeout(timer.current);
+    setAnswered(false);
+    setWant(m);
     try {
       await api.setMode(m);
+      setAnswered(true);
       refresh();
+      // Should the status never show it (a network policy sets the mode,
+      // say), the control is given back after a few seconds.
+      timer.current = setTimeout(() => setWant(undefined), 3000);
     } catch (e) {
+      setWant(undefined);
       toast.fail(e);
     }
   };
@@ -27,12 +50,15 @@ function Mode(_: CardProps) {
     { value: "global", label: t("home.mode.allShort"), body: t("home.mode.allBody") },
     { value: "direct", label: t("home.mode.pause"), body: t("home.mode.pauseBody") },
   ];
-  const mode = modes.find((m) => m.value === status.mode) ?? modes[0];
+  const mode = modes.find((m) => m.value === (want ?? status.mode)) ?? modes[0];
   return (
     <>
-      <div className="text-[12px] text-muted">{t("home.how")}</div>
-      <div className="mt-2.5 max-w-full overflow-hidden">
-        <Segmented compact value={mode.value} options={modes} onChange={setMode} />
+      <div className="flex items-center justify-between gap-2 text-[12px] text-muted">
+        {t("home.how")}
+        {want && <Loader2 size={14} className="shrink-0 animate-spin" aria-label={t("home.modeChanging")} data-mode-busy />}
+      </div>
+      <div className="mt-2.5 max-w-full overflow-hidden" data-mode-control>
+        <Segmented compact value={mode.value} options={modes} onChange={setMode} disabled={!!want} />
       </div>
       <p className="mt-2 text-[11.5px] leading-snug text-muted">{mode.body}</p>
       {status.network_policy && (

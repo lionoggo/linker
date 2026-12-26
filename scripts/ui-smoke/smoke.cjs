@@ -1453,7 +1453,7 @@ async function interactions(browser, base, api, shots) {
             const name = all[i];
             // The card is as wide as the page: at 1100 a long name may fit.
             const cut = r.text !== name;
-            if (width === 860 && !cut) throw new Error(`"${name}" is not cut at ${width}`);
+            if (width === 860 && i < names.length && !cut) throw new Error(`"${name}" is not cut at ${width}`);
             if (r.over > 0.5) throw new Error(`"${r.text}" is ${r.over}px too wide at ${width}`);
             if (cut && (!r.text.startsWith(name.slice(0, 3)) || !r.text.includes("…") || !r.text.endsWith(name.slice(-3)))) throw new Error(`"${name}" shows as "${r.text}" at ${width}`);
             if (r.title !== (cut ? name : "")) throw new Error(`the tooltip of "${name}" is "${r.title}"`);
@@ -1518,6 +1518,32 @@ async function interactions(browser, base, api, shots) {
         await until(async () => (await page.locator('main [data-status-chip="ipv6"]').innerText()).includes("Off"), "IPv6 Off on Home");
       } finally {
         await api("PATCH", "/v1/settings", { ipv6: before.ipv6 !== false });
+      }
+    });
+
+    await step(page, problems, shots, "Home: the system proxy chip says On only when the proxy set is Linker's own", async () => {
+      let owned = true;
+      const status = async (r) => {
+        const res = await r.fetch();
+        const json = { ...(await res.json()), running: true };
+        json.system_proxy = { ...json.system_proxy, enabled: true, owned };
+        return r.fulfill({ response: res, json });
+      };
+      await page.route("**/v1/status", status);
+      try {
+        for (const [own, says] of [[true, "On"], [false, "Off"]]) {
+          owned = own;
+          await go("home");
+          await page.reload();
+          const chip = page.locator('main [data-status-chip="sysproxy"]');
+          await chip.waitFor();
+          await sleep(300);
+          const value = (await chip.locator("span").last().innerText()).trim();
+          if (value !== says) throw new Error(`enabled, owned ${own}: the chip says "${value}", not ${says}`);
+        }
+      } finally {
+        await page.unroute("**/v1/status", status);
+        await page.reload();
       }
     });
 
@@ -2997,8 +3023,7 @@ async function interactions(browser, base, api, shots) {
         // Wheel first: until then the list keeps the line in use in view.
         await page.mouse.move(700, 500);
         await page.mouse.wheel(0, -200);
-        await scrollTo(0);
-        await until(async () => (await bar.getAttribute("data-stuck")) === null, "not stuck at the start");
+        await until(async () => ((await scrollTo(0)), await sleep(50), (await bar.getAttribute("data-stuck")) === null), "not stuck at the start");
         await scrollTo(3000);
         await until(async () => (await bar.getAttribute("data-stuck")) !== null, "stuck while the lines scroll under it");
         const gap = await bar.evaluate((el) => Math.abs(el.getBoundingClientRect().top - el.parentElement.getBoundingClientRect().top));
@@ -5942,7 +5967,9 @@ async function languageAndKeys(browser, base, api, shots) {
       try {
         await page.goto(`${base}/#settings`);
         await page.reload();
-        const line = page.locator("main [data-testid=helper-approval]");
+        // The enhanced mode row's own; the Tailscale section, which needs the
+        // Helper too, says it as well.
+        const line = page.locator('main [data-anchor="enhanced"] [data-testid=helper-approval]');
         await line.getByText("Login Items & Extensions", { exact: false }).waitFor({ timeout: 10000 });
         await line.scrollIntoViewIfNeeded();
         if (ALL_SHOTS) await page.screenshot({ path: path.join(shots, "helper-approval-settings.png") });
@@ -6326,7 +6353,7 @@ async function accentChecks(browser, base, api, shots) {
     const { ctx, page, problems } = await accentPage(browser, base, "light", 1100, {});
     await step(page, problems, shots, "accent: stays when another setting is changed right after it", async () => {
       const before = await api("GET", "/v1/settings");
-      const ipv6 = page.getByRole("switch", { name: "IPv6" });
+      const ipv6 = page.getByRole("switch", { name: "IPv6", exact: true });
       try {
         await page.locator('main [data-accent-choice="clay"]').click();
         await until(async () => (await api("GET", "/v1/status")).accent === "clay", "Linker to have clay", 3000);
