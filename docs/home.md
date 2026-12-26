@@ -28,17 +28,37 @@ front. Agents and scripts can read and set it too: `linker settings show`,
 `set_settings` (`home_layout`, `home_layout_reset`). See
 [HTTP API](api.md) (`home_layout`).
 
-| Card | id | Widths |
-| --- | --- | --- |
-| Connection: on or off, line, live speed | `connection` | full, two thirds, third |
-| Line in use | `location` | third, two thirds, full |
-| Mode (Rule, Global, Direct) and enhanced mode | `mode` | third, two thirds, full |
-| Network check | `netcheck` | third, two thirds, full |
-| At a glance: subscriptions, lines, countries, requests | `overview` | full, two thirds, third |
-| Plan usage | `plan` | full, two thirds, third |
-| Countries | `countries` | full, two thirds, third |
-| Fastest lines (fills the height left) | `fastest` | full, two thirds, third |
-| Performance: memory and CPU of Linker's processes, memory over the last hour, core restarts (not on the default page) | `performance` | third, two thirds, full |
+The page Linker ships with says whether it works and through which line, then
+mode, today's usage and the plan. The other cards are offered under **Add a
+card**. A page someone arranged keeps its cards, order and widths when the
+default changes.
+
+| Card | id | Widths | Default |
+| --- | --- | --- | --- |
+| Connection: whether it works, what to do when it does not, live speed | `connection` | full, two thirds, third | two thirds |
+| Line in use, its quality, faster lines to switch to | `location` | third, two thirds, full | third |
+| Mode (Rule, Global, Direct) and enhanced mode | `mode` | third, two thirds, full | third |
+| Today: data used and the top three apps | `today` | third, full | third |
+| Plan usage, up to three subscriptions | `plan` | full, two thirds, third | third |
+| Network check | `netcheck` | third, two thirds, full | |
+| At a glance: subscriptions, lines, countries, requests | `overview` | full, two thirds, third | |
+| Countries | `countries` | full, two thirds, third | |
+| Fastest lines (fills the height left) | `fastest` | full, two thirds, third | |
+| Performance: memory and CPU of Linker's processes, memory over the last hour, core restarts | `performance` | third, two thirds, full | |
+
+### The status
+
+The Connection card's headline and the status at the foot of the sidebar come
+from one function (`web/src/home/health.ts`), so they always agree. When
+several apply, the first of these wins: no lines yet, off, direct mode, no
+internet, line not reachable, browsers skip Linker (system proxy and enhanced
+mode both off), weak Wi-Fi, line unsteady, line slow, connected.
+
+The network check behind it runs while the Connection card or the Network
+check card is shown, every 90 seconds, once however many ask, and again when
+the line changes. Clicking the headline shows its numbers. **Don't remind me**
+beside the system proxy button is remembered by this app window or browser,
+until the system proxy is on again. A server's web page never warns about it.
 
 The performance card adds up the memory the system counts for Linker's own
 processes: the app (or the daemon) and, while enhanced mode runs the core
@@ -62,7 +82,7 @@ end and new ones wait, so this is how long such a change cuts the network.
 The same figures come from `linker performance show` (`--history` for the
 hour of memory) and `GET /v1/performance`.
 
-The first width is the card's default. Ids Linker does not know (written by a
+The first width listed in `sizes` is what a card gets when added. Ids Linker does not know (written by a
 newer Linker, or a card that was retired) are skipped, so an older and a newer
 app can share one layout.
 
@@ -75,7 +95,8 @@ Everything lives in `web/src/home`:
 | `types.ts` | `HomeCardDef`, the interface every card implements |
 | `registry.ts` | `CARDS`, every card, and `DEFAULT_LAYOUT` |
 | `layout.ts` | pure layout functions: normalising a saved layout, packing rows, edits, `checkRegistry` |
-| `kit.tsx` | what cards share: `CardHeader`, `useCardEmpty`, `useHomeEnv`, `useSubscriptions` |
+| `health.ts`, `diagnosis.ts`, `useHealth.ts` | the status and the shared network check |
+| `kit.tsx` | what cards share: `CardHeader`, `CardTitle`, `Popover` in `Popover.tsx`, `useCardEmpty`, `useHomeEnv`, `useSubscriptions` |
 | `CardSlot.tsx`, `HomeGrid.tsx` | the frame, the grid, arranging and the card picker |
 | `cards/*.tsx` | one file per card |
 

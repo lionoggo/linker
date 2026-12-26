@@ -160,6 +160,11 @@ select,
   .card {
     @apply bg-panel rounded-2xl shadow-card;
   }
+  /* The Overview's cards: a hairline edge instead of a shadow. */
+  .home-grid > .card {
+    @apply rounded-[11px] border border-line/60;
+    box-shadow: 0 1px 2px rgb(0 0 0 / 0.05);
+  }
   .btn {
     @apply inline-flex items-center gap-1.5 rounded-lg px-3.5 h-8 text-[13px] font-medium transition-colors disabled:opacity-50;
   }

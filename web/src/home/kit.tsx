@@ -23,6 +23,25 @@ export function CardHeader({ icon, children, action, onAction, disabled }: { ico
   );
 }
 
+// CardTitle: the header of the Overview's default cards, the name in the
+// text colour and one link beside it.
+export function CardTitle({ icon, children, action, onAction }: { icon: ReactNode; children: ReactNode; action?: string; onAction?: () => void }) {
+  return (
+    <div className="mb-1.5 flex min-h-[20px] items-start justify-between gap-2">
+      <h2 className="flex min-w-0 items-center gap-1.5 text-[12px] font-semibold">
+        <span className="shrink-0 text-muted">{icon}</span>
+        {children}
+      </h2>
+      {action && (
+        <button className="flex shrink-0 items-center gap-0.5 text-[12px] text-accent2 hover:underline" onClick={onAction}>
+          {action}
+          <ChevronRight size={12} />
+        </button>
+      )}
+    </div>
+  );
+}
+
 // useCardEmpty: a card with nothing to show right now (no plan to report,
 // no countries yet) says so and renders nothing; the page then leaves it
 // out of the grid, but still shows it while it is being arranged.
@@ -80,3 +99,6 @@ function sharedPoll<T>(fn: () => Promise<T>, ms: number) {
 }
 
 export const useSubscriptions = sharedPoll<Subscription[]>(api.subscriptions, 30000);
+export const useNodes = sharedPoll(api.nodes, 30000);
+export const useUnlock = sharedPoll(api.unlock, 30000);
+export const useTodayByApp = sharedPoll(() => api.statsSeries("app", "today", 3), 10000);

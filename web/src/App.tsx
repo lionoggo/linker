@@ -17,6 +17,7 @@ import {
   Loader2,
 } from "lucide-react";
 import { useApp } from "./state";
+import { useHealth, useHealthSource } from "./home/useHealth";
 import { api } from "./api";
 import { QuickLinkConfirm } from "./components/QuickLinkConfirm";
 import { useT, type Key } from "./i18n";
@@ -103,6 +104,8 @@ export default function App() {
   const { status, offline, traffic } = useApp();
   const { t } = useT();
   useNotificationToasts();
+  useHealthSource();
+  const health = useHealth();
   // Pages this platform does not offer (status.features): their entries
   // are hidden. An older daemon that does not say keeps them.
   const offered = (id: PageId) => !(id === "audit" && status?.features && !status.features.network_audit);
@@ -206,7 +209,8 @@ export default function App() {
       </button>
     );
   };
-  const state = offline ? t("state.offline") : paused ? t("home.paused") : running ? t("home.connected") : t("home.notConnected");
+  // The same words and colour as the Overview's headline.
+  const state = offline ? t("state.offline") : health.title;
   // What is on, after the state: the mode (Direct mode is the state
   // itself) and enhanced mode.
   const extras = running && !offline
@@ -251,7 +255,7 @@ export default function App() {
           <div className="px-2.5 pt-0.5 text-[11px] text-muted" data-sidebar-status>
             {/* Only the state is announced, not the speed that changes every second. */}
             <div className="flex min-w-0 items-center gap-2" role="status">
-              <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${offline ? "bg-bad" : paused ? "bg-warn" : running ? "bg-good" : "bg-muted/50"}`} />
+              <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${offline ? "bg-bad" : health.dot}`} />
               <span className="truncate">
                 <span className="text-fg/85">{state}</span>
                 {extras.map((x) => ` · ${x}`).join("")}

@@ -164,7 +164,7 @@ export function HomeGrid() {
             )}
             {shown.length > 0 && (
               <div
-                className={`grid gap-3.5 ${cols === 3 ? "grid-cols-3" : "grid-cols-1"} ${fills.some(Boolean) ? "flex-1" : "shrink-0"}`}
+                className={`home-grid grid gap-2.5 ${cols === 3 ? "grid-cols-3" : "grid-cols-1"} ${fills.some(Boolean) ? "flex-1" : "shrink-0"}`}
                 // A row with a card that fills takes the height left over.
                 style={{ gridTemplateRows: fills.map((f) => (f ? "minmax(220px, 1fr)" : "auto")).join(" ") }}
               >
