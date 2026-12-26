@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { popoverClass, usePopover } from "./filters";
 import { Info, Loader2, ScanSearch, Square, X } from "lucide-react";
 import { api, LinkerError, type UnlockResult, type UnlockState, type UnlockTarget } from "../api";
 import { countryName } from "../region";
@@ -75,35 +76,105 @@ function tagOf(target: UnlockTarget, r: UnlockResult, t: T, lang: Lang): { text:
   return { text, title: t("unl.tip", { name, what, when }), tone };
 }
 
-// ServiceTags are one line's results, works first, as quiet tags that
-// wrap onto another line where the row is narrow. Nothing for a line
-// never checked.
+// ServiceTags are one line's results, works first, as quiet tags on one
+// line: those that do not fit are behind "+N", which lists every result.
+// Nothing for a line never checked.
 export function ServiceTags({ results, targets }: { results?: Record<string, UnlockResult>; targets: UnlockTarget[] }) {
   const { t, lang } = useT();
   if (!results) return null;
   const tags = targets
     .map((tg, i) => ({ tg, i, r: results[tg.id] }))
     .filter((x) => x.r)
-    .sort((a, b) => (rank[a.r.status] ?? 3) - (rank[b.r.status] ?? 3) || a.i - b.i);
+    .sort((a, b) => (rank[a.r.status] ?? 3) - (rank[b.r.status] ?? 3) || a.i - b.i)
+    .map(({ tg, r }) => ({ id: tg.id, status: r.status, ...tagOf(tg, r, t, lang) }));
   if (!tags.length) return null;
+  return <FitTags tags={tags} />;
+}
+
+type Tag = { id: string; status: string; text: string; title: string; tone: string };
+
+const tagClass = (tag: Tag) => `${markShape} whitespace-nowrap border-fg/15 ${tag.tone}`;
+// The room "+N" takes, and the gap between tags.
+const MORE = 30;
+const GAP = 4;
+
+function FitTags({ tags }: { tags: Tag[] }) {
+  const { t } = useT();
+  const box = useRef<HTMLDivElement>(null);
+  const [fit, setFit] = useState(tags.length);
+  const signature = tags.map((x) => x.text).join("\n");
+  useLayoutEffect(() => {
+    const el = box.current;
+    if (!el) return;
+    const measure = () => {
+      // Hidden ones are measured too: they keep their natural width.
+      const widths = [...el.querySelectorAll<HTMLElement>("[data-unlock-tag]")].map((x) => x.offsetWidth);
+      const room = el.clientWidth;
+      if (widths.reduce((sum, w) => sum + w + GAP, -GAP) <= room) return setFit(widths.length);
+      let used = MORE;
+      let n = 0;
+      while (n < widths.length && used + widths[n] + GAP <= room) used += widths[n++] + GAP;
+      setFit(n);
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [signature]);
+  const hidden = tags.length - fit;
   return (
-    <div className="mt-1 flex min-w-0 flex-wrap items-center gap-1" data-unlock-tags>
-      {tags.map(({ tg, r }) => {
-        const tag = tagOf(tg, r, t, lang);
-        return (
-          <span
-            key={tg.id}
-            role="img"
-            aria-label={tag.title}
-            className={`${markShape} max-w-full border-fg/15 ${tag.tone}`}
-            title={tag.title}
-            data-unlock-tag={tg.id}
-            data-unlock-status={r.status}
-          >
-            <span className="truncate">{tag.text}</span>
-          </span>
-        );
-      })}
+    <div ref={box} className="relative flex min-w-0 items-center gap-1" data-unlock-tags>
+      {tags.map((tag, i) => (
+        <span
+          key={tag.id}
+          role="img"
+          aria-label={tag.title}
+          className={`${tagClass(tag)} ${i < fit ? "shrink-0" : "invisible absolute left-0 top-0 w-max"}`}
+          title={tag.title}
+          data-unlock-tag={tag.id}
+          data-unlock-status={tag.status}
+        >
+          {tag.text}
+        </span>
+      ))}
+      {hidden > 0 && (
+        <MoreTags label={t("unl.more", { n: hidden })} count={hidden}>
+          <ul className="space-y-2">
+            {tags.map((tag) => (
+              <li key={tag.id} data-unlock-all={tag.id}>
+                <span className={tagClass(tag)}>{tag.text}</span>
+                <div className="mt-0.5 text-[11px] text-muted">{tag.title}</div>
+              </li>
+            ))}
+          </ul>
+        </MoreTags>
+      )}
+    </div>
+  );
+}
+
+// MoreTags is "+N" and the list it opens. It sits on a clickable line, so
+// clicks and keys stay in it.
+function MoreTags({ label, count, children }: { label: string; count: number; children: ReactNode }) {
+  const { t } = useT();
+  const p = usePopover();
+  const placed = p.open && p.pos.top !== undefined;
+  const placedUp = p.open && p.pos.bottom !== undefined;
+  // The list has nothing to focus of its own: it takes focus itself, so
+  // Esc closes it.
+  useLayoutEffect(() => {
+    if (placed || placedUp) p.panelRef.current?.focus();
+  }, [placed, placedUp, p.panelRef]);
+  return (
+    <div className="shrink-0" ref={p.wrapRef} onBlur={p.onBlur} onPointerDown={p.onPointerDown} onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
+      <button ref={p.buttonRef} type="button" className={`${markShape} h-[18px] border-fg/15 hover:border-fg/40 hover:text-fg`} aria-haspopup="dialog" aria-expanded={p.open} aria-label={label} title={label} onClick={p.toggle} data-unlock-more>
+        +{count}
+      </button>
+      {p.open && (
+        <div ref={p.panelRef} role="dialog" aria-label={t("unl.all")} tabIndex={-1} onKeyDown={p.onKeyDown} className={`${popoverClass} w-[18rem] cursor-default`} style={p.pos}>
+          {children}
+        </div>
+      )}
     </div>
   );
 }

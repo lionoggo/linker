@@ -124,7 +124,7 @@ export function HomeGrid() {
         {/* The page's title, as on the other pages, with Customize beside it. */}
         <div className="drag shrink-0">
           <div className="mx-auto flex w-full max-w-[1040px] items-end justify-between gap-4 px-8 pb-5 pt-10">
-            <h1 className="truncate text-[24px] font-semibold tracking-tight">{t("nav.overview")}</h1>
+            <h1 className="truncate text-[18px] font-semibold tracking-tight">{t("nav.overview")}</h1>
             {!editing && (
               <button className="no-drag flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2 text-[12px] text-muted transition-colors hover:bg-fg/[0.05] hover:text-fg" onClick={() => setDraft(layout)}>
                 <LayoutDashboard size={13} /> {t("homecard.edit.start")}
@@ -164,7 +164,7 @@ export function HomeGrid() {
             )}
             {shown.length > 0 && (
               <div
-                className={`grid gap-3.5 ${cols === 3 ? "grid-cols-3" : "grid-cols-1"} ${fills.some(Boolean) ? "flex-1" : "shrink-0"}`}
+                className={`home-grid grid gap-2.5 ${cols === 3 ? "grid-cols-3" : "grid-cols-1"} ${fills.some(Boolean) ? "flex-1" : "shrink-0"}`}
                 // A row with a card that fills takes the height left over.
                 style={{ gridTemplateRows: fills.map((f) => (f ? "minmax(220px, 1fr)" : "auto")).join(" ") }}
               >

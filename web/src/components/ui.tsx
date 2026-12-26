@@ -20,15 +20,30 @@ export function Switch({ on, onChange, disabled, label }: { on: boolean; onChang
   );
 }
 
-export function Segmented<T extends string>({ value, options, onChange, compact, full, label }: { value: T; options: { value: T; label: string }[]; onChange: (v: T) => void; compact?: boolean; full?: boolean; label?: string }) {
+export function Segmented<T extends string>({ value, options, onChange, compact, full, label, tabs }: { value: T; options: { value: T; label: string }[]; onChange: (v: T) => void; compact?: boolean; full?: boolean; label?: string;
+  // tabs: the options switch what the page shows. They are then a tab list
+  // (arrows, Home and End; one tab stop), each marked data-<tabs>.
+  tabs?: string }) {
+  // Choosing a tab may rebuild the page around the list, so focus is put
+  // on the new tab after it is drawn.
+  const move = (e: React.KeyboardEvent, i: number) => {
+    const n = options.length;
+    const to = e.key === "ArrowRight" ? (i + 1) % n : e.key === "ArrowLeft" ? (i + n - 1) % n : e.key === "Home" ? 0 : e.key === "End" ? n - 1 : -1;
+    if (to < 0) return;
+    e.preventDefault();
+    const next = options[to].value;
+    onChange(next);
+    requestAnimationFrame(() => document.querySelector<HTMLElement>(`[data-${tabs}="${next}"]`)?.focus());
+  };
   return (
-    <div className={`${full ? "flex w-full" : "inline-flex"} rounded-lg bg-fg/[0.06] p-0.5`} role="group" aria-label={label}>
-      {options.map((o) => (
+    <div className={`${full ? "flex w-full" : "inline-flex"} rounded-lg bg-fg/[0.06] p-0.5`} role={tabs ? "tablist" : "group"} aria-label={label}>
+      {options.map((o, i) => (
         <button
           key={o.value}
           type="button"
           onClick={() => onChange(o.value)}
-          aria-pressed={value === o.value}
+          aria-pressed={tabs ? undefined : value === o.value}
+          {...(tabs ? { role: "tab", "aria-selected": value === o.value, tabIndex: value === o.value ? 0 : -1, [`data-${tabs}`]: o.value, onKeyDown: (e: React.KeyboardEvent) => move(e, i) } : {})}
           className={`h-7 whitespace-nowrap rounded-md ${compact ? "px-2.5" : "px-3.5"} ${full ? "min-w-0 flex-1" : ""} text-[13px] font-medium transition-all ${
             value === o.value ? "bg-panel text-fg shadow-sm" : "text-muted hover:text-fg"
           }`}
@@ -84,12 +99,14 @@ export function ago(at: string, t: T): string {
   return t("delay.day", { n: Math.floor(h / 24) });
 }
 
-export function PageHeader({ title, subtitle, children }: { title: string; subtitle?: string; children?: ReactNode }) {
+export function PageHeader({ title, subtitle, children, full }: { title: string; subtitle?: string; children?: ReactNode;
+  full?: boolean; // the subtitle takes the lines it needs instead of two
+}) {
   return (
     <div className="drag flex shrink-0 flex-wrap items-end justify-between gap-x-4 gap-y-3 px-10 pb-6 pt-10">
       <div className="min-w-[12rem] flex-1">
-        <h1 className="truncate text-[24px] font-semibold tracking-tight">{title}</h1>
-        {subtitle && <p className="mt-1 line-clamp-2 text-[13px] text-muted">{subtitle}</p>}
+        <h1 className="truncate text-[18px] font-semibold tracking-tight">{title}</h1>
+        {subtitle && <p className={`mt-1 text-[13px] text-muted ${full ? "" : "line-clamp-2"}`}>{subtitle}</p>}
       </div>
       <div className="no-drag flex items-center gap-2">{children}</div>
     </div>

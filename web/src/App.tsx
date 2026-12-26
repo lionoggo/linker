@@ -17,6 +17,7 @@ import {
   Loader2,
 } from "lucide-react";
 import { useApp } from "./state";
+import { useHealth, useHealthSource } from "./home/useHealth";
 import { api } from "./api";
 import { QuickLinkConfirm } from "./components/QuickLinkConfirm";
 import { useT, type Key } from "./i18n";
@@ -103,6 +104,8 @@ export default function App() {
   const { status, offline, traffic } = useApp();
   const { t } = useT();
   useNotificationToasts();
+  useHealthSource();
+  const health = useHealth();
   // Pages this platform does not offer (status.features): their entries
   // are hidden. An older daemon that does not say keeps them.
   const offered = (id: PageId) => !(id === "audit" && status?.features && !status.features.network_audit);
@@ -194,7 +197,7 @@ export default function App() {
         aria-keyshortcuts={key ? `${mac ? "Meta" : "Control"}+${key}` : undefined}
         onClick={() => setPage(p.id)}
         title={key ? `${t(p.label)}  ${mac ? "⌘" : "Ctrl+"}${key}` : t(p.label)}
-        className={`relative z-10 flex h-8 items-center gap-2.5 rounded-[7px] px-2.5 text-[13px] transition-colors ${
+        className={`relative z-10 flex h-7 items-center gap-2.5 rounded-[7px] px-2.5 text-[13px] transition-colors ${
           active ? "font-medium text-fg" : "text-fg/75 hover:bg-fg/[0.05] hover:text-fg"
         }`}
       >
@@ -206,7 +209,8 @@ export default function App() {
       </button>
     );
   };
-  const state = offline ? t("state.offline") : paused ? t("home.paused") : running ? t("home.connected") : t("home.notConnected");
+  // The same words and colour as the Overview's headline.
+  const state = offline ? t("state.offline") : health.title;
   // What is on, after the state: the mode (Direct mode is the state
   // itself) and enhanced mode.
   const extras = running && !offline
@@ -215,7 +219,7 @@ export default function App() {
 
   return (
     <div className="flex h-full overflow-hidden">
-      <aside className="drag flex h-full min-h-0 w-[220px] shrink-0 flex-col bg-sidebar pt-12">
+      <aside data-sidebar className="drag flex h-full min-h-0 w-[220px] shrink-0 flex-col border-r border-line bg-sidebar pt-12">
         {/* The list scrolls on its own when the window is shorter than it, so
             the page itself never moves. */}
         <div className="no-drag sidebar-scroll min-h-0 flex-1 overflow-y-auto px-2.5 pb-2">
@@ -232,7 +236,7 @@ export default function App() {
               if (!ids.length) return null;
               return (
                 <div key={s.label ?? i} className={s.label ? "mt-3" : undefined}>
-                  {s.label && <div aria-hidden="true" className="px-2.5 pb-1 pt-1 text-[11px] text-muted/85">{t(s.label)}</div>}
+                  {s.label && <div aria-hidden="true" className="px-2.5 pb-0.5 pt-1 text-[11px] text-muted">{t(s.label)}</div>}
                   <div role={s.label ? "group" : undefined} aria-label={s.label ? t(s.label) : undefined} className="relative flex flex-col gap-px">
                     {ids.map(item)}
                   </div>
@@ -251,7 +255,7 @@ export default function App() {
           <div className="px-2.5 pt-0.5 text-[11px] text-muted" data-sidebar-status>
             {/* Only the state is announced, not the speed that changes every second. */}
             <div className="flex min-w-0 items-center gap-2" role="status">
-              <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${offline ? "bg-bad" : paused ? "bg-warn" : running ? "bg-good" : "bg-muted/50"}`} />
+              <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${offline ? "bg-bad" : health.dot}`} />
               <span className="truncate">
                 <span className="text-fg/85">{state}</span>
                 {extras.map((x) => ` · ${x}`).join("")}

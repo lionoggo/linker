@@ -1,6 +1,7 @@
-import { useEffect, useRef } from "react";
+import { useEffect } from "react";
 import { useT } from "../i18n";
 import { useStored } from "../components/filters";
+import { Segmented } from "../components/ui";
 import NodesTab from "./lines/NodesTab";
 import GroupsTab from "./lines/GroupsTab";
 
@@ -24,35 +25,16 @@ export default function Locations() {
 
 function Tabs({ value, onChange }: { value: LinesTab; onChange: (v: LinesTab) => void }) {
   const { t } = useT();
-  const refs = useRef<(HTMLButtonElement | null)[]>([]);
-  const items: [LinesTab, string][] = [
-    ["nodes", t("ln.tabNodes")],
-    ["groups", t("ln.tabGroups")],
-  ];
   return (
-    <div className="inline-flex rounded-lg bg-fg/[0.06] p-0.5" role="tablist" aria-label={t("ln.tabsLabel")}>
-      {items.map(([v, label], i) => (
-        <button
-          key={v}
-          ref={(el) => (refs.current[i] = el)}
-          type="button"
-          role="tab"
-          aria-selected={value === v}
-          tabIndex={value === v ? 0 : -1}
-          data-lines-tab={v}
-          onClick={() => onChange(v)}
-          onKeyDown={(e) => {
-            if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
-            e.preventDefault();
-            const next = items[(i + 1) % items.length][0];
-            onChange(next);
-            refs.current[(i + 1) % items.length]?.focus();
-          }}
-          className={`h-8 whitespace-nowrap rounded-md px-5 text-[13.5px] font-medium transition-all ${value === v ? "bg-panel text-fg shadow-sm" : "text-muted hover:text-fg"}`}
-        >
-          {label}
-        </button>
-      ))}
-    </div>
+    <Segmented<LinesTab>
+      tabs="lines-tab"
+      label={t("ln.tabsLabel")}
+      value={value}
+      onChange={onChange}
+      options={[
+        { value: "nodes", label: t("ln.tabNodes") },
+        { value: "groups", label: t("ln.tabGroups") },
+      ]}
+    />
   );
 }

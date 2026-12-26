@@ -134,7 +134,7 @@ export const RequestPanel = forwardRef<HTMLDivElement, Props>(function RequestPa
     : r.source_name;
   const hops = [appLabel, ...r.chain.map((n) => lineName(n, t)), targetOf(r)];
   const stat = (label: string, value: string) => (
-    <div className="min-w-0 rounded-lg border border-line px-2 py-1">
+    <div className="min-w-0 rounded-lg bg-fg/[0.04] px-2 py-1">
       <div className="truncate text-[10px] text-muted">{label}</div>
       <div className="truncate text-[13px] font-semibold tabular-nums" title={value}>
         {value}

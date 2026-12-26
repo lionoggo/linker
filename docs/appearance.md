@@ -29,7 +29,7 @@ light mode, lighter in dark mode. Two more tokens are built from them:
 
 Before LNK-84 the light accents were lighter (mist 116 140 164, sage 118 148
 126, mint 104 148 144, clay 182 138 116) and light text on an accent button
-reached only about 3:1. Dark mode looks exactly as before, checked by
+reached only about 3:1. Dark mode looked as before at that change, checked by
 comparing screenshots of both versions pixel by pixel; only Settings →
 Appearance differs, where the swatches now show each colour's dark tone and
 the hint is new. Mono is unchanged too, except that a primary button under
@@ -38,9 +38,9 @@ the pointer in light mode is now solid instead of 90%.
 ## Contrast
 
 WCAG 2 contrast ratios, rounded down. Normal text needs 4.5:1 (AA), the focus
-ring 3:1 against what is around it. The page is `--bg` (light 246 246 247,
-dark 10 10 11), the panel (cards, dialogs) `--panel` (light 255 255 255, dark
-22 22 24). Button text is `--bg` on the accent; under the pointer, `--bg` on
+ring 3:1 against what is around it. The page is `--bg` and cards are `--panel` (both
+light 255 255 255, dark 26 26 28), set apart by a hairline edge; dialogs,
+menus and popovers use `--raised` (light 255 255 255, dark 36 36 40). Button text is `--bg` on the accent; under the pointer, `--bg` on
 `--accent-hover` at its opacity over the panel or the page, whichever is
 lower. Ink is `--accent-ink`. The tint is the accent at 15% over the panel
 (selected states such as the Logs page's level badge). The focus ring is the
@@ -49,22 +49,52 @@ for reference only: the UI does not put `text-accent` on a tint.
 
 | Accent | Theme | Button text | Button text, hover | Accent text on panel | Accent text on page | Ink on panel | Ink on page | Ink on tint | accent2 on panel | accent2 on page | (accent text on tint) | Focus ring vs panel | Focus ring vs page |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| mist | light | 4.53 | 6.17 | 4.90 | 4.53 | 6.66 | 6.17 | 5.51 | 6.66 | 6.17 | 4.05 | 3.64 | 3.43 |
-| mist | dark | 8.67 | 7.15 | 7.92 | 8.67 | 7.92 | 8.67 | 6.07 | 10.13 | 11.10 | 6.07 | 6.04 | 6.46 |
-| sage | light | 4.56 | 6.17 | 4.93 | 4.56 | 6.66 | 6.17 | 5.51 | 6.66 | 6.17 | 4.08 | 3.66 | 3.45 |
-| sage | dark | 8.93 | 7.36 | 8.15 | 8.93 | 8.15 | 8.93 | 6.22 | 10.46 | 11.45 | 6.22 | 6.21 | 6.65 |
-| mint | light | 4.56 | 6.13 | 4.93 | 4.56 | 6.62 | 6.13 | 5.47 | 6.62 | 6.13 | 4.07 | 3.66 | 3.45 |
-| mint | dark | 9.26 | 7.62 | 8.46 | 9.26 | 8.46 | 9.26 | 6.41 | 10.64 | 11.65 | 6.41 | 6.42 | 6.88 |
-| clay | light | 4.58 | 6.21 | 4.95 | 4.58 | 6.71 | 6.21 | 5.55 | 6.71 | 6.21 | 4.09 | 3.68 | 3.47 |
-| clay | dark | 9.40 | 7.73 | 8.58 | 9.40 | 8.58 | 9.40 | 6.49 | 10.65 | 11.67 | 6.49 | 6.51 | 6.97 |
-| mono | light | 17.32 | 17.32 | 18.71 | 17.32 | 18.71 | 17.32 | 13.57 | 18.71 | 17.32 | 13.57 | 12.14 | 11.46 |
-| mono | dark | 16.77 | 13.55 | 15.31 | 16.77 | 15.31 | 16.77 | 10.20 | 15.31 | 16.77 | 10.20 | 11.25 | 12.10 |
+| mist | light | 4.90 | 6.66 | 4.90 | 4.90 | 6.66 | 6.66 | 5.51 | 6.66 | 6.66 | 4.05 | 3.64 | 3.64 |
+| mist | dark | 7.61 | 6.40 | 7.61 | 7.61 | 7.61 | 7.61 | 5.79 | 9.74 | 9.74 | 5.79 | 5.85 | 5.85 |
+| sage | light | 4.93 | 6.66 | 4.93 | 4.93 | 6.66 | 6.66 | 5.51 | 6.66 | 6.66 | 4.08 | 3.66 | 3.66 |
+| sage | dark | 7.84 | 6.59 | 7.84 | 7.84 | 7.84 | 7.84 | 5.93 | 10.06 | 10.06 | 5.93 | 6.01 | 6.01 |
+| mint | light | 4.93 | 6.62 | 4.93 | 4.93 | 6.62 | 6.62 | 5.47 | 6.62 | 6.62 | 4.07 | 3.66 | 3.66 |
+| mint | dark | 8.13 | 6.82 | 8.13 | 8.13 | 8.13 | 8.13 | 6.11 | 10.23 | 10.23 | 6.11 | 6.22 | 6.22 |
+| clay | light | 4.95 | 6.71 | 4.95 | 4.95 | 6.71 | 6.71 | 5.55 | 6.71 | 6.71 | 4.09 | 3.68 | 3.68 |
+| clay | dark | 8.25 | 6.91 | 8.25 | 8.25 | 8.25 | 8.25 | 6.18 | 10.24 | 10.24 | 6.18 | 6.30 | 6.30 |
+| mono | light | 18.71 | 18.71 | 18.71 | 18.71 | 18.71 | 18.71 | 13.57 | 18.71 | 18.71 | 13.57 | 12.14 | 12.14 |
+| mono | dark | 14.72 | 12.09 | 14.72 | 14.72 | 14.72 | 14.72 | 9.69 | 14.72 | 14.72 | 9.69 | 10.89 | 10.89 |
 
 `internal/webui/contrast_test.go` reads the colours from `web/src/index.css`,
 fails when a pair drops below its threshold and prints this table with
 `go test -v -run TestAccentContrast ./internal/webui`. It also fails when a
 component puts `text-accent` on an accent tint (use `text-accent-ink`), and
 checks that the dark ink and hover are the dark accent as before.
+
+## Page and text greys
+
+| Token | Light mode (RGB) | Dark mode (RGB) |
+| --- | --- | --- |
+| `--bg`, `--panel` | 255 255 255 | 26 26 28 |
+| `--raised` | 255 255 255 | 36 36 40 |
+| `--sidebar` | 238 238 240 | 17 17 19 |
+| `--line` | 229 229 233 | 50 50 55 |
+| `--muted` (secondary text) | 92 92 100 | 164 164 172 |
+
+Secondary text keeps 4.5:1 on the page, cards, the sidebar and what floats
+over the page (`TestMutedContrast`): at least 5.72:1 in light mode and 6.25:1
+in dark mode.
+
+## Status colours
+
+Green, amber and red say how things are, often as text, so they are not part
+of the accent choice and keep 4.5:1 on the panel, the page, the sidebar and
+their own tint at 15%.
+
+| Token | Light mode (RGB) | Dark mode (RGB) |
+| --- | --- | --- |
+| `--good` | 45 112 73 | 132 186 150 |
+| `--warn` | 135 91 18 | 218 182 118 |
+| `--bad` | 166 62 52 | 222 136 124 |
+
+The light tones were lighter before (good 92 150 112, warn 190 146 80, bad
+192 98 88), which fell below 4.5:1 on white. The dark tones are unchanged.
+`TestStatusContrast` in the same test file checks them.
 
 ## Where the choice is kept
 
@@ -102,3 +132,58 @@ linker settings set --accent sage    # mist, sage, mint, clay or mono
 
 MCP: `get_settings` and `set_settings` with `accent`. API: `accent` in
 `GET /v1/status` and GET/PUT/PATCH `/v1/settings` ([api.md](api.md)).
+
+## Glass sidebar (macOS)
+
+Settings → **Glass sidebar**, next to Appearance: the sidebar and the title
+bar strip above it show Liquid Glass, so the desktop's colours come through.
+It is off by default, takes effect at once, and off is the ordinary opaque
+window. The content to the right is always solid.
+
+The switch is shown only in the macOS app on macOS 26 or later. Older macOS,
+Windows, Linux, the LAN web UI and a browser have no switch and a solid
+sidebar.
+
+The choice is kept in the app window's web storage (`linker.glass`), like
+light, dark or system: it is not in the profile, the daemon's state or the
+API. The page asks the app over the webview's message handler and the app
+answers whether it offers glass and whether it shows
+(`web/src/glass.ts`, `cmd/linker-app/glass_darwin.go`, `internal/glass`).
+
+The sidebar stays solid, and the line under the switch says why, while:
+
+- **Reduce transparency** or **Increase contrast** is on (also when changed
+  while Linker runs);
+- the web view refuses to be made clear, or the glass view cannot be made.
+
+If a future WebKit accepts the private key below and ignores it, the app
+cannot tell: the switch stays on and the sidebar is its tint over the web
+view's own background, solid and readable.
+
+In full screen there is nothing behind the window, so the glass looks flat
+grey. At launch in dark mode the sidebar may be a plain dark grey for under a
+tenth of a second before the glass is there.
+
+### Sidebar contrast on glass
+
+The sidebar is `--sidebar` at 45% (light) or 68% (dark) over the glass, and
+its secondary text is darker or lighter than usual: `--muted` 50 50 56 (light)
+and 208 208 214 (dark). These were set from captures on macOS 26, not
+computed: they depend on what the system material does with what is behind
+it. Measurements are in
+[testing/glass-sidebar-20261227.md](testing/glass-sidebar-20261227.md).
+
+### Private API and the App Store
+
+A `WKWebView` can only be made clear through its private `drawsBackground`
+key. Linker compiles that only with `-tags private_mac_apis`, which
+`make app` adds through `MAC_APP_TAGS` (so local, preview, CI and release
+builds of the macOS app have it; the CLI and other platforms do not).
+
+The Mac App Store allows only public API (guideline 2.5.1). A build for it
+must use `make app MAC_APP_TAGS=`, which leaves the key out and offers no
+switch. That alone does not make Linker acceptable there: it also needs the
+sandbox (guideline 2.4.5), and it already calls another private method
+(`-[WKWebView _close]`). Notarisation of the direct download is not App
+Review; that the key does not affect it is expected but has not been tried
+with this build.
