@@ -3407,9 +3407,13 @@ async function interactions(browser, base, api, shots) {
         const members = card.locator("[data-member]");
         const next = card.locator("[data-group-more]");
         await next.waitFor({ state: "attached" });
-        if ((await members.count()) !== 120 || !(await next.textContent()).includes("180")) throw new Error(`${await members.count()} members drawn, ${await next.textContent()}`);
+        // The end of the first page may already have been in view while the
+        // page settled, and asked for the second; never all at once.
+        const first = await members.count();
+        if (first !== 120 && first !== 240) throw new Error(`${first} members drawn at first`);
+        if (!(await next.textContent()).includes(String(300 - first))) throw new Error(`${first} members drawn, ${await next.textContent()}`);
         await next.scrollIntoViewIfNeeded();
-        await until(async () => (await members.count()) >= 240, "more members drawn");
+        await until(async () => (await members.count()) > first, "more members drawn");
       } finally {
         await page.unroute("**/v1/status", many);
       }
