@@ -1172,7 +1172,7 @@ async function interactions(browser, base, api, shots) {
       }
       if (!(await page.locator('aside nav [role=group][aria-label="Tools"] button', { hasText: "Diagnostics" }).count())) throw new Error("no Diagnostics under Tools");
       if (await page.locator("aside button", { hasText: /^Advanced$/ }).count()) throw new Error("Advanced still folds pages away");
-      if (!/^(Connected|Not connected|Direct mode)/.test((await page.locator("aside [data-sidebar-status]").innerText()).trim())) throw new Error("no connection state at the bottom");
+      if (!/^(Connected|Not connected|Direct mode|No internet|Line not reachable|Line is|Browsers skip Linker|Your network is unsteady)/.test((await page.locator("aside [data-sidebar-status]").innerText()).trim())) throw new Error("no connection state at the bottom");
       if ((await page.locator("main h1").innerText()) !== "Overview") throw new Error("Overview has no title");
       await page.keyboard.press("ControlOrMeta+,");
       await page.getByRole("heading", { name: "Settings", exact: true }).waitFor();
@@ -1183,6 +1183,47 @@ async function interactions(browser, base, api, shots) {
       for (const gone of ["Policy groups", "Subscriptions"]) {
         if (await page.locator("aside nav button", { hasText: gone }).count()) throw new Error(`${gone} is still in the sidebar`);
       }
+    });
+
+    await step(page, problems, shots, "Overview: the default cards, one status with the sidebar, details by keyboard", async () => {
+      await go("home");
+      const main = page.locator("main");
+      await main.locator('section[data-card="today"]').waitFor();
+      const ids = await main.locator("section[data-card]").evaluateAll((els) => els.filter((e) => !e.hidden).map((e) => e.dataset.card));
+      // The plan card stays out of the page without a subscription.
+      if (ids.join().replace(",plan", "") !== "connection,location,mode,today") throw new Error(`default cards: ${ids}`);
+      const headline = main.locator("[data-headline]");
+      const agree = async () => (await page.locator("aside [data-sidebar-status]").innerText()).trim().startsWith((await headline.innerText()).trim());
+      await until(agree, "the headline and the sidebar to agree");
+      // The fixture's lines point at a closed port: never "Connected".
+      await until(async () => (await headline.innerText()) !== "Connected", "a dead line not to show as connected", 20000);
+      await until(agree, "the headline and the sidebar to agree on a dead line");
+      for (const width of [1100, 860]) {
+        await page.setViewportSize({ width, height: 800 });
+        await sleep(200);
+        const found = await overflow(page);
+        if (found.length) throw new Error(`${width}px: ${found.join("; ")}`);
+        const cut = await main.locator('section[data-card="mode"] [role=group]').evaluate((e) => e.scrollWidth > e.parentElement.clientWidth + 1);
+        if (cut) throw new Error(`${width}px: the mode choices are cut off`);
+        for (const theme of ["dark", "light"]) {
+          await page.evaluate((v) => (document.documentElement.dataset.theme = v), theme);
+          await page.screenshot({ path: path.join(shots, `overview-default-${theme}-${width}.png`) });
+        }
+      }
+      await page.setViewportSize({ width: 1100, height: 800 });
+      // The line's details: open and close from the keyboard, focus back.
+      const current = main.locator("[data-current]");
+      await current.focus();
+      await page.keyboard.press("Enter");
+      const pop = main.locator("[data-pop]");
+      await pop.waitFor();
+      await page.keyboard.press("Escape");
+      await pop.waitFor({ state: "detached" });
+      if (!(await current.evaluate((e) => e === document.activeElement))) throw new Error("focus did not return after Escape");
+      await current.click();
+      await pop.waitFor();
+      await main.locator("h1").click();
+      await pop.waitFor({ state: "detached" });
     });
 
     await step(page, problems, shots, "short window: the sidebar scrolls, the window does not", async () => {
@@ -1238,7 +1279,7 @@ async function interactions(browser, base, api, shots) {
         if (now === "Auto") throw new Error("Proxy reports the group Auto as its line");
         const text = await main.innerText();
         if (text.includes("Auto (picked automatically)")) throw new Error(`Home shows the group as a place: ${text.slice(0, 300)}`);
-        if (now && !text.includes("(picked automatically)")) throw new Error(`Home names no line though Auto is on ${now}: ${text.slice(0, 300)}`);
+        if (now && !text.includes("Automatic (fastest) · ")) throw new Error(`Home names no line though Auto is on ${now}: ${text.slice(0, 300)}`);
         if (ALL_SHOTS) await page.screenshot({ path: path.join(shots, "home-smart-auto.png") });
       } finally {
         // Back on a line the saved profile has, then the saved profile:
@@ -1249,19 +1290,40 @@ async function interactions(browser, base, api, shots) {
       }
     });
 
-    await step(page, problems, shots, "Home: on, but neither the system proxy nor enhanced mode takes traffic: a notice turns the system proxy on", async () => {
-      // This Linux has no system proxy Linker can set, so the status is
-      // stubbed as on a Mac or Windows PC whose system proxy was turned
-      // off: capture "none", system proxy off. Turning it on is stubbed too.
+    // The Overview with these optional cards added while f runs.
+    const withCards = async (ids, f) => {
+      const base = ["connection", "location", "mode", "today"].map((id) => ({ id, size: id === "connection" ? "twoThirds" : "third" }));
+      await api("PATCH", "/v1/settings", { home_layout: { version: 1, cards: [...base, ...ids.map((id) => ({ id, size: "full" }))] } });
+      try {
+        await go("home");
+        await page.reload();
+        await f();
+      } finally {
+        await api("PATCH", "/v1/settings", { home_layout_reset: true });
+        await page.reload();
+      }
+    };
+
+    await step(page, problems, shots, "Home: traffic that goes around Linker is the headline, with one click to turn the system proxy on", async () => {
+      // This run has no system proxy to change (LINKER_NO_SYSPROXY):
+      // stubbed as on a Mac or Windows PC whose system proxy is off, or
+      // points at another program: capture "none". The line answers.
       let fixed = false;
+      let other = false;
       const stubStatus = async (route) => {
         const res = await route.fetch();
         const st = await res.json();
         st.running = true;
-        st.system_proxy = fixed ? { enabled: true, server: st.listen } : { enabled: false };
+        st.mode = "rule";
+        st.system_proxy = fixed ? { enabled: true, owned: true, server: st.listen } : other ? { enabled: true, owned: false, server: "127.0.0.1:9" } : { enabled: false };
         st.capture = fixed ? "system_proxy" : "none";
         await route.fulfill({ response: res, json: st });
       };
+      const st0 = await api("GET", "/v1/status");
+      const lines = st0.groups.flatMap((g) => g.members);
+      const at = () => new Date().toISOString();
+      const delays = (route) => route.fulfill({ json: { delays: Object.fromEntries(lines.map((n) => [n, { ms: 46, at: at() }])) } });
+      const diagnose = (route) => route.fulfill({ json: { verdict: "ok", checked_at: at(), local: { avg_ms: 5, jitter_ms: 1, lost: 0, samples: 10 } } });
       let refused = false;
       const adminRefusal = { error: "unavailable", message: "macOS lets only an administrator change the system proxy: networksetup", retryable: false, reason_code: "sysproxy.admin" };
       const stubFix = (route) => {
@@ -1273,63 +1335,43 @@ async function interactions(browser, base, api, shots) {
         fixed = true;
         return route.fulfill({ json: { applied: true, changed: true, summary_code: "sysproxy.on", summary: "system proxy on" } });
       };
-      await page.route("**/v1/status", stubStatus);
-      await page.route("**/v1/system-proxy", stubFix);
+      const stubs = [["**/v1/status", stubStatus], ["**/v1/delays?*", delays], ["**/v1/diagnose", diagnose], ["**/v1/system-proxy", stubFix]];
+      for (const [u, f] of stubs) await page.route(u, f);
       try {
         await go("home");
-        const notice = page.locator("main [data-capture-notice]");
-        await notice.waitFor({ timeout: 8000 });
-        const text = await notice.innerText();
-        if (!text.includes("Traffic isn't going through Linker")) throw new Error(`notice: ${text}`);
-        // For review by eye: the notice, light and dark, both widths.
-        for (const theme of THEMES)
-          for (const width of WIDTHS) {
-            const shot = await newPage(browser, base, theme, width, () => `capture notice ${theme} ${width}`);
-            try {
-              await shot.page.route("**/v1/status", stubStatus);
-              await shot.page.reload();
-              await shot.page.locator("main [data-capture-notice]").waitFor({ timeout: 8000 });
-              await sleep(300);
-              await shot.page.screenshot({ path: path.join(shots, `home-capture-notice-${theme}-${width}.png`) });
-            } finally {
-              await shot.ctx.close();
-            }
-          }
-        await notice.locator("[data-capture-fix]").click();
+        await page.reload();
+        const card = page.locator('main section[data-card="connection"]');
+        const headline = card.locator("[data-headline]");
+        await until(async () => (await headline.innerText().catch(() => "")) === "Browsers skip Linker", "the headline to say browsers skip Linker");
+        if (!(await card.innerText()).includes("System proxy and enhanced mode are both off.")) throw new Error(`card: ${await card.innerText()}`);
+        for (const theme of THEMES) {
+          await page.evaluate((v) => (document.documentElement.dataset.theme = v), theme);
+          await page.screenshot({ path: path.join(shots, `home-bypass-${theme}.png`) });
+        }
+        // On, but for another program: just as bad, and said so.
+        other = true;
+        await until(async () => (await card.innerText()).includes("points at another program"), "another program's proxy named");
+        other = false;
+        const fix = card.getByRole("button", { name: "Turn on system proxy" });
+        await fix.click();
         await page.getByText("macOS lets only an administrator change the system proxy").first().waitFor({ timeout: 8000 });
         await page.getByText("Turn on enhanced mode: it needs no system proxy").waitFor({ timeout: 8000 });
         // That refused request is the point: the browser logs it.
         const rest = problems.filter((p) => !/status of 503|HTTP 503: POST \/v1\/system-proxy/.test(p));
         problems.length = 0;
         problems.push(...rest);
-        if (!(await notice.isVisible())) throw new Error("the notice went although the system proxy is off");
-        // For review by eye: the toast, light and dark.
-        for (const theme of THEMES) {
-          const shot = await newPage(browser, base, theme, 1280, () => `sysproxy admin toast ${theme}`);
-          try {
-            await shot.page.route("**/v1/status", stubStatus);
-            await shot.page.route("**/v1/system-proxy", (route) => route.fulfill({ status: 503, json: adminRefusal }));
-            await shot.page.reload();
-            await shot.page.locator("main [data-capture-notice] [data-capture-fix]").click();
-            await shot.page.getByText("Turn on enhanced mode: it needs no system proxy").waitFor({ timeout: 8000 });
-            await sleep(300);
-            await shot.page.screenshot({ path: path.join(shots, `home-sysproxy-admin-${theme}.png`) });
-          } finally {
-            await shot.ctx.close();
-          }
-        }
-        await notice.locator("[data-capture-fix]").click();
-        await page.getByText("System proxy on: traffic now goes through Linker").waitFor({ timeout: 8000 });
-        await until(async () => (await page.locator("main [data-capture-notice]").count()) === 0, "the notice goes once the system proxy is on");
+        if ((await headline.innerText()) !== "Browsers skip Linker") throw new Error("the warning went although the system proxy is off");
+        await page.screenshot({ path: path.join(shots, "home-sysproxy-admin.png") });
+        await fix.click();
+        await until(async () => (await headline.innerText()) === "Connected", "Connected once the system proxy is on");
       } finally {
-        await page.unroute("**/v1/status", stubStatus);
-        await page.unroute("**/v1/system-proxy", stubFix);
+        for (const [u, f] of stubs) await page.unroute(u, f);
+        await page.reload();
+        await page.waitForSelector("main h1");
       }
-      // The real daemon here: no system proxy to turn on, so no notice.
-      await page.reload();
-      await page.waitForSelector("main h1");
+      // The real daemon here: no system proxy to turn on, so no warning.
       await sleep(500);
-      if (await page.locator("main [data-capture-notice]").count()) throw new Error("notice shown where there is no system proxy");
+      if ((await page.locator("main [data-headline]").innerText()) === "Browsers skip Linker") throw new Error("warned where there is no system proxy");
     });
 
     await step(page, problems, shots, "Home: a mode change shows at once, waits with a spinner and takes no other click meanwhile (#88)", async () => {
@@ -1396,6 +1438,11 @@ async function interactions(browser, base, api, shots) {
       try {
         await page.evaluate(() => localStorage.removeItem("linker.hideExitIP"));
         await go("home");
+        const details = async () => {
+          if (!(await page.locator("main [data-pop]").count())) await page.locator("main [data-current]").click();
+          await page.locator("main [data-pop] [data-exit-ip]").waitFor();
+        };
+        await details();
         const value = page.locator("main [data-exit-ip-value]");
         await until(async () => (await value.innerText().catch(() => "")) === ip, "the exit IP on Home");
         await page.screenshot({ path: path.join(shots, "home-exit-ip-shown.png") });
@@ -1405,6 +1452,8 @@ async function interactions(browser, base, api, shots) {
         if (!(await page.locator("main").innerText()).includes("Exit IP")) throw new Error("no Exit IP label");
         await page.screenshot({ path: path.join(shots, "home-exit-ip-hidden.png") });
         await go("home");
+        await page.reload();
+        await details();
         await until(async () => (await value.innerText().catch(() => "")).includes("•"), "the exit IP still hidden after a reload");
         if ((await page.locator("main").innerText()).includes(ip)) throw new Error("the exit IP shows somewhere else on Home");
         await page.locator("main [data-exit-ip-toggle]").click();
@@ -1415,7 +1464,7 @@ async function interactions(browser, base, api, shots) {
       }
     });
 
-    await step(page, problems, shots, "Home: a long name in the Line card and in Fastest lines loses its middle, not its end", async () => {
+    await step(page, problems, shots, "Home: a long name is whole in the Line card and loses its middle, not its end, in Fastest lines", () => withCards(["fastest"], async () => {
       // The fixture's lines reach nothing: made-up lines with delays, whose
       // names share a long start and differ only at the end.
       const names = [1, 2, 3, 4, 5].map((i) => `Japan Tokyo Premium IEPL Dedicated Line Netflix Disney ChatGPT Unlock Low Latency 0${i} x${i}.0`);
@@ -1437,11 +1486,8 @@ async function interactions(browser, base, api, shots) {
           await page.setViewportSize({ width, height: 1000 });
           await sleep(200);
           await page.screenshot({ path: path.join(shots, `home-long-names-${width}.png`) });
-          const inUse = await page.locator("[data-line-card] [data-cut]").evaluate((el) => {
-            const seen = el.querySelector("[aria-hidden]");
-            return { text: seen.textContent, title: el.title, lines: new Set(Array.from(seen.getClientRects(), (r) => Math.round(r.top))).size, over: seen.getBoundingClientRect().width - el.getBoundingClientRect().width };
-          });
-          if (inUse.lines !== 2 || inUse.over > 0.5 || !inUse.text.startsWith("Japan Tokyo") || !inUse.text.includes("…") || !inUse.text.endsWith("01 x1.0") || inUse.title !== all[0]) throw new Error(`the Line card at ${width}: ${JSON.stringify(inUse)}`);
+          const inUse = await page.locator("main [data-current]").evaluate((el) => ({ text: el.textContent, over: el.scrollWidth - el.clientWidth }));
+          if (!inUse.text.includes(all[0]) || inUse.over > 0) throw new Error(`the Line card at ${width}: ${JSON.stringify(inUse)}`);
           const rows = await card.locator("[data-cut]").evaluateAll((els) =>
             els.map((el) => {
               const seen = el.querySelector("[aria-hidden]");
@@ -1464,9 +1510,9 @@ async function interactions(browser, base, api, shots) {
         await page.unroute("**/v1/delays?*", delays);
         await page.setViewportSize(size);
       }
-    });
+    }));
 
-    await step(page, problems, shots, "Home: the network check says when the network's DNS server stopped answering and public servers took over", async () => {
+    await step(page, problems, shots, "Home: the network check says when the network's DNS server stopped answering and public servers took over", () => withCards(["netcheck"], async () => {
       // As in enhanced mode on a network whose router DNS is down (#290):
       // the status is stubbed; this run is not in enhanced mode.
       const stub = async (route) => {
@@ -1491,9 +1537,9 @@ async function interactions(browser, base, api, shots) {
       await page.waitForSelector("main h1");
       await sleep(500);
       if (await page.locator("main [data-dns-down]").count()) throw new Error("DNS warning without a failing DNS server");
-    });
+    }));
 
-    await step(page, problems, shots, "Home: a status chip opens Settings at its row and flashes it", async () => {
+    await step(page, problems, shots, "Home: a status chip opens Settings at its row and flashes it", () => withCards(["overview"], async () => {
       for (const key of ["ipv6", "lan", "dns"]) {
         await go("home");
         const chip = page.locator(`main [data-status-chip="${key}"]`);
@@ -1519,9 +1565,9 @@ async function interactions(browser, base, api, shots) {
       } finally {
         await api("PATCH", "/v1/settings", { ipv6: before.ipv6 !== false });
       }
-    });
+    }));
 
-    await step(page, problems, shots, "Home: the system proxy chip says On only when the proxy set is Linker's own", async () => {
+    await step(page, problems, shots, "Home: the system proxy chip says On only when the proxy set is Linker's own", () => withCards(["overview"], async () => {
       let owned = true;
       const status = async (r) => {
         const res = await r.fetch();
@@ -1545,7 +1591,7 @@ async function interactions(browser, base, api, shots) {
         await page.unroute("**/v1/status", status);
         await page.reload();
       }
-    });
+    }));
 
     await step(page, problems, shots, "Home: a busy port names the program that uses it, or another copy of Linker", async () => {
       let holder = { holder_pid: 4242, holder_name: "OtherProxy" };
@@ -2477,10 +2523,9 @@ async function interactions(browser, base, api, shots) {
         // and innerText of what is not rendered is "": read the tag's text
         // from the DOM, after bringing its row into view.
         for (const [line, svc, text, status] of want) {
+          // textContent: a tag that does not fit is behind "+N", not shown.
           const el = tag(line, svc);
-          await el.scrollIntoViewIfNeeded();
-          const shown = ((await el.textContent()) || "").trim();
-          if (shown !== text) throw new Error(`${line} ${svc} tag: ${shown}`);
+          if ((await el.textContent()).trim() !== text) throw new Error(`${line} ${svc} tag: ${await el.textContent()}`);
           if ((await el.getAttribute("data-unlock-status")) !== status) throw new Error(`${line} ${svc} status`);
         }
         // Works first: the blocked one after them.
@@ -2491,6 +2536,17 @@ async function interactions(browser, base, api, shots) {
         if (/127\.0\.0\.1/.test(title)) throw new Error("an address in a tag's title");
         // Screen readers hear what the hover says.
         if ((await tag("US West", "gemini").getAttribute("aria-label")) !== title) throw new Error("a tag's aria-label is not its title");
+        // What does not fit on the line is listed by "+N", by keyboard too.
+        const more = page.locator('main [data-line="US West"] [data-unlock-more]');
+        if (await more.count()) {
+          await more.focus();
+          await page.keyboard.press("Enter");
+          const all = page.locator("[role=dialog] [data-unlock-all]");
+          await all.first().waitFor();
+          if ((await all.count()) !== (await page.locator('main [data-line="US West"] [data-unlock-tag]').count())) throw new Error("+N does not list every result");
+          await page.keyboard.press("Escape");
+          if (await all.count()) throw new Error("Esc leaves the service list open");
+        }
         await page.locator('main [data-line="Smoke unchecked"]').waitFor();
         if (await page.locator('main [data-line="Smoke unchecked"] [data-unlock-tags]').count()) throw new Error("a line never checked has tags");
 
@@ -3957,7 +4013,8 @@ async function interactions(browser, base, api, shots) {
           const pg = await ctx.newPage();
           await pg.goto(`${base}/#home`);
           await pg.waitForFunction(() => location.hash === "#rules", null, { timeout: 10000 });
-          const told = await pg.evaluate(() => window.told);
+          // The glass sidebar asks through the same door (web/src/glass.ts).
+          const told = await pg.evaluate(() => window.told.filter((m) => !String(m).startsWith("linker-glass:")));
           if (told.join() !== "wails:runtime:ready") throw new Error(`${kind}: told the app ${JSON.stringify(told)}`);
         } finally {
           await ctx.close();

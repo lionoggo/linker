@@ -129,7 +129,7 @@ export function SubscriptionEditor({ sub, onClose, onDone }: { sub: Subscription
                 {follows.map((c, i) => (
                   <li key={i} className="flex gap-2">
                     <span className="w-20 shrink-0">{kindName[c.kind] ? t(kindName[c.kind]) : c.kind}</span>
-                    <span className="selectable min-w-0 truncate font-mono text-[11.5px] text-fg">{c.name}</span>
+                    <span className="selectable min-w-0 truncate font-mono text-[11px] text-fg">{c.name}</span>
                   </li>
                 ))}
               </ul>

@@ -39,8 +39,9 @@ export function NetworkPolicies() {
   const label = (p: NetworkPolicy) => describe(p, { t, lang });
 
   return (
-    <section className="card overflow-hidden">
-      <div className="label border-b border-line px-5 py-2.5">{t("np.title")}</div>
+    <section>
+      <h2 className="label px-1 pb-1.5">{t("np.title")}</h2>
+      <div className="card overflow-hidden">
       <div className="flex items-start gap-3 border-b border-line/60 px-5 py-3.5">
         <div className="mt-0.5 text-muted">{!online ? <WifiOff size={16} /> : n?.type === "wifi" ? <Wifi size={16} /> : <Cable size={16} />}</div>
         <div className="min-w-0 flex-1">
@@ -82,6 +83,7 @@ export function NetworkPolicies() {
           </button>
         </div>
       ))}
+    </div>
     </section>
   );
 }

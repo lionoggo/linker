@@ -1369,7 +1369,7 @@ func init() {
 		},
 		{
 			Noun: "net", Verb: "check",
-			Summary: "is it this computer's network (Wi-Fi, mobile data) or the node? measures both and says which is unstable",
+			Summary: "is it this computer's own connection (Wi-Fi, cable, broadband, mobile data) or the node? measures both and says which is unstable",
 			Run: func(ctx context.Context, e *Env) (any, error) {
 				return do[api.Diagnosis](ctx, e, http.MethodPost, "/v1/diagnose", struct{}{})
 			},
@@ -1377,7 +1377,7 @@ func init() {
 				d := v.(api.Diagnosis)
 				verdict := map[string]string{
 					"ok":      "all good: the network and the node are steady",
-					"local":   "this computer's network is unstable; switching nodes will not help, try another Wi-Fi",
+					"local":   "this computer's network is unstable; switching nodes will not help, check Wi-Fi, the cable or the broadband",
 					"line":    "the network is fine, the node is unstable; try another node",
 					"offline": "no internet: this computer cannot reach anything",
 					"off":     "the network is fine (Linker is off, so no node was checked)",

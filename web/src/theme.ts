@@ -1,3 +1,5 @@
+import { syncGlass } from "./glass";
+
 // Appearance: follow the system, or force light or dark. Remembered on this
 // device; applied before the first paint (see main.tsx).
 export type Theme = "system" | "light" | "dark";
@@ -16,6 +18,7 @@ export function applyTheme(t: Theme) {
   const root = document.documentElement;
   if (t === "system") root.removeAttribute("data-theme");
   else root.setAttribute("data-theme", t);
+  syncGlass();
 }
 
 export function setTheme(t: Theme) {

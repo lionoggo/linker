@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Listeners } from "../components/Listeners";
 import { hotkeyActions, HotkeySettings } from "../components/HotkeySettings";
 import { NetworkPolicies } from "../components/NetworkPolicies";
@@ -14,6 +14,7 @@ import { PageHeader, PageLoad, Segmented, Switch, useKept, useToast } from "../c
 import { EnhancedState, EnhancedSwitch, HelperUpdate } from "../components/Enhanced";
 import { reloadUpdate, UpdateRow, useUpdatesOff } from "../components/Update";
 import { DnsHosts, DnsLookup, DnsPolicyList, DnsResolverList } from "../components/DnsSettings";
+import { getGlassSnapshot, onGlass, setGlass } from "../glass";
 import { accents, chooseAccent, getAccent, getTheme, isAccent, setTheme, type Accent, type Theme } from "../theme";
 
 // Field edits a text setting and saves it when the field loses focus or on
@@ -80,6 +81,31 @@ function FakeIPFilter({ value, busy, save }: { value: string[]; busy: boolean; s
         </span>
       </div>
     </div>
+  );
+}
+
+// Offered only where the app says it can show it (macOS 26 or later).
+function GlassRow() {
+  const { t } = useT();
+  const glass = useSyncExternalStore(onGlass, getGlassSnapshot);
+  if (!glass.available) return null;
+  return (
+    <Row
+      find={words.theme}
+      title={t("set.glass")}
+      hint={
+        <>
+          {t("set.glass.hint")}
+          {glass.wanted && glass.held && (
+            <span className="block text-warn" role="status" data-glass-held={glass.held}>
+              {t(`set.glass.${glass.held}`)}
+            </span>
+          )}
+        </>
+      }
+    >
+      <Switch label={t("set.glass")} on={glass.wanted} onChange={setGlass} />
+    </Row>
   );
 }
 
@@ -214,18 +240,20 @@ function NotificationSettings() {
     }
   };
   return (
-    <section className="card overflow-hidden" aria-label={t("set.notes")}>
-      <FindSection text={t("set.notes")}>
-      <div className="border-b border-line px-5 py-2.5">
-        <div className="label">{t("set.notes")}</div>
-        <div className="mt-0.5 text-[12px] text-muted">{t("set.notes.hint")}</div>
+    <section aria-label={t("set.notes")}>
+      <div className="px-1 pb-1.5">
+        <h2 className="label">{t("set.notes")}</h2>
+        <p className="mt-0.5 text-[12px] text-muted">{t("set.notes.hint")}</p>
       </div>
+      <div className="card overflow-hidden">
+      <FindSection text={t("set.notes")}>
       {noteKinds.map((k) => (
         <Row key={k} find={words.notes} title={t(`set.note.${k}`)} hint={t(`set.note.${k}.hint`)}>
           <Switch label={t(`set.note.${k}`)} on={!!on?.[k]} disabled={!on || busy} onChange={(v) => set(k, v)} />
         </Row>
       ))}
       </FindSection>
+      </div>
     </section>
   );
 }
@@ -324,7 +352,7 @@ export default function Settings() {
   if (!s)
     return (
       <>
-        <PageHeader title={t("set.title")} subtitle={t("set.subtitle")} />
+        <PageHeader full title={t("set.title")} subtitle={t("set.subtitle")} />
         <div className="flex-1 px-10 pb-10">
           <PageLoad shape="rows" error={loadError} onRetry={load} />
         </div>
@@ -371,7 +399,7 @@ export default function Settings() {
 
   return (
     <>
-      <PageHeader title={t("set.title")} subtitle={t("set.subtitle")}>
+      <PageHeader full title={t("set.title")} subtitle={t("set.subtitle")}>
         <SearchToggle value={q} onChange={setQ} placeholder={t("set.find")} hotkey />
       </PageHeader>
       <FindProvider q={q}>
@@ -422,8 +450,9 @@ export default function Settings() {
             </button>
           </Row>
         </section>
-        <section className="card overflow-hidden">
-          <div className="label border-b border-line px-5 py-2.5">{t("set.general")}</div>
+        <section>
+          <h2 className="label px-1 pb-1.5">{t("set.general")}</h2>
+          <div className="card overflow-hidden">
           <Findable line text={[t("set.updateReminders"), words.update]}>
             <UpdateRow />
           </Findable>
@@ -466,6 +495,7 @@ export default function Settings() {
               }}
             />
           </Row>
+          <GlassRow />
           <Row find={words.accent} title={t("set.accent")} hint={t("set.accent.hint")}>
             <div className="flex items-center gap-2" role="radiogroup" aria-label={t("set.accent")}>
               {accents.map((a) => (
@@ -527,11 +557,11 @@ export default function Settings() {
           {s.quick_links_trusted !== undefined && (
             <Row find={words.links} title={t("link.settings")} hint={t("link.settingsHint")}>
               {s.quick_links_trusted.length === 0 ? (
-                <span className="text-[12.5px] text-muted">{t("link.none")}</span>
+                <span className="text-[12px] text-muted">{t("link.none")}</span>
               ) : (
                 <div className="flex flex-col items-end gap-1.5">
                   {s.quick_links_trusted.map((k) => (
-                    <div key={k} className="flex items-center gap-2 text-[12.5px]">
+                    <div key={k} className="flex items-center gap-2 text-[12px]">
                       <span>{t(`link.kind.${k}` as "link.kind.mode")}</span>
                       <button
                         className="btn-ghost h-7 px-2.5 text-[12px]"
@@ -595,6 +625,7 @@ export default function Settings() {
             <Switch label={t("set.lan")} on={s.allow_lan} disabled={busy} onChange={(v) => save({ allow_lan: v })} />
           </Row>
           {s.allow_lan && s.lan_user !== undefined && <LANAuthRows s={s} busy={busy} save={save} />}
+          </div>
         </section>
 
         <Findable text={[t("np.title"), t("np.hint"), words.networks]}>
@@ -602,8 +633,9 @@ export default function Settings() {
         </Findable>
 
         <NotificationSettings />
-        <section className="card overflow-hidden">
-          <div className="label border-b border-line px-5 py-2.5">{t("set.network")}</div>
+        <section>
+          <h2 className="label px-1 pb-1.5">{t("set.network")}</h2>
+          <div className="card overflow-hidden">
           <FindSection text={t("set.network")}>
           <Row find={words.ports} title={t("set.listen")} hint={t("set.listen.hint")}>
             <Field value={s.listen} label={t("set.listen")} onCommit={(v) => save({ listen: v })} />
@@ -615,14 +647,16 @@ export default function Settings() {
             <Field value={s.test_url} width="w-72" label={t("set.test")} onCommit={(v) => save({ test_url: v })} />
           </Row>
           </FindSection>
+          </div>
         </section>
 
         <Findable text={[t("hotkey.title"), t("hotkey.hint"), ...hotkeyActions.map((a) => t(`hotkey.${a}`)), words.hotkeys]}>
           <HotkeySettings />
         </Findable>
 
-        <section className="card overflow-hidden">
-          <div className="label border-b border-line px-5 py-2.5">{t("set.dnsSection")}</div>
+        <section>
+          <h2 className="label px-1 pb-1.5">{t("set.dnsSection")}</h2>
+          <div className="card overflow-hidden">
           <FindSection text={t("set.dnsSection")}>
           <Row anchor="dns" find={words.dns} title={t("set.dnsRemote")} hint={t("set.dnsRemote.hint")}>
             <Field value={list(s.dns_remote)} width="w-72" label={t("set.dnsRemote")} onCommit={(v) => save({ dns_remote: parse(v) })} />
@@ -658,6 +692,7 @@ export default function Settings() {
             <DnsLookup />
           </Findable>
           </FindSection>
+          </div>
         </section>
 
         <details ref={advanced} className="card overflow-hidden" data-advanced-network>

@@ -276,7 +276,7 @@ export default function Requests() {
 
   return (
     <>
-      <PageHeader title={t("req.title")} subtitle={t("req.subtitle")}>
+      <PageHeader full title={t("req.title")} subtitle={t("req.subtitle")}>
         <Segmented
           compact
           value={view}
@@ -355,7 +355,7 @@ export default function Requests() {
           ) : (
             <div
               ref={list}
-              className="card h-full overflow-y-auto overflow-x-hidden"
+              className="h-full overflow-y-auto overflow-x-hidden border-t border-line"
               style={{ overflowAnchor: "none" }}
               onScroll={() => ((seen.current = hidden() === 0), look())}
               data-request-list
@@ -472,7 +472,7 @@ const Row = memo(
                   )}
                   <span className="min-w-0 truncate">{line}</span>
                 </span>
-                <span className={`max-w-full shrink-0 truncate ${fail ? "font-semibold" : `font-mono tabular-nums ${quiet}`}`}>{fail ? fail.text : !live ? traffic : covered ? live : <>{traffic} · {live}</>}</span>
+                <span className={`max-w-full shrink-0 truncate ${fail ? "text-bad" : `font-mono tabular-nums ${quiet}`}`}>{fail ? fail.text : !live ? traffic : covered ? live : <>{traffic} · {live}</>}</span>
               </span>
             </span>
           ) : (
@@ -484,7 +484,7 @@ const Row = memo(
                   side by side both would be cut off in a narrow window. */}
               <span className="min-w-0 text-[11px] leading-[14px]" title={fail ? `${line} · ${fail.text}` : line}>
                 <span className="block truncate">{line}</span>
-                {fail && <span className="block truncate text-[10px] font-semibold leading-[13px]">{fail.text}</span>}
+                {fail && <span className="block truncate text-[10px] leading-[13px] text-bad">{fail.text}</span>}
               </span>
               <span className={`min-w-0 text-right font-mono text-[11px] leading-[14px] tabular-nums ${quiet}`}>
                 <span className="block truncate">{traffic}</span>

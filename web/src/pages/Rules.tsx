@@ -53,7 +53,7 @@ function RuleTest({ onResult, numberOf, revision }: { onResult: (ex?: Explanatio
     onResult(undefined);
   };
   return (
-    <div className="card p-3" data-rule-test>
+    <div className="rounded-[11px] bg-fg/[0.035] p-3" data-rule-test>
       <form
         className="flex flex-wrap items-center gap-2"
         onSubmit={(e) => {
@@ -70,7 +70,7 @@ function RuleTest({ onResult, numberOf, revision }: { onResult: (ex?: Explanatio
         </button>
       </form>
       {(ex || err) && (
-        <div className="mt-2.5 flex items-start gap-2 rounded-lg bg-fg/[0.03] px-3 py-2 text-[12.5px]" data-rule-test-result>
+        <div className="mt-2.5 flex items-start gap-2 rounded-lg border border-line bg-panel px-3 py-2 text-[12px]" data-rule-test-result>
           <div className="min-w-0 flex-1">
             {err ? (
               <span className="text-bad">{err}</span>
@@ -88,9 +88,9 @@ function RuleTest({ onResult, numberOf, revision }: { onResult: (ex?: Explanatio
                             ? t("rules.test.temporary")
                             : t("rules.test.mode", { mode: ex.mode })}
                   </span>
-                  {ex.rule && <span className="selectable break-all font-mono text-[11.5px]">{ex.rule}</span>}
+                  {ex.rule && <span className="selectable break-all font-mono text-[11px]">{ex.rule}</span>}
                 </div>
-                {ex.sub_rule && <div className="mt-1 text-[11.5px] text-muted">{t("rules.test.subRule", { name: ex.sub_rule, n: ex.sub_index ?? 0 })}</div>}
+                {ex.sub_rule && <div className="mt-1 text-[11px] text-muted">{t("rules.test.subRule", { name: ex.sub_rule, n: ex.sub_index ?? 0 })}</div>}
                 <div className="mt-1 flex flex-wrap items-center gap-1">
                   {(ex.chain ?? [ex.policy]).map((c, i) => (
                     <span key={i} className="inline-flex items-center gap-1">
@@ -100,7 +100,7 @@ function RuleTest({ onResult, numberOf, revision }: { onResult: (ex?: Explanatio
                   ))}
                 </div>
                 {ex.uncertain && ex.uncertain.length > 0 && (
-                  <div className="mt-1.5 text-[11.5px] text-muted">
+                  <div className="mt-1.5 text-[11px] text-muted">
                     {t("rules.test.uncertain")} {ex.uncertain.map((u) => `#${u.index} ${u.rule}`).join(" · ")}
                   </div>
                 )}
@@ -206,7 +206,7 @@ export default function Rules() {
   const move = (from: number, to: number) => { const [lo, hi] = range(from); if (from !== to && to >= lo && to <= hi) setChange({ kind: "move", from, to }); };
   const ruleNumbers = Object.fromEntries(entries.filter((r) => !r.layer && r.index !== undefined && r.ordinal > 0).map((r) => [r.index!, r.ordinal]));
   return <>
-    <PageHeader title={t("rules.title")} subtitle={t("rules.subtitle")}>
+    <PageHeader full title={t("rules.title")} subtitle={t("rules.subtitle")}>
       <button className="btn-ghost" onClick={() => setSources({})} data-manage-rulelists><Layers size={14} />{t("ruleedit.manage")}</button>
       <button className="btn-primary" onClick={() => open({})}><Plus size={14} />{t("rules.new")}</button>
     </PageHeader>
@@ -228,7 +228,7 @@ export default function Rules() {
               onDragOver={(e) => { if (drag !== undefined && own && !fixed && r.index !== undefined) { const [dlo, dhi] = range(drag); if (r.index >= dlo && r.index <= dhi) { e.preventDefault(); setOver(r.index); } } }} onDrop={(e) => { e.preventDefault(); if (drag !== undefined && r.index !== undefined && own && !fixed) move(drag, r.index); setDrag(undefined); setOver(undefined); }}
               onDoubleClick={editSource} className={`group border-b border-line/60 last:border-0 ${isHit(r) ? "bg-accent/10" : "hover:bg-fg/[0.025]"} ${over === r.index && drag !== undefined ? "shadow-[inset_0_2px_0_rgb(var(--accent))]" : ""}`}>
               <td className="px-3 py-1.5 font-mono text-[11px] text-muted"><span className="flex items-center gap-2">{own && !fixed ? <GripVertical size={12} className="cursor-grab text-muted/50" /> : r.layer ? <Layers size={12} /> : <span className="w-3" />}{r.ordinal || "—"}</span></td>
-              <td className="px-2 py-1.5"><span className={`inline-flex items-center gap-1.5 rounded bg-fg/[0.04] px-1.5 py-0.5 font-mono text-[10.5px] ${r.removed_by ? "text-muted" : "text-fg/75"}`} title={r.type}><span className={`h-1.5 w-1.5 rounded-full ${typeTones[r.type] ?? "bg-accent"}`} />{r.type}</span></td>
+              <td className="px-2 py-1.5"><span className={`inline-flex items-center gap-1.5 rounded bg-fg/[0.04] px-1.5 py-0.5 font-mono text-[10px] ${r.removed_by ? "text-muted" : "text-fg/75"}`} title={r.type}><span className={`h-1.5 w-1.5 rounded-full ${typeTones[r.type] ?? "bg-accent"}`} />{r.type}</span></td>
               <td className="px-2 py-1.5"><div className="flex min-w-0 items-center gap-2"><span className={`selectable min-w-0 truncate font-mono text-[12px] ${r.removed_by ? "text-muted line-through" : ""}`} title={r.error || r.line}>{r.type === "MATCH" ? t("rules.everythingElse") : r.value || r.line}</span>{r.no_resolve && <span className="shrink-0 text-[10px] text-muted" title={t("rules.noResolveHint")}>no-resolve</span>}{own && <SourceTag source={raw[r.index!]?.source} t={t} />}<GoneBadge gone={gone} />{r.layer && <button className="max-w-[40%] shrink-0 truncate text-[10px] text-accent2" title={r.layer} onClick={editSource}>{layerLabel}</button>}{r.removed_by && <button className="max-w-[50%] shrink-0 truncate text-[10px] text-accent2" onClick={() => setOverride(r.removed_by)}>{t("ovr.mark.removed", { name: r.removed_by })}</button>}</div>{r.error && <div className="mt-1 flex items-center gap-1 text-[11px] text-bad"><AlertCircle size={12} />{r.error}</div>}</td>
               <td className="truncate px-2 py-1.5 text-[12px] font-medium" title={gone ? gone.line : r.type === "SUB-RULE" ? policyOf(r, t) : r.policy}>{gone ? gone.line : policyOf(r, t)}</td>
               <td className="px-2 py-1.5 text-right"><button className="btn-icon" onClick={editSource} aria-label={own ? r.removed_by ? t("ruleedit.editInactive") : `${t("rules.editBtn")} ${r.ordinal}` : t("ruleedit.source")} data-override-edit={r.layer?.startsWith("override:") ? "" : undefined}><Pencil size={12} /></button>{own && !fixed && <><button className="btn-icon hidden lg:inline-flex" disabled={r.index! <= lo} onClick={() => move(r.index!, r.index! - 1)} aria-label={t("rules.up")}><ChevronUp size={12} /></button><button className="btn-icon hidden lg:inline-flex" disabled={r.index! >= hi} onClick={() => move(r.index!, r.index! + 1)} aria-label={t("rules.down")}><ChevronDown size={12} /></button><button className="btn-icon" onClick={() => setChange({ kind: "remove", index: r.index })} aria-label={`${t("rules.remove")} ${r.line}`}><Trash2 size={12} /></button></>}</td>

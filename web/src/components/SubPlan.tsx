@@ -7,17 +7,18 @@ type T = ReturnType<typeof useT>["t"];
 
 const rank: Record<string, number> = { expired: 4, exhausted: 3, expiring: 2, low: 1 };
 
-// urgent picks the subscription whose plan most needs attention: an alert
-// first, then the least data or time left.
-export function urgent(subs: Subscription[] | undefined): Subscription | undefined {
-  const withPlan = (subs ?? []).filter((s) => s.usage && (s.usage.total > 0 || s.usage.expire));
+// byUrgency keeps the subscriptions that report a plan, the one that most
+// needs attention first: an alert, then the least data or time left.
+export function byUrgency(subs: Subscription[] | undefined): Subscription[] {
   const score = (u: SubscriptionUsage) => {
     const share = u.total > 0 ? u.remaining / u.total : 1;
     const time = u.days_left !== undefined ? Math.min(u.days_left / 30, 1) : 1;
     return (rank[u.alert ?? ""] ?? 0) * 10 + (1 - Math.min(share, time));
   };
-  return withPlan.sort((a, b) => score(b.usage!) - score(a.usage!))[0];
+  return (subs ?? []).filter((s) => s.usage && (s.usage.total > 0 || s.usage.expire)).sort((a, b) => score(b.usage!) - score(a.usage!));
 }
+
+export const urgent = (subs: Subscription[] | undefined): Subscription | undefined => byUrgency(subs)[0];
 
 // planText: "50 GB left of 100 GB · expires in 40 days".
 export function planText(u: SubscriptionUsage, t: T) {

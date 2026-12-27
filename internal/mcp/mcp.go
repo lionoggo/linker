@@ -599,7 +599,7 @@ var tools = []tool{
 	{Name: "set_node_via", Description: "Chain proxies: make a node connect through another node or group (Surge underlying-proxy, Clash dialer-proxy). Empty via removes the chain. Loops are refused.",
 		InputSchema: schema(map[string]any{"name": str("node name"), "via": str("node or group to connect through; empty to connect directly"), "dry_run": boolean("validate only")}, "name"),
 		Annotations: changes, call: post("/v1/nodes/via")},
-	{Name: "check_network", Description: "When things feel slow: measures this computer's own network (Wi-Fi/mobile, direct) and the node in use, and says which is unstable. verdict: ok, local (fix the Wi-Fi, not the node), line (switch node), offline, off.",
+	{Name: "check_network", Description: "When things feel slow: measures this computer's own connection (direct, so Wi-Fi/mobile, cable, router and broadband together) and the node in use, and says which is unstable. verdict: ok, local (check the Wi-Fi, cable or broadband; switching nodes will not help), line (switch node), offline, off.",
 		InputSchema: schema(map[string]any{}), Annotations: readOnly, call: post("/v1/diagnose")},
 	{Name: "audit_network", Description: "Read-only macOS tunnel/route/DNS observations and Linker's recovery journal. No changes or probes. Redacted by default. Findings and ownership guesses are not proof of a conflict or connectivity.", InputSchema: schema(map[string]any{"targets": strs("IP literals to inspect (max 16); no DNS lookup"), "redact": boolean("default true; false includes local network addresses")}), Annotations: readOnly, call: func(ctx context.Context, c Caller, args map[string]any) (any, error) {
 		q := url.Values{}

@@ -66,14 +66,14 @@ export function AppBlockButton({
           {!on && direct && <p className="text-[12px] leading-relaxed text-warn">{t("apps.block.direct")}</p>}
           {on && !enhanced && <p className="text-[12px] leading-relaxed text-muted">{t("apps.block.proxyNote", { app: app.name })}</p>}
           {on && mine && mine.programs > 0 && (
-            <p className="truncate text-[11.5px] text-fg/45" title={mine.folder}>
+            <p className="truncate text-[11px] text-fg/45" title={mine.folder}>
               {t("apps.block.covers", { n: mine.programs, folder: mine.folder })}
             </p>
           )}
           {busy ? (
-            <p className="text-[11.5px] text-muted">{t("apps.block.waiting")}</p>
+            <p className="text-[11px] text-muted">{t("apps.block.waiting")}</p>
           ) : (
-            block.needs_admin && <p className="text-[11.5px] text-fg/45">{t("apps.block.admin")}</p>
+            block.needs_admin && <p className="text-[11px] text-fg/45">{t("apps.block.admin")}</p>
           )}
         </div>
       )}

@@ -43,6 +43,7 @@ export function Segmented<T extends string>({
   full,
   label,
   disabled,
+  tabs,
 }: {
   value: T;
   options: { value: T; label: string }[];
@@ -52,18 +53,33 @@ export function Segmented<T extends string>({
   full?: boolean; // as wide as its container, all buttons equally wide
   label?: string;
   disabled?: boolean;
+  // tabs: the options switch what the page shows. They are then a tab list
+  // (arrows, Home and End; one tab stop), each marked data-<tabs>.
+  tabs?: string;
 }) {
+  // Choosing a tab may rebuild the page around the list, so focus is put
+  // on the new tab after it is drawn.
+  const move = (e: React.KeyboardEvent, i: number) => {
+    const n = options.length;
+    const to = e.key === "ArrowRight" ? (i + 1) % n : e.key === "ArrowLeft" ? (i + n - 1) % n : e.key === "Home" ? 0 : e.key === "End" ? n - 1 : -1;
+    if (to < 0) return;
+    e.preventDefault();
+    const next = options[to].value;
+    onChange(next);
+    requestAnimationFrame(() => document.querySelector<HTMLElement>(`[data-${tabs}="${next}"]`)?.focus());
+  };
   return (
     // Longer words take a second row rather than being cut off. With oneRow
     // they stay in one: the space beside the words shrinks (a button gets
     // narrower and its word reaches into the padding).
-    <div className={`${full ? "flex w-full" : "inline-flex min-w-0 max-w-full"} ${oneRow || full ? "" : "flex-wrap"} rounded-lg bg-fg/[0.06] p-0.5 ${disabled ? "opacity-70" : ""}`} role="group" aria-label={label} aria-busy={disabled || undefined}>
-      {options.map((o) => (
+    <div className={`${full ? "flex w-full" : "inline-flex min-w-0 max-w-full"} ${oneRow || full ? "" : "flex-wrap"} rounded-lg bg-fg/[0.06] p-0.5 ${disabled ? "opacity-70" : ""}`} role={tabs ? "tablist" : "group"} aria-label={label} aria-busy={disabled || undefined}>
+      {options.map((o, i) => (
         <button
           key={o.value}
           type="button"
           disabled={disabled}
-          aria-pressed={value === o.value}
+          aria-pressed={tabs ? undefined : value === o.value}
+          {...(tabs ? { role: "tab", "aria-selected": value === o.value, tabIndex: value === o.value ? 0 : -1, [`data-${tabs}`]: o.value, onKeyDown: (e: React.KeyboardEvent) => move(e, i) } : {})}
           onClick={() => onChange(o.value)}
           className={`h-7 ${oneRow ? "flex min-w-0 items-center justify-center" : ""} whitespace-nowrap rounded-md ${compact ? "px-2.5" : "px-3.5"} ${full ? "min-w-0 flex-1" : ""} ${oneRow ? "text-[1em]" : "text-[13px]"} font-medium transition-all ${
             value === o.value ? "bg-panel text-fg shadow-sm" : "text-muted hover:text-fg"
@@ -120,12 +136,14 @@ export function ago(at: string, t: T): string {
   return t("delay.day", { n: Math.floor(h / 24) });
 }
 
-export function PageHeader({ title, subtitle, children }: { title: string; subtitle?: string; children?: ReactNode }) {
+export function PageHeader({ title, subtitle, children, full }: { title: string; subtitle?: string; children?: ReactNode;
+  full?: boolean; // the subtitle takes the lines it needs instead of two
+}) {
   return (
     <div className="drag flex shrink-0 flex-wrap items-end justify-between gap-x-4 gap-y-3 px-10 pb-6 pt-10">
       <div className="min-w-[12rem] flex-1">
-        <h1 className="truncate text-[24px] font-semibold tracking-tight">{title}</h1>
-        {subtitle && <p className="mt-1 line-clamp-2 text-[13px] text-muted">{subtitle}</p>}
+        <h1 className="truncate text-[18px] font-semibold tracking-tight">{title}</h1>
+        {subtitle && <p className={`mt-1 text-[13px] text-muted ${full ? "" : "line-clamp-2"}`}>{subtitle}</p>}
       </div>
       <div className="no-drag flex flex-wrap items-center gap-2">{children}</div>
     </div>

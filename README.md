@@ -198,7 +198,7 @@ make test         # Go race tests
 make preview-app  # isolated Linker Preview on macOS
 ```
 
-`make app` builds `bin/Linker.app`. For development, prefer `make preview-app`: it has its own bundle ID, data directory, API port 9098, CLI `linker-preview` and login item. It can run beside the official app without replacing it or touching its profile.
+`make app` builds `bin/Linker.app`. For development, prefer `make preview-app`: it has its own bundle ID, data directory, API port 9098, CLI `linker-preview` and login item. It can run beside the official app without replacing it or touching its profile. The macOS app is built with a private WebKit API for the [glass sidebar](docs/appearance.md#glass-sidebar-macos), which the Mac App Store does not allow; `MAC_APP_TAGS=` leaves it out.
 
 For UI development, run `cd web && npm install`, start `linker daemon run` with an isolated `LINKER_HOME`, then use `LINKER_TOKEN=<token from daemon.json> npm run dev`. `make web` rebuilds the embedded UI. Never commit daemon tokens or real profiles.
 

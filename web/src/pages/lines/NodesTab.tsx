@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ClipboardPaste, Crosshair, Download, Layers, Link2, Loader2, Pencil, Plus, QrCode, RefreshCw, Rss, Server, Share2, SlidersHorizontal, Sparkles, Trash2 } from "lucide-react";
-import { api, type Change, type Subscription } from "../../api";
+import { api, type Change, type Subscription, type SubscriptionUsage } from "../../api";
 import { useApp } from "../../state";
 import { useT, type T } from "../../i18n";
 import { changeText, delayFailure, reasonText } from "../../errors";
@@ -8,11 +8,12 @@ import { countryName, placeOf } from "../../region";
 import { autoMember, exitPath, lostMainGroup, mainGroup } from "../../simple";
 import { ago, delayStale, Modal, PageHeader, ReasonButton, Segmented, Switch, usePoll, useToast } from "../../components/ui";
 import { subsChanged } from "../../subs";
-import { ActiveFilters, count, CurrentTag, DelayCell, DismissButton, FilterChips, FilterPopover, FilterSection, FilterSummary, popoverClass, SearchToggle, useDebounced, useDismissed, usePopover, useStored } from "../../components/filters";
+import { ActiveFilters, count, currentBar, currentTint, CurrentTag, DelayCell, DismissButton, FilterChips, FilterPopover, FilterSection, FilterSummary, popoverClass, SearchToggle, useDebounced, useDismissed, usePopover, useStored } from "../../components/filters";
 import { Flag } from "../../components/Flag";
 import { MiddleCut } from "../../components/MiddleCut";
 import { AddSubscriptionDialog, ImportDialog } from "../../components/dialogs";
-import { PlanBar } from "../../components/SubPlan";
+import { alertText, PlanBar, planText } from "../../components/SubPlan";
+import { bytes } from "../../format";
 import { SubscriptionEditor } from "../../components/SubscriptionEditor";
 import { EditOverride, nodeMarks, OverrideMark, OverridesDialog, OverridesLink, SCOPE_ALL, subScope, useUndoToast } from "../../components/Overrides";
 import { ExportDialog, ShareDialog } from "../../components/NodeExport";
@@ -49,7 +50,7 @@ const updatedAgo = (t: T, iso?: string) => (iso ? ago(iso, t) : t("sub.never"));
 const subName = (id: string) => id.replace(/^subscription:/, "");
 
 // NodesTab: the sources of lines (subscriptions and the lines added by
-// hand) as cards, then their lines as cards. A source card filters the
+// hand) as a list, then their lines by place. A source row filters the
 // lines (only what is shown); its switch says whether its lines are used
 // for choosing a line and Automatic (what Linker really does).
 export default function NodesTab({ tabs }: { tabs: ReactNode }) {
@@ -404,7 +405,7 @@ export default function NodesTab({ tabs }: { tabs: ReactNode }) {
   const orphans = [...new Set(overrides.map((o) => o.scope))].filter((s) => s !== SCOPE_ALL && !subs?.some((x) => subScope(x.name) === s));
   const scopeTitle = (s: string) => (s === SCOPE_ALL ? t("ovr.allTitle") : t("ovr.subTitle", { name: subName(s) }));
 
-  // Service tags get a line on every card once any line has results.
+  // Service tags get a column on every row once any line has results.
   const unlockShown = !!unlockResults && Object.keys(unlockResults).length > 0;
   const testNames = rows.filter((r) => !r.off).map((r) => r.name);
   const inUse = (r: Row) => !r.off && !r.outside;
@@ -428,7 +429,7 @@ export default function NodesTab({ tabs }: { tabs: ReactNode }) {
   // main group (the daemon refuses it too).
   const lastOn = sources.filter((s) => s.on && s.lines > 0).length <= 1;
 
-  const lineCard = (r: Row) => {
+  const lineRow = (r: Row) => {
     const n = nodeMap.get(r.name);
     const d = delays[r.name];
     const fail = delayFailure(d, t);
@@ -447,16 +448,22 @@ export default function NodesTab({ tabs }: { tabs: ReactNode }) {
         title={r.off ? t("ln.offPick", { name: r.sourceLabel }) : r.outside ? t("ln.outsidePick") : r.nick ? r.label : r.name}
         onClick={() => choose(r)}
         onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && (e.preventDefault(), choose(r))}
-        className={`card group relative flex cursor-pointer flex-col gap-1 px-3.5 py-2.5 text-left transition-all ${unlockShown ? "h-[7.25rem]" : "h-[5.75rem]"} ${r.off || r.outside ? "opacity-50" : ""} ${
-          flash === r.name ? "bg-accent/20" : tag ? "bg-accent/[0.08] shadow-[0_0_0_1.5px_rgb(var(--accent))]" : "hover:shadow-[0_0_0_1px_rgb(var(--accent2)/0.4)]"
-        }`}
+        className={`group relative grid min-h-[36px] cursor-pointer items-center gap-x-2 px-3 py-1.5 text-left first:rounded-t-[10px] last:rounded-b-[10px] focus-visible:-outline-offset-2 ${
+          unlockShown ? "grid-cols-[minmax(0,1.2fr)_minmax(0,0.8fr)_minmax(0,1.5fr)_5rem_1.5rem]" : "grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)_5rem_1.5rem]"
+        } ${r.off || r.outside ? "[&>*:not(:last-child)]:opacity-50" : ""} ${flash === r.name ? "bg-accent/20" : tag ? currentTint : "hover:bg-fg/[0.03]"}`}
       >
-        <div className="flex min-w-0 items-start gap-2">
-          <Flag code={r.code} size={18} className="self-start mt-[3px]" />
-          <MiddleCut lazy lines={2} text={r.nick || r.label} className="max-h-[2.75em] min-w-0 flex-1 text-[13.5px] font-medium leading-snug" />
+        {tag && currentBar}
+        <span className="flex min-w-0 items-center gap-2">
+          <Flag code={r.code} size={16} />
+          {/* A long name takes as many lines as it needs: never cut off. */}
+          <span className="min-w-0 break-words text-[13px] font-medium leading-snug">{r.nick || r.label}</span>
+          {tag && <CurrentTag>{tag}</CurrentTag>}
+          {marks.map((m) => (
+            <OverrideMark key={m.text} text={m.text} title={m.title} onOpen={() => setOverride(m.name)} />
+          ))}
           {n?.missing_credentials && (
             <button
-              className="shrink-0 rounded bg-bad/15 px-1.5 text-[10.5px] font-medium text-bad hover:bg-bad/25"
+              className="shrink-0 rounded bg-bad/15 px-1.5 text-[10px] font-medium text-bad hover:bg-bad/25"
               title={t("loc.missingCredsHint")}
               data-missing-credentials={r.name}
               onClick={(e) => (e.stopPropagation(), setDialog("import"))}
@@ -464,50 +471,41 @@ export default function NodesTab({ tabs }: { tabs: ReactNode }) {
               {t("loc.missingCreds")}
             </button>
           )}
-          <span className="-my-1 -mr-1.5 opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100">
-            <MenuButton label={t("ln.lineMenu", { name: r.nick || r.label })} className="btn-icon h-6 w-6" size={13}>
-              {(close) => (
-                <>
-                  <MenuItem icon={<Link2 size={13} />} onClick={() => (close(), setViaFor(r.name))}>
-                    {via ? t("ln.viaShort", { name: nicks[via] || via }) : t("ln.via")}
-                  </MenuItem>
-                  <MenuItem icon={<Pencil size={13} />} onClick={() => (close(), setRenaming(r.name))}>
-                    {t("loc.nickname")}
-                  </MenuItem>
-                  <MenuItem icon={<Share2 size={13} />} onClick={() => (close(), setSharing(r.name))}>
-                    {t("share.action", { name: r.nick || r.label })}
-                  </MenuItem>
-                  {r.own && (
-                    <>
-                      {menuSep}
-                      <MenuItem danger icon={<Trash2 size={13} />} onClick={() => (close(), setDeleting([r.name]))}>
-                        {t("ln.remove")}
-                      </MenuItem>
-                    </>
-                  )}
-                </>
-              )}
-            </MenuButton>
-          </span>
-        </div>
-        {/* One line under the name, whatever the card carries: tags first,
-            then where it is; the reason a test failed is in the delay's
-            title. Every card is as tall as the others. */}
-        <div className="mt-auto flex min-w-0 items-center gap-1.5 text-[11.5px] text-muted">
-          {tag && <CurrentTag>{tag}</CurrentTag>}
-          {marks.map((m) => (
-            <OverrideMark key={m.text} text={m.text} title={m.title} onOpen={() => setOverride(m.name)} />
-          ))}
-          <span className="min-w-0 flex-1 truncate" title={fail?.cause ? `${sub} · ${fail.cause}` : sub}>
-            {sub}
-          </span>
-          {testing.has(r.name) ? <Loader2 size={13} className="shrink-0 animate-spin text-muted" /> : <DelayCell d={d} inline className="shrink-0 [&>span]:hidden" />}
-        </div>
+        </span>
+        <span className={`min-w-0 break-words text-[11px] ${tag ? "text-fg/75" : "text-muted"}`} title={fail?.cause ? `${sub} · ${fail.cause}` : sub}>
+          {sub}
+        </span>
         {unlockShown && (
-          <div className="h-[18px] shrink-0 overflow-hidden [&>[data-unlock-tags]]:mt-0 [&>[data-unlock-tags]]:flex-nowrap">
+          <span className="block min-w-0">
             <ServiceTags results={unlockResults?.[r.name]} targets={targets} />
-          </div>
+          </span>
         )}
+        <span className="flex justify-end">{testing.has(r.name) ? <Loader2 size={13} className="shrink-0 animate-spin text-muted" /> : <DelayCell d={d} inline className="[&>span]:hidden" />}</span>
+        <span className="flex justify-end">
+          <MenuButton label={t("ln.lineMenu", { name: r.nick || r.label })} className="btn-icon h-6 w-6" size={13}>
+            {(close) => (
+              <>
+                <MenuItem icon={<Link2 size={13} />} onClick={() => (close(), setViaFor(r.name))}>
+                  {via ? t("ln.viaShort", { name: nicks[via] || via }) : t("ln.via")}
+                </MenuItem>
+                <MenuItem icon={<Pencil size={13} />} onClick={() => (close(), setRenaming(r.name))}>
+                  {t("loc.nickname")}
+                </MenuItem>
+                <MenuItem icon={<Share2 size={13} />} onClick={() => (close(), setSharing(r.name))}>
+                  {t("share.action", { name: r.nick || r.label })}
+                </MenuItem>
+                {r.own && (
+                  <>
+                    {menuSep}
+                    <MenuItem danger icon={<Trash2 size={13} />} onClick={() => (close(), setDeleting([r.name]))}>
+                      {t("ln.remove")}
+                    </MenuItem>
+                  </>
+                )}
+              </>
+            )}
+          </MenuButton>
+        </span>
       </div>
     );
   };
@@ -518,6 +516,12 @@ export default function NodesTab({ tabs }: { tabs: ReactNode }) {
     const name = isSub ? subName(s.id) : t("loc.manual");
     const custom = !!sb && !!(sb.filter || sb.exclude || sb.rename?.length || sb.flag || inScope(s.id).length);
     const sel = browsing === s.id;
+    const count = sb?.last_error && !sb.updated_at ? t("sub.neverOk") : t("ln.count", { n: s.lines });
+    const more = !isSub ? t("ln.manualNote") : sb?.updated_at ? t(sb.last_error ? "ln.cached" : "ln.updated", { ago: updatedAgo(t, sb.updated_at) }) : "";
+    const whole = [
+      !isSub ? t("ln.manualBody", { n: s.lines }) : sb?.last_error ? (sb.updated_at ? t("sub.usingCache", { n: s.lines, ago: updatedAgo(t, sb.updated_at) }) : t("sub.neverOk")) : t("sub.line", { nodes: s.lines, ago: updatedAgo(t, sb?.updated_at) }),
+      sb?.last_error ? (reasonText(sb.last_error_code, sb.last_error_args, sb.last_error, t)?.text ?? sb.last_error) : "",
+    ].filter(Boolean).join(" · ");
     return (
       <div
         key={s.id}
@@ -527,37 +531,38 @@ export default function NodesTab({ tabs }: { tabs: ReactNode }) {
         data-source={s.id}
         onClick={() => browse(sel ? ALL : s.id)}
         onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && (e.preventDefault(), browse(sel ? ALL : s.id))}
-        className={`card flex min-w-0 cursor-pointer flex-col gap-1.5 p-3.5 text-left transition-all ${sel ? "shadow-[0_0_0_1.5px_rgb(var(--accent))]" : "hover:shadow-[0_0_0_1px_rgb(var(--accent2)/0.4)]"} ${
-          s.on ? "" : "opacity-60"
-        }`}
+        className={`relative flex min-h-[40px] cursor-pointer items-center gap-2 px-3 py-1.5 text-left focus-visible:-outline-offset-2 ${sel ? currentTint : "hover:bg-fg/[0.03]"}`}
       >
-        <div className="flex min-w-0 items-center gap-2">
-          <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-fg/[0.06] text-muted">{isSub ? <Rss size={14} /> : <Server size={14} />}</span>
-          <span className="min-w-0 flex-1 truncate text-[14px] font-medium" title={name}>
-            {name}
-          </span>
-          <span className="shrink-0 rounded bg-fg/[0.06] px-1.5 py-px text-[10.5px] text-muted">{isSub ? t("ln.tagSub") : t("ln.tagManual")}</span>
-          {custom && <span className="shrink-0 rounded bg-accent/10 px-1.5 py-px text-[10.5px] text-accent-ink">{t("ln.customized")}</span>}
-          {sb?.last_error && <span className="shrink-0 rounded bg-bad/15 px-1.5 py-px text-[10.5px] text-bad">{t("ln.updateFailed")}</span>}
-        </div>
-        <div className={`truncate text-[12px] ${sb?.last_error ? "text-bad" : "text-muted"}`} title={sb?.last_error ? (reasonText(sb.last_error_code, sb.last_error_args, sb.last_error, t)?.text ?? sb.last_error) : undefined}>
-          {!isSub
-            ? t("ln.manualBody", { n: s.lines })
-            : sb?.last_error
-              ? sb.updated_at
-                ? t("sub.usingCache", { n: s.lines, ago: updatedAgo(t, sb.updated_at) })
-                : t("sub.neverOk")
-              : t("sub.line", { nodes: s.lines, ago: updatedAgo(t, sb?.updated_at) })}
-        </div>
-        {sb?.usage && (sb.usage.total > 0 || sb.usage.expire) && <PlanBar usage={sb.usage} compact />}
+        {sel && currentBar}
+        <span className={`flex shrink-0 text-muted ${s.on ? "" : "opacity-60"}`}>{isSub ? <Rss size={14} /> : <Server size={14} />}</span>
+        <span className={`min-w-[3rem] max-w-[11rem] truncate text-[13px] font-medium ${s.on ? "" : "opacity-60"}`} title={name}>
+          {name}
+        </span>
+        <span className="shrink-0 rounded bg-fg/[0.06] px-1.5 py-px text-[10px] text-muted">{isSub ? t("ln.tagSub") : t("ln.tagManual")}</span>
+        {custom && <span className="shrink-0 rounded bg-accent/10 px-1.5 py-px text-[10px] text-accent-ink">{t("ln.customized")}</span>}
+        {sb?.last_error && <span className="shrink-0 rounded bg-bad/15 px-1.5 py-px text-[10px] text-bad">{t("ln.updateFailed")}</span>}
+        <span className="min-w-0 flex-1 truncate text-[12px] text-muted" title={whole} data-source-meta>
+          <span className={sb?.last_error && !sb.updated_at ? "text-bad" : ""}>{count}</span>
+          {more && <span className="hidden min-[980px]:inline"> · {more}</span>}
+        </span>
+        {sb?.usage && (sb.usage.total > 0 || sb.usage.expire) && <SourcePlan name={name} usage={sb.usage} />}
         {isSub && inScope(s.id).length > 0 && (
           // How many overrides, how many off, warnings; opens them.
-          <div onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
+          <span className="shrink-0" onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
             <OverridesLink items={inScope(s.id)} label={t("ovr.link")} onOpen={() => setScope(s.id)} />
-          </div>
+          </span>
         )}
-        <div className="mt-auto flex items-center gap-2 pt-1" onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
-          <span title={s.on && lastOn ? t("ln.lastSource") : t("ln.useSourceHint")}>
+        <span className="flex shrink-0 items-center gap-1.5" onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
+          <span className="flex items-center gap-1 text-[11px] text-muted">
+            {switching?.id === s.id ? (
+              <>
+                <Loader2 size={12} className="shrink-0 animate-spin" /> {t("ln.applying")}
+              </>
+            ) : (
+              <span className="hidden min-[980px]:inline">{s.on ? t("ln.inUse") : t("ln.notInUse")}</span>
+            )}
+          </span>
+          <span className="flex" title={s.on && lastOn ? t("ln.lastSource") : s.on ? t("ln.useSourceHint") : t("ln.notInUse")}>
             {/* The last source in use stays on: the switch looks as usual
                 and says why when pressed, rather than greying out. */}
             <Switch
@@ -566,17 +571,6 @@ export default function NodesTab({ tabs }: { tabs: ReactNode }) {
               label={t("ln.useSource", { name })}
               onChange={(v) => (!v && lastOn && s.lines > 0 ? toast.fail(t("ln.lastSource")) : setOn(s.id, v))}
             />
-          </span>
-          <span className="flex min-w-0 flex-1 items-center gap-1 truncate text-[11.5px] text-muted">
-            {switching?.id === s.id ? (
-              <>
-                <Loader2 size={12} className="shrink-0 animate-spin" /> {t("ln.applying")}
-              </>
-            ) : s.on ? (
-              t("ln.inUse")
-            ) : (
-              t("ln.notInUse")
-            )}
           </span>
           <MenuButton label={t("ln.srcMenu", { name })}>
             {(close) =>
@@ -616,14 +610,14 @@ export default function NodesTab({ tabs }: { tabs: ReactNode }) {
               )
             }
           </MenuButton>
-        </div>
+        </span>
       </div>
     );
   };
 
   return (
     <>
-      <PageHeader title={t("loc.title")} subtitle={t("ln.subtitle")}>
+      <PageHeader full title={t("loc.title")} subtitle={t("ln.subtitle")}>
         <ReasonButton className="btn-ghost" off={testOff} disabled={!status || rows.length === 0} onClick={() => runTest(testNames).catch(toast.fail)} data-test-lines>
           <RefreshCw size={13} /> {filtered ? t("loc.testN", { n: testNames.length }) : t("loc.test")}
         </ReasonButton>
@@ -645,7 +639,7 @@ export default function NodesTab({ tabs }: { tabs: ReactNode }) {
       </PageHeader>
       <div ref={listRef} onScroll={onListScroll} className="flex-1 scroll-pt-14 space-y-4 overflow-y-auto overflow-x-hidden px-10 pb-10">
         {tabs}
-        <div className="grid auto-rows-fr gap-3 [grid-template-columns:repeat(auto-fill,minmax(14.5rem,1fr))]" data-sources>
+        <div className="card divide-y divide-line/60" data-sources>
           <div
             role="button"
             tabIndex={0}
@@ -653,15 +647,12 @@ export default function NodesTab({ tabs }: { tabs: ReactNode }) {
             data-source="all"
             onClick={() => browse(ALL)}
             onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && (e.preventDefault(), browse(ALL))}
-            className={`card flex cursor-pointer flex-col gap-1.5 p-3.5 text-left transition-all ${browsing === ALL ? "shadow-[0_0_0_1.5px_rgb(var(--accent))]" : "hover:shadow-[0_0_0_1px_rgb(var(--accent2)/0.4)]"}`}
+            className={`relative flex min-h-[40px] cursor-pointer items-center gap-2 rounded-t-[10px] px-3 py-1.5 focus-visible:-outline-offset-2 ${browsing === ALL ? currentTint : "hover:bg-fg/[0.03]"}`}
           >
-            <div className="flex items-center gap-2">
-              <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-fg/[0.06] text-muted">
-                <Layers size={14} />
-              </span>
-              <span className="text-[14px] font-medium">{t("ln.allSources")}</span>
-            </div>
-            <div className="text-[12px] text-muted">{t("ln.allSourcesBody", { n: all.length, on: onLines })}</div>
+            {browsing === ALL && currentBar}
+            <Layers size={14} className="shrink-0 text-muted" />
+            <span className="shrink-0 text-[13px] font-medium">{t("ln.allSources")}</span>
+            <span className="min-w-0 truncate text-[12px] text-muted">{t("ln.allSourcesBody", { n: all.length, on: onLines })}</span>
           </div>
           {sources.map(sourceCard)}
           <AddSource onSub={() => setDialog("sub")} onManual={() => setDialog("import")} />
@@ -683,7 +674,7 @@ export default function NodesTab({ tabs }: { tabs: ReactNode }) {
         {sources
           .filter((s) => !s.on)
           .map((s) => (
-            <div key={s.id} className="card flex items-center gap-3 border-l-[3px] border-warn p-3.5 text-[13px]" role="status" data-source-off={s.id}>
+            <div key={s.id} className="card flex items-center gap-3 border-l-[3px] border-l-warn p-3.5 text-[13px]" role="status" data-source-off={s.id}>
               <p className="min-w-0 flex-1">{t("ln.offNote", { name: sourceLabel(s.id), n: s.lines })}</p>
               <button className="btn-ghost shrink-0" disabled={!!switching} onClick={() => setOn(s.id, true)}>
                 {t("ln.turnOn")}
@@ -691,7 +682,7 @@ export default function NodesTab({ tabs }: { tabs: ReactNode }) {
             </div>
           ))}
         {lost && (
-          <div className="card flex items-center gap-3 border-l-[3px] border-warn p-4 text-[13px]" role="status" data-lines-lost>
+          <div className="card flex items-center gap-3 border-l-[3px] border-l-warn p-4 text-[13px]" role="status" data-lines-lost>
             <div className="min-w-0 flex-1">
               <div className="font-medium">{t("loc.lostTitle")}</div>
               <div className="mt-0.5 text-[12px] text-muted">{t("loc.lostBody")}</div>
@@ -717,7 +708,7 @@ export default function NodesTab({ tabs }: { tabs: ReactNode }) {
           </div>
         )}
         {!copiesClosed && (
-          <div className="card flex items-center gap-3 border-l-[3px] border-accent p-3.5 text-[13px]" role="status" data-dup-lines={copies.length}>
+          <div className="card flex items-center gap-3 border-l-[3px] border-l-accent p-3.5 text-[13px]" role="status" data-dup-lines={copies.length}>
             <div className="min-w-0 flex-1">
               <div className="font-medium">{t("loc.dup.title", { n: copies.length })}</div>
               <div className="mt-0.5 text-[12px] text-muted">{t("loc.dup.hint")}</div>
@@ -740,7 +731,7 @@ export default function NodesTab({ tabs }: { tabs: ReactNode }) {
           </div>
         )}
         {selected === "DIRECT" && all.length > 0 && (
-          <div className="card flex items-center gap-3 border-l-[3px] border-accent p-4 text-[13px]" role="status">
+          <div className="card flex items-center gap-3 border-l-[3px] border-l-accent p-4 text-[13px]" role="status">
             <div className="min-w-0 flex-1">
               <div className="font-medium">{t("loc.directNow")}</div>
               <div className="mt-0.5 text-[12px] text-muted">{t("ln.directNowHint")}</div>
@@ -764,8 +755,8 @@ export default function NodesTab({ tabs }: { tabs: ReactNode }) {
                     <Layers size={14} />
                   </span>
                   <span className="min-w-0 flex-1">
-                    <span className="block truncate text-[13.5px] font-medium">{name}</span>
-                    <MiddleCut lazy text={using ? t("pol.using", { name: nicks[using] || using }) : t("pol.group")} className="block text-[11.5px] text-muted" />
+                    <span className="block truncate text-[13px] font-medium">{name}</span>
+                    <MiddleCut lazy text={using ? t("pol.using", { name: nicks[using] || using }) : t("pol.group")} className="block text-[11px] text-muted" />
                   </span>
                   {on && <CurrentTag>{t("loc.current")}</CurrentTag>}
                 </button>
@@ -866,8 +857,8 @@ export default function NodesTab({ tabs }: { tabs: ReactNode }) {
                 <span className="text-[12px] font-normal tabular-nums">{s.rows.length}</span>
               </h2>
             )}
-            <div className="grid gap-2.5 p-px [grid-template-columns:repeat(auto-fill,minmax(12rem,1fr))]" data-cards>
-              {s.rows.map(lineCard)}
+            <div className="card divide-y divide-line/60" data-cards>
+              {s.rows.map(lineRow)}
             </div>
           </section>
         ))}
@@ -923,7 +914,7 @@ export default function NodesTab({ tabs }: { tabs: ReactNode }) {
   );
 }
 
-// AddSource is the last card of the source row: a subscription link, or
+// AddSource is the last row of the source list: a subscription link, or
 // lines pasted by hand.
 function AddSource({ onSub, onManual }: { onSub: () => void; onManual: () => void }) {
   const { t } = useT();
@@ -937,9 +928,9 @@ function AddSource({ onSub, onManual }: { onSub: () => void; onManual: () => voi
         aria-expanded={p.open}
         onClick={p.toggle}
         data-add-source
-        className="flex h-full min-h-[5.5rem] w-full items-center justify-center gap-2 rounded-xl border border-dashed border-line text-[13px] text-muted transition-colors hover:border-fg/25 hover:text-fg"
+        className="flex min-h-[36px] w-full items-center gap-2 rounded-b-[10px] px-3 text-[12px] text-muted hover:bg-fg/[0.03] hover:text-fg focus-visible:-outline-offset-2"
       >
-        <Plus size={15} /> {t("ln.addSource")}
+        <Plus size={14} /> {t("ln.addSource")}
       </button>
       {p.open && (
         <div ref={p.panelRef} role="menu" onKeyDown={p.onKeyDown} className={`${popoverClass} w-[14rem] space-y-0.5 p-1.5`} style={p.pos}>
@@ -952,6 +943,40 @@ function AddSource({ onSub, onManual }: { onSub: () => void; onManual: () => voi
         </div>
       )}
     </div>
+  );
+}
+
+// SourcePlan is a subscription's plan on its row: the bar and the amount;
+// a click says it in full.
+function SourcePlan({ name, usage }: { name: string; usage: SubscriptionUsage }) {
+  const { t } = useT();
+  const p = usePopover();
+  const bad = usage.alert === "expired" || usage.alert === "exhausted";
+  const tone = bad ? "text-bad" : usage.alert ? "text-warn" : "text-muted";
+  const amount = usage.total > 0 && !bad ? t("home.left", { n: bytes(usage.remaining) }) : "";
+  const days = !bad && usage.days_left !== undefined && usage.days_left > 0 ? t("home.endsIn", { n: usage.days_left }) : "";
+  const short = [alertText(usage, t), amount].filter(Boolean).join(" · ") || days;
+  const full = [alertText(usage, t), planText(usage, t)].filter(Boolean).join(" · ");
+  return (
+    <span className="shrink-0" ref={p.wrapRef} onBlur={p.onBlur} onPointerDown={p.onPointerDown} onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
+      <button ref={p.buttonRef} type="button" className={`flex items-center gap-1.5 rounded text-[11px] ${tone}`} aria-haspopup="dialog" aria-expanded={p.open} title={full} onClick={p.toggle} data-source-plan>
+        {usage.total > 0 && (
+          <span className="h-1.5 w-12 overflow-hidden rounded-full bg-fg/[0.08]">
+            <span className={`block h-full rounded-full ${bad ? "bg-bad" : usage.alert ? "bg-warn" : "bg-accent"}`} style={{ width: `${Math.min(100, Math.max((usage.used / usage.total) * 100, 1))}%` }} />
+          </span>
+        )}
+        <span className="whitespace-nowrap tabular-nums">{short}</span>
+        {days && days !== short && <span className="hidden whitespace-nowrap tabular-nums min-[980px]:inline">· {days}</span>}
+      </button>
+      {p.open && (
+        <div ref={p.panelRef} role="dialog" aria-label={name} onKeyDown={p.onKeyDown} className={`${popoverClass} w-[18rem] cursor-default text-[12px]`} style={p.pos}>
+          <button type="button" className="sr-only" onClick={() => p.close(true)}>
+            {t("unl.closeList")}
+          </button>
+          <PlanBar usage={usage} compact />
+        </div>
+      )}
+    </span>
   );
 }
 

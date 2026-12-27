@@ -38,7 +38,7 @@ export function RouteCheckCard({ running, direct }: { running: boolean; direct: 
           <Route size={17} />
         </span>
         <div className="min-w-[10rem] flex-1">
-          <div className="text-[13.5px] font-medium">{t("rcheck.title")}</div>
+          <div className="text-[13px] font-medium">{t("rcheck.title")}</div>
           <div className="text-[12px] leading-relaxed text-muted">{running ? t("rcheck.hint", { sites }) : t("rcheck.off")}</div>
         </div>
         <button className="btn-ghost shrink-0" disabled={busy || !running} onClick={check}>
@@ -53,7 +53,7 @@ export function RouteCheckCard({ running, direct }: { running: boolean; direct: 
             if (!rows.length) return null;
             return (
               <div key={cat} className="px-5 py-2.5">
-                <div className="pb-1 text-[11.5px] font-medium uppercase tracking-wide text-muted">{t(`rcheck.cat.${cat}`)}</div>
+                <div className="pb-1 text-[11px] font-medium uppercase tracking-wide text-muted">{t(`rcheck.cat.${cat}`)}</div>
                 {rows.map((r) => (
                   <Row key={r.id} r={r} mode={data?.mode} />
                 ))}
@@ -95,7 +95,7 @@ function Row({ r, mode }: { r: RouteCheckResult; mode?: string }) {
         ) : (
           <span className="text-bad">{why}</span>
         )}
-        <span className="min-w-0 flex-1 truncate text-[12.5px] text-muted" title={rule}>
+        <span className="min-w-0 flex-1 truncate text-[12px] text-muted" title={rule}>
           {path && (predicted ? t(r.predicted_unsure ? "rcheck.predictedUnsure" : "rcheck.predicted", { path }) : path)}
           {path && " · "}
           {rule || t("rcheck.noRule", { mode: mode ?? "" })}

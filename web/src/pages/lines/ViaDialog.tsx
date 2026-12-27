@@ -53,7 +53,7 @@ export function ViaDialog({ name, nodes, onClose, onDone }: { name: string; node
   );
   return (
     <Modal title={t("ln.viaTitle", { name: nicks[name] || name })} onClose={onClose}>
-      <p className="mb-3 text-[12.5px] text-muted">{t("pol.viaHint")}</p>
+      <p className="mb-3 text-[12px] text-muted">{t("pol.viaHint")}</p>
       <input
         className="field mb-2 h-8 w-full px-2.5 text-[13px]"
         value={q}

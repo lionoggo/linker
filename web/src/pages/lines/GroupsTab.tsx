@@ -135,14 +135,14 @@ export default function GroupsTab({ tabs }: { tabs: ReactNode }) {
 
   return (
     <>
-      <PageHeader title={t("loc.title")} subtitle={t("ln.subtitle")}>
+      <PageHeader full title={t("loc.title")} subtitle={t("ln.subtitle")}>
         <button className="btn-primary" disabled={!config || !nodes} onClick={() => setDialog({})} data-new-group>
           <Plus size={14} /> {t("ln.newGroup")}
         </button>
       </PageHeader>
       <div className="flex-1 space-y-4 overflow-y-auto overflow-x-hidden px-10 pb-10">
         {tabs}
-        <p className="max-w-[62ch] text-[12.5px] leading-relaxed text-muted">{t("ln.groupsIntro")}</p>
+        <p className="max-w-[62ch] text-[12px] leading-relaxed text-muted">{t("ln.groupsIntro")}</p>
         {unlockOn && <UnlockNotes u={unl} />}
         {groups.length === 0 && (
           <Empty icon={<Layers size={28} />} title={t("pol.empty")}>
@@ -166,7 +166,7 @@ export default function GroupsTab({ tabs }: { tabs: ReactNode }) {
                 >
                   <Flag code={cc} size={18} />
                   <span className="min-w-0 flex-1">
-                    <span className="block truncate text-[13.5px] font-medium">{countryName(cc, lang)}</span>
+                    <span className="block truncate text-[13px] font-medium">{countryName(cc, lang)}</span>
                     <span className="block truncate text-[12px] text-muted">{t("ln.regionLines", { n })}</span>
                   </span>
                   <span className="flex shrink-0 items-center gap-1 text-[12px] text-accent2">

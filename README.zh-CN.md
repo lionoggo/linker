@@ -181,7 +181,7 @@ make test         # Go race 测试
 make preview-app  # macOS 上独立的 Linker Preview
 ```
 
-`make app` 构建 `bin/Linker.app`。开发时建议使用 `make preview-app`：它具有独立的 bundle ID、数据目录、API 端口 9098、CLI `linker-preview` 和登录项，可与正式 App 并行运行，无需替换正式 App 或改动其配置。
+`make app` 构建 `bin/Linker.app`。开发时建议使用 `make preview-app`：它具有独立的 bundle ID、数据目录、API 端口 9098、CLI `linker-preview` 和登录项，可与正式 App 并行运行，无需替换正式 App 或改动其配置。macOS App 为[玻璃侧边栏](docs/appearance.md#glass-sidebar-macos)使用了一个 WebKit 私有 API，Mac App Store 不允许；`MAC_APP_TAGS=` 可将其去掉。
 
 开发界面时运行 `cd web && npm install`，使用独立的 `LINKER_HOME` 启动 `linker daemon run`，再以 `LINKER_TOKEN=<daemon.json 中的 token> npm run dev` 启动前端。`make web` 重建内嵌界面。不要提交 daemon token 或真实配置。
 

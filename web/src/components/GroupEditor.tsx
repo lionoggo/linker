@@ -285,7 +285,7 @@ export function GroupEditor({
                 if ("head" in it) {
                   const src = it.head === "source" ? it.source : "";
                   return (
-                    <li key={`# ${it.head} ${src}`} className="px-3 pb-1 pt-2 text-[11.5px] font-medium text-muted">
+                    <li key={`# ${it.head} ${src}`} className="px-3 pb-1 pt-2 text-[11px] font-medium text-muted">
                       {it.head === "gone" ? t("grp.gone") : it.head === "policies" ? t("ln.groupsAndDirect") : src === "profile" ? t("loc.manual") : src.replace(/^subscription:/, "")}
                       {off.has(src) && offTag}
                     </li>
@@ -302,7 +302,7 @@ export function GroupEditor({
                       {kind === "group" && <span className="shrink-0 rounded bg-fg/5 px-1.5 py-px text-[10px] text-muted">{t("grp.isGroup")}</span>}
                       {kind === "tailnet" && <span className="shrink-0 rounded bg-fg/5 px-1.5 py-px text-[10px] text-muted">Tailscale</span>}
                       {kind === "gone" && tailnet !== undefined && <span className="shrink-0 text-[10px] text-bad">{t("grp.gone")}</span>}
-                      <span className="ml-auto shrink-0 text-[11.5px] text-muted">
+                      <span className="ml-auto shrink-0 text-[11px] text-muted">
                         {/* A fallback group tries its members in the order they were ticked. */}
                         {type === "fallback" && ticked.has(m) ? members.indexOf(m) + 1 : code && countryName(code, lang)}
                       </span>

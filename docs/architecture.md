@@ -327,6 +327,11 @@ state, socket or privileged service identity. The two Helpers still use the same
 TUN address family and macOS DNS listener, so they should not both actively
 enable TUN at the same time.
 
+Every macOS app build (Preview, official, CI and release) adds the build tag
+in `MAC_APP_TAGS` (`private_mac_apis`, one private WebKit key for the
+[glass sidebar](appearance.md#glass-sidebar-macos)). The Mac App Store does
+not allow private API; `MAC_APP_TAGS=` builds without it.
+
 ## 12. Request and data flows
 
 ### System-proxy request

@@ -242,7 +242,7 @@ function SetupCard({ info, onSaved, onClose }: { info: AssistantInfo; onSaved: (
           </>
         )}
       </div>
-      <p className="mt-4 border-s-[3px] border-accent ps-3 text-[12px] text-muted">{t(cc ? "asst.cc.privacy" : "asst.privacy")}</p>
+      <p className="mt-4 border-s-[3px] border-s-accent ps-3 text-[12px] text-muted">{t(cc ? "asst.cc.privacy" : "asst.privacy")}</p>
       <div className="mt-4 flex flex-wrap items-center justify-end gap-2">
         {keySet && !cc && (
           <button
@@ -335,7 +335,7 @@ function ProposalCard({ p, primary, onDone }: { p: AssistantProposal; primary: b
     }
   };
 
-  const edge = p.status === "pending" ? (destructive ? "border-bad" : "border-accent") : p.status === "failed" ? "border-bad" : "border-line";
+  const edge = p.status === "pending" ? (destructive ? "border-s-bad" : "border-s-accent") : p.status === "failed" ? "border-s-bad" : "border-s-line";
   return (
     <div className={`card border-s-[3px] ${edge} p-4`} data-proposal={p.id}>
       <div className="flex items-start gap-2">
@@ -346,7 +346,7 @@ function ProposalCard({ p, primary, onDone }: { p: AssistantProposal; primary: b
               {changes.slice(0, 8).map((c, i) => (
                 <li key={i} className="flex gap-2">
                   <span className={`w-14 shrink-0 ${c.action === "remove" ? "text-bad" : c.action === "add" ? "text-good" : "text-muted"}`}>{actions[c.action] ?? c.action}</span>
-                  <span className="selectable min-w-0 truncate font-mono text-[11.5px]">{c.name}</span>
+                  <span className="selectable min-w-0 truncate font-mono text-[11px]">{c.name}</span>
                 </li>
               ))}
               {changes.length > 8 && <li className="text-muted">{t("asst.card.more", { n: changes.length - 8 + (p.preview?.changes_more ?? 0) })}</li>}
@@ -743,7 +743,7 @@ export function AssistantChat({ web }: { web?: boolean }) {
               case "error": {
                 const h = reasonText(ev.code, ev.args, ev.message ?? "", t) ?? { text: ev.message ?? "", hint: undefined };
                 return (
-                  <div key={ev.id} className="card border-s-[3px] border-bad px-4 py-3" role="alert">
+                  <div key={ev.id} className="card border-s-[3px] border-s-bad px-4 py-3" role="alert">
                     <div className="text-[13px] font-medium text-bad">{h.text}</div>
                     {h.hint && <div className="mt-0.5 text-[12px] text-muted">{h.hint}</div>}
                     {(ev.code === "assistant.key_invalid" || ev.code === "assistant.not_setup") && (
