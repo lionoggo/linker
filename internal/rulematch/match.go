@@ -58,20 +58,22 @@ type matchRule struct {
 
 // Load reads a local copy in its format (FormatBinary or FormatSource).
 func Load(data []byte, format string) (*Matcher, error) {
-	var set []Rule
-	var err error
-	switch {
-	case format == ruleset.FormatSource || (len(bytes.TrimSpace(data)) > 0 && bytes.TrimSpace(data)[0] == '{'):
-		set, err = readSource(data)
-	case ReadBinary == nil:
-		return nil, errors.New("binary rule sets cannot be read here")
-	default:
-		set, err = ReadBinary(data)
-	}
+	set, err := Read(data, format)
 	if err != nil {
 		return nil, err
 	}
 	return NewMatcher(set), nil
+}
+
+// Read reads the rules of a copy in its format, as Load does.
+func Read(data []byte, format string) ([]Rule, error) {
+	switch {
+	case format == ruleset.FormatSource || (len(bytes.TrimSpace(data)) > 0 && bytes.TrimSpace(data)[0] == '{'):
+		return readSource(data)
+	case ReadBinary == nil:
+		return nil, errors.New("binary rule sets cannot be read here")
+	}
+	return ReadBinary(data)
 }
 
 // NewMatcher prepares a set's rules for matching.
