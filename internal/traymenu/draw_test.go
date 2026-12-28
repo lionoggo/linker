@@ -27,6 +27,31 @@ func TestPlanDraw(t *testing.T) {
 	}
 }
 
+// Where showing the menu is watched, a closed menu is built once and then
+// only when it is about to be shown.
+func TestPlanOnShow(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		drawn, shape string
+		stale        bool
+		closed, show DrawStep
+	}{
+		{"same shape", "a", "a", false, DrawLabels, DrawLabels},
+		{"new shape", "a", "b", false, DrawWait, DrawRebuild},
+		{"a check mark the state did not follow", "a", "a", true, DrawWait, DrawRebuild},
+	} {
+		if got := PlanClosed(tc.drawn, tc.shape, tc.stale); got != tc.closed {
+			t.Errorf("%s, closed: %v", tc.name, got)
+		}
+		if got := PlanShow(tc.drawn, tc.shape, tc.stale); got != tc.show {
+			t.Errorf("%s, shown: %v", tc.name, got)
+		}
+	}
+	if got := PlanClosed("", "a", false); got != DrawRebuild {
+		t.Errorf("first draw: %v", got)
+	}
+}
+
 // A replaced menu's items are freed once each, never the newest ones and
 // never while a menu is open.
 func TestRetired(t *testing.T) {

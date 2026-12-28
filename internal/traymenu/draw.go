@@ -11,7 +11,35 @@ const (
 	DrawLabels DrawStep = iota
 	// DrawRebuild clears the menu and draws it again.
 	DrawRebuild
+	// DrawWait leaves the menu's items as they are until it is next shown.
+	DrawWait
 )
+
+// PlanClosed is PlanDraw where the app is told when the menu is about to be
+// shown (macOS), for a draw that is not that moment: only the first menu is
+// built, and a new shape waits to be shown. Every rebuild there costs memory
+// that does not come back (Wails v3.1.0 never frees the C string of an
+// item's title), so a menu nobody looks at is not rebuilt. The front app, the
+// recent apps and the like change its shape many times an hour.
+func PlanClosed(drawnShape, shape string, stale bool) DrawStep {
+	switch {
+	case drawnShape == "":
+		return DrawRebuild
+	case stale || shape != drawnShape:
+		return DrawWait
+	}
+	return DrawLabels
+}
+
+// PlanShow is what the menu about to be shown needs: rebuilt when its shape
+// is not the newest model's, or when what is drawn is not what was drawn
+// (stale: a click moved a check mark and the state did not follow).
+func PlanShow(drawnShape, shape string, stale bool) DrawStep {
+	if stale || shape != drawnShape {
+		return DrawRebuild
+	}
+	return DrawLabels
+}
 
 // PlanDraw decides how to draw a model of shape over a menu drawn with
 // drawnShape: relabel in place when only labels changed; rebuild when the

@@ -28,8 +28,8 @@ import (
 // newest model); when only labels changed (a latency, the speed) the
 // drawn items are relabelled in place; and the whole menu, which with
 // many lines and groups is thousands of native items, is rebuilt only when
-// its shape changed (traymenu.Model.Shape), at most every rebuildGap
-// unless a click asked for it.
+// its shape changed (traymenu.Model.Shape): on macOS when it is about to
+// be shown, elsewhere at most every rebuildGap unless a click asked for it.
 //
 // "Apps & sites" needs the apps and sites lists, which cost more to make
 // than the status (open connections, the rules): those are read every
@@ -53,6 +53,13 @@ type tray struct {
 	shape   string        // the drawn menu's shape
 	built   time.Time     // the last rebuild
 	cost    time.Duration // how long it took
+	latest  traymenu.Model
+
+	// onShow: the menu's shape is brought up to date as it is about to be
+	// shown (watchMenu), not while it is closed. Set before the first draw.
+	onShow bool
+	// showing: that rebuild is running (UI thread only).
+	showing bool
 
 	// Owned by the running draw (paint) on the UI thread, not guarded by mu.
 	labels []string                // the drawn items' labels, as traymenu.Model.Labels lists them
@@ -102,6 +109,7 @@ func newTray(app *application.App, svc *daemon.Service, show func(page string)) 
 		t.icon.SetLabel(appName()) // before the tray runs: only kept for its start
 	}
 	t.icon.SetMenu(t.menu)
+	t.onShow = watchMenu(t.beforeShow)
 	t.refresh()
 	go func() {
 		for range time.Tick(time.Second) {
@@ -178,7 +186,7 @@ func (t *tray) refresh() { t.update(true) }
 func (t *tray) update(force bool) {
 	m := t.model()
 	t.mu.Lock()
-	t.next = &m
+	t.next, t.latest = &m, m
 	t.force = t.force || force
 	if t.queued {
 		t.mu.Unlock()
@@ -203,10 +211,7 @@ func (t *tray) draw() {
 	}
 	t.drawing = true
 	for t.next != nil {
-		m, force, shape := *t.next, t.force, t.shape
-		if t.stale {
-			shape = "" // what is drawn is not what was drawn
-		}
+		m, force, shape, stale := *t.next, t.force, t.shape, t.stale
 		t.next, t.queued, t.force = nil, false, false
 		// Menu.Update rebuilds every native item, which redraws an open
 		// menu and its submenus and, for a large menu, keeps the UI thread
@@ -214,7 +219,15 @@ func (t *tray) draw() {
 		// and could leave Linker unresponsive. Relabel in place when only
 		// labels changed (the speed, a latency); rebuild when the shape
 		// did, not more often than rebuildGap unless a click asked.
-		step := traymenu.PlanDraw(shape, m.Shape(), force, time.Since(t.built), t.rebuildGap())
+		var step traymenu.DrawStep
+		if t.onShow {
+			step = traymenu.PlanClosed(shape, m.Shape(), stale)
+		} else {
+			if stale {
+				shape = "" // what is drawn is not what was drawn
+			}
+			step = traymenu.PlanDraw(shape, m.Shape(), force, time.Since(t.built), t.rebuildGap())
+		}
 		if step == traymenu.DrawRebuild {
 			t.stale = false
 		}
@@ -226,11 +239,40 @@ func (t *tray) draw() {
 	t.mu.Unlock()
 }
 
-// paint draws m on the menu and the icon. Only draw calls it, one at a
-// time on the UI thread (t.drawing), so the drawn state (items, labels,
-// shape, title, tooltip) is its own while it runs.
-func (t *tray) paint(m traymenu.Model, step traymenu.DrawStep) {
+// beforeShow brings the menu up to date with the newest model as it is
+// about to come on screen. It runs on the UI thread and, like draw, waits
+// for nothing: the model was made by update.
+func (t *tray) beforeShow() {
+	t.mu.Lock()
+	if t.drawing || t.shape == "" {
+		t.mu.Unlock()
+		return
+	}
+	t.drawing = true
+	m := t.latest
+	step := traymenu.PlanShow(t.shape, m.Shape(), t.stale)
 	if step == traymenu.DrawRebuild {
+		t.stale = false
+	}
+	t.mu.Unlock()
+	t.showing = true
+	t.paint(m, step)
+	t.showing = false
+	t.mu.Lock()
+	t.drawing = false
+	again := t.next != nil // a draw that came meanwhile returned at once
+	t.mu.Unlock()
+	if again {
+		application.InvokeAsync(t.draw)
+	}
+}
+
+// paint draws m on the menu and the icon. Only draw and beforeShow call it,
+// one at a time on the UI thread (t.drawing), so the drawn state (items,
+// labels, shape, title, tooltip) is their own while it runs.
+func (t *tray) paint(m traymenu.Model, step traymenu.DrawStep) {
+	switch step {
+	case traymenu.DrawRebuild:
 		start := time.Now()
 		t.retire()
 		t.menu.Clear()
@@ -245,7 +287,7 @@ func (t *tray) paint(m traymenu.Model, step traymenu.DrawStep) {
 		t.mu.Lock()
 		t.shape, t.built, t.cost = m.Shape(), time.Now(), cost
 		t.mu.Unlock()
-	} else {
+	case traymenu.DrawLabels:
 		t.relabel(m.Labels())
 	}
 	if liveTitle && m.Title != t.title {
@@ -282,7 +324,9 @@ func (t *tray) retire() {
 		t.old, t.subs = t.subs, nil
 		return
 	}
-	for _, it := range t.retired.Add(menuItems(t.menu), menuOpen()) {
+	// A menu about to be shown is not on screen yet, though its run loop
+	// may already be the one of an open menu.
+	for _, it := range t.retired.Add(menuItems(t.menu), !t.showing && menuOpen()) {
 		it.Destroy()
 	}
 }
