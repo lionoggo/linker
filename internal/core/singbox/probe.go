@@ -39,11 +39,16 @@ func (c *Core) Probe(ctx context.Context, outbound string, req core.ProbeRequest
 		return out, fmt.Errorf("outbound %q not found", outbound)
 	}
 	hook := c.probeTest
+	c.mu.Lock()
+	boxCtx := c.ctx
+	c.mu.Unlock()
 	dial := func(ctx context.Context, network, addr string) (net.Conn, error) {
 		if hook != nil && hook.dialAddr != nil {
 			addr = hook.dialAddr(addr)
 		}
-		return ob.DialContext(ctx, network, M.ParseSocksaddr(addr))
+		return tiedDial(ctx, boxCtx, func(ctx context.Context) (net.Conn, error) {
+			return ob.DialContext(ctx, network, M.ParseSocksaddr(addr))
+		})
 	}
 	var tlsConf *tls.Config
 	if hook != nil {
