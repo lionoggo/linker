@@ -287,11 +287,10 @@ filesystem sandbox. Windows core activation remains disabled.
 
 ### Rule lists change without a restart
 
-When a rule list Linker downloads has new contents, Linker sends them to the
-helper (`POST /ruleset/update?tag=…&format=…`, the list as the body), which
-replaces its private copy. The core notices the new file and loads it, usually
-within 0.2 seconds, without touching open connections. New geo data waits for
-the next reload.
+When a rule list or geo data Linker downloads has new contents, Linker sends
+them to the helper (`POST /ruleset/update?tag=…&format=…`, the contents as the
+body), which replaces its private copy. The core notices the new file and loads
+it, usually within 0.2 seconds, without touching open connections.
 
 - The request carries bytes and the rule set's tag, never a path, and the
   helper opens no file of the user's for it. Only a rule set of the running
@@ -304,11 +303,12 @@ the next reload.
   Wi-Fi name, a file it cannot read) or does not confirm it within 3 seconds,
   Linker restarts the core once, as it does for a list's first copy, a list
   that a named DNS policy uses, or a rule that changed. `reload_reason` in
-  [`POST /v1/rulesets/update`](api.md) and the events say why.
+  [`POST /v1/rulesets/update`](api.md) and the events say why. Geo data from a
+  background update never restarts the core: it waits for the next reload.
 - The system's DNS cache is flushed once after a batch of updates.
 - A helper from before this keeps working: Linker restarts the core for a
-  changed list, and `linker ruleset list` and the Rules page say that updating
-  the helper avoids it.
+  changed list, and new geo data waits for the next reload. `linker ruleset
+  list` and the Rules page say that updating the helper avoids it.
 
 ## How it behaves
 

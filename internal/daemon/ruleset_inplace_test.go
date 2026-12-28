@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -75,8 +76,8 @@ func (c updatingHelper) UpdateRuleSet(ctx context.Context, tag, format string, s
 	return nil
 }
 
-// inPlaceRig is a Service whose core runs in such a Helper, with the rule
-// lists named and geoip-cn, all loaded.
+// inPlaceRig is a Service whose core runs in such a Helper, with geoip-cn
+// and the rule sets named (rule lists, or geoip-<country>), all loaded.
 type inPlaceRig struct {
 	*Service
 	t      *testing.T
@@ -88,15 +89,13 @@ type inPlaceRig struct {
 	files map[string]string
 }
 
-const geoPath = "/SagerNet/sing-geoip/rule-set/geoip-cn.srs"
-
 func (r *inPlaceRig) serve(name, body string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if name != "geoip-cn" {
-		r.files["/"+name+".list"] = "DOMAIN-SUFFIX," + body + "\n"
+	if strings.HasPrefix(name, "geoip-") {
+		r.files["/SagerNet/sing-geoip/rule-set/"+name+".srs"] = "SRS " + body
 	} else {
-		r.files[geoPath] = "SRS " + body
+		r.files["/"+name+".list"] = "DOMAIN-SUFFIX," + body + "\n"
 	}
 }
 
@@ -127,9 +126,13 @@ func newInPlaceRigWith(t *testing.T, wrap func(updatingHelper) core.Core, lists 
 	prof := "mode: rule\nlisten: 127.0.0.1:27996\ndns: {direct: [system], remote: []}\nrule_sets:\n"
 	rules := "rules:\n"
 	for _, n := range lists {
+		r.serve(n, "v1.example")
+		if country, ok := strings.CutPrefix(n, "geoip-"); ok {
+			rules += "  - GEOIP," + strings.ToUpper(country) + ",REJECT\n"
+			continue
+		}
 		prof += fmt.Sprintf("  - {name: %s, url: \"https://lists.example/%s.list\", format: list}\n", n, n)
 		rules += "  - RULE-SET," + n + ",REJECT\n"
-		r.serve(n, "v1.example")
 	}
 	r.serve("geoip-cn", "v1")
 	if err := os.WriteFile(filepath.Join(home, "profile.yaml"), []byte(prof+rules+"  - GEOIP,CN,DIRECT\n  - MATCH,DIRECT\n"), 0o600); err != nil {
@@ -177,13 +180,14 @@ func (r *inPlaceRig) update(what string, explicit bool, starts int, delivered ..
 	return res
 }
 
-func (r *inPlaceRig) ruleEvents() (n int) {
+// ruleEvents are the events about contents the running core did not load.
+func (r *inPlaceRig) ruleEvents() (texts []string) {
 	for _, e := range r.Events(0).Events {
-		if strings.Contains(e.Text, "running core did not load") {
-			n++
+		if strings.Contains(e.Text, "the running core ") {
+			texts = append(texts, e.Text)
 		}
 	}
-	return n
+	return texts
 }
 
 // New contents reach the core in the Helper without a restart, once.
@@ -304,8 +308,8 @@ func TestFailedDeliveryStartsTheCoreOver(t *testing.T) {
 	if n := len(r.h.got); n > 6 {
 		t.Errorf("%d deliveries after the failure", n)
 	}
-	if r.ruleEvents() != 1 {
-		t.Errorf("%d events", r.ruleEvents())
+	if ev := r.ruleEvents(); len(ev) != 1 || !strings.Contains(ev[0], "has to start over") {
+		t.Errorf("events %q", ev)
 	}
 	r.h.update = nil
 	r.update("loaded by the restart", true, 0)
@@ -373,8 +377,91 @@ func TestRuleSetHelperOutdated(t *testing.T) {
 	if res := r.update("older Helper", false, 1); !slices.Equal(res.ReloadFor, []string{"Ads"}) || strings.Contains(res.ReloadReason, "could not") {
 		t.Fatalf("%+v", res)
 	}
-	if r.ruleEvents() != 0 {
-		t.Error("an older Helper is reported as a failure")
+	// Its geo data waits for the next start, as it did.
+	r.serve("geoip-cn", "v2")
+	r.update("geo data, older Helper", false, 0)
+	if ev := r.ruleEvents(); len(ev) != 0 {
+		t.Errorf("an older Helper is reported as a failure: %q", ev)
+	}
+}
+
+// Geo data a background update brought is loaded in place, and never
+// restarts the core.
+func TestBackgroundGeoDataIsLoadedInPlace(t *testing.T) {
+	r := newInPlaceRig(t, "Ads")
+	r.serve("geoip-cn", "v2")
+	r.update("new geo data", false, 0, "geoip-cn binary")
+	r.update("delivered already", false, 0)
+
+	r.h.update = func(_ context.Context, tag, _ string) error {
+		if tag == "geoip-cn" {
+			return &core.RuleSetError{Code: core.RuleSetRefused, Detail: "damaged"}
+		}
+		return nil
+	}
+	r.serve("Ads", "v3.example")
+	r.serve("geoip-cn", "v3")
+	r.update("refused, with a list that is not", false, 0, "geoip-cn binary", "set-Ads binary")
+	if ev := r.ruleEvents(); len(ev) != 1 || !strings.Contains(ev[0], "geoip-cn: ") || !strings.Contains(ev[0], "damaged") || strings.Contains(ev[0], "Ads") {
+		t.Fatalf("events %q", ev)
+	}
+	r.update("not tried again", false, 0)
+	r.serve("geoip-cn", "v4")
+	r.update("newer contents are", false, 0, "geoip-cn binary")
+	if res := r.update("asked for", true, 1, "geoip-cn binary"); !slices.Equal(res.ReloadFor, []string{"geoip-cn"}) || !strings.Contains(res.ReloadReason, "damaged") {
+		t.Fatalf("%+v", res)
+	}
+	r.update("loaded by the restart", true, 0)
+}
+
+// With a list that fails, the one restart loads the geo data too.
+func TestGeoDataFollowsTheRestart(t *testing.T) {
+	r := newInPlaceRig(t, "Ads")
+	r.h.update = func(context.Context, string, string) error {
+		return &core.RuleSetError{Code: core.RuleSetRefused, Detail: "no"}
+	}
+	r.serve("Ads", "v2.example")
+	r.serve("geoip-cn", "v2")
+	if res := r.update("both changed", false, 1, "set-Ads binary"); !slices.Equal(res.ReloadFor, []string{"Ads"}) {
+		t.Fatalf("%+v", res)
+	}
+	r.update("both loaded", true, 0)
+}
+
+// A core that does not confirm, or a Helper that does not answer, gets no
+// more geo data; what was not its turn is tried next time.
+func TestGeoDataStopsAtAHelperInTrouble(t *testing.T) {
+	names := []string{"geoip-de", "geoip-fr", "geoip-gb", "geoip-it", "geoip-jp", "geoip-kr", "geoip-nl", "geoip-se", "geoip-us"}
+	for _, cause := range []error{&core.RuleSetError{Code: core.RuleSetUnconfirmed, Detail: "no reload"}, errors.New("connection refused")} {
+		r := newInPlaceRig(t, names...)
+		all := make(chan struct{})
+		var n atomic.Int32
+		r.h.update = func(context.Context, string, string) error {
+			if n.Add(1) == ruleSetDeliveries { // fail together
+				close(all)
+			}
+			<-all
+			return cause
+		}
+		for _, name := range names {
+			r.serve(name, "v2")
+		}
+		r.serve("geoip-cn", "v2")
+		if _, err := r.updateRuleSets(t.Context(), nil, false, false); err != nil {
+			t.Fatal(err)
+		}
+		tried := slices.Clone(r.h.got)
+		if len(tried) != ruleSetDeliveries || len(r.ruleEvents()) != 1 {
+			t.Fatalf("%v: %d deliveries, events %q", cause, len(tried), r.ruleEvents())
+		}
+		r.h.update = nil
+		var rest []string
+		for _, name := range append([]string{"geoip-cn"}, names...) {
+			if !slices.Contains(tried, name+" binary") {
+				rest = append(rest, name+" binary")
+			}
+		}
+		r.update("the others", false, 0, rest...)
 	}
 }
 

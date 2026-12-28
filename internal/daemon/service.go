@@ -481,6 +481,9 @@ type Service struct {
 	// runSetFiles are the rule set files (by path) as the running core
 	// last loaded them; see staleSets and deliverRuleSets.
 	runSetFiles map[string]runSetFile
+	// geoTried are the geo data files (by path) that the running core did
+	// not load in place, so the background does not try them again.
+	geoTried map[string]os.FileInfo
 	// geoUsed are the geo rule sets the last build used (rulesets.go).
 	geoMu   sync.Mutex
 	geoUsed []compile.GeoSet

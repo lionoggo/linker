@@ -150,7 +150,7 @@ func (s *Service) startCore(cfg []byte, previous ...*profile.Profile) error {
 	}
 	s.coreStarts.Add(1)
 	s.refreshAppBlockPermitLocked() // a new TUN: let blocked apps through it
-	s.runSetFiles = setFiles
+	s.runSetFiles, s.geoTried = setFiles, nil
 	s.noteGeoSets(s.builtGeo)
 	s.compiledFiles = s.builtFiles
 	fetch := s.builtFetch

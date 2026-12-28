@@ -34,7 +34,8 @@ import (
 // gives it private copies made when it starts (helper.prepareConfig), so
 // Linker hands the Helper the new contents (deliverRuleSets). When that
 // fails, or the Helper is too old to take them, a rule list with new
-// contents reloads the core (#361). A set
+// contents reloads the core (#361), while geo data waits for the next
+// reload unless someone asked for the update. A set
 // Linker has no copy of yet is an empty stand-in, so the core starts at
 // once whatever the network; Linker fetches it in the background (directly,
 // then through its own proxy) and its first copy reloads the core one time.
@@ -230,8 +231,8 @@ func (s *Service) UpdateRuleSets(ctx context.Context, req api.RuleSetUpdate) (ap
 // updates, which reload the core for a set's first copy (replacing its
 // empty stand-in) and, in the Linker Helper, for a rule list's new
 // contents that could not be loaded in place, but not for a geo copy with a
-// new format or, in the Helper, new contents (those wait for the next
-// reload).
+// new format or, in the Helper, new contents that could not be (those wait
+// for the next reload).
 func (s *Service) updateRuleSets(ctx context.Context, names []string, dry, explicit bool) (api.RuleSetUpdateResult, error) {
 	s.mu.Lock()
 	all := s.ruleSetTargets(s.prof)
@@ -345,7 +346,8 @@ func (s *Service) loadRuleSetCopies(targets []ruleSetTarget, changed map[string]
 	cur := s.ruleSetFiles(s.prof)
 	dnsSets := dnsPolicyRuleSets(s.prof)
 	old := s.staleSets(cur)
-	var first, stale, paths []string // paths are the files of stale
+	var first []string
+	var stale, geoStale []*ruleSetDelivery // geoStale never restarts the core
 	bound := false
 	for _, t := range targets {
 		if dnsSets[t.key] && changed[t.key] {
@@ -360,12 +362,15 @@ func (s *Service) loadRuleSetCopies(targets []ruleSetTarget, changed map[string]
 			if explicit || !geo || a.Path == "" {
 				first = append(first, t.name)
 			}
-		} else if old[t.key] && (explicit || !geo) {
-			stale = append(stale, t.name)
-			paths = append(paths, cur[t.key].Path)
+		} else if d := (&ruleSetDelivery{name: t.name, path: cur[t.key].Path}); old[t.key] {
+			if explicit || !geo {
+				stale = append(stale, d)
+			} else if now, err := os.Stat(d.path); err == nil && !sameCopy(s.geoTried[d.path], now) {
+				geoStale = append(geoStale, d)
+			}
 		}
 	}
-	if len(first)+len(stale) == 0 {
+	if len(first)+len(stale)+len(geoStale) == 0 {
 		return l, nil // nothing new, or geo copies that wait for the next reload
 	}
 	l.bound = bound
@@ -398,19 +403,25 @@ func (s *Service) loadRuleSetCopies(targets []ruleSetTarget, changed map[string]
 	if len(first) == 0 {
 		u = s.ruleSetUpdater()
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), ruleSetDeliveryTimeout)
+	defer cancel()
 	if u != nil {
-		done, err := s.deliverRuleSets(u, stale, paths)
-		if err == nil {
-			return l, nil // loaded in place
+		l.failed = s.deliverRuleSets(ctx, u, stale, true)
+	}
+	var left []string // of stale
+	for _, d := range stale {
+		if !d.loaded {
+			left = append(left, d.name)
 		}
-		var left []string
-		for i, name := range stale {
-			if !done[i] {
-				left = append(left, name)
-			}
+	}
+	if len(first)+len(left) == 0 {
+		if u != nil && len(geoStale) > 0 {
+			s.deliverGeoSets(ctx, u, geoStale)
 		}
-		stale, l.failed = left, err
-		s.event("rules", "the running core did not load new contents of %s, so it has to start over: %v", strings.Join(left, ", "), err)
+		return l, nil // loaded in place, or geo data that waits
+	}
+	if l.failed != nil {
+		s.event("rules", "the running core did not load new contents of %s, so it has to start over: %v", strings.Join(left, ", "), l.failed)
 	}
 	ch, err := s.apply(s.prof, false, sum(api.SumRuleListsUpdated, "rule lists downloaded"))
 	if err != nil {
@@ -423,7 +434,7 @@ func (s *Service) loadRuleSetCopies(targets []ruleSetTarget, changed map[string]
 	if !ch.Reloaded {
 		return l, nil
 	}
-	l.first, l.stale = first, stale
+	l.first, l.stale = first, left
 	return l, nil
 }
 
@@ -460,72 +471,120 @@ func (s *Service) helperUpdatesRuleSets(ctx context.Context) (bool, error) {
 // once, as many as the Helper receives.
 const ruleSetDeliveries = 4
 
-// ruleSetDeliveryTimeout is how long all of them may take: changing
-// anything else waits meanwhile, as it does while the core starts over.
+// ruleSetDeliveryTimeout is how long the deliveries of one update may take:
+// changing anything else waits meanwhile, as it does while the core starts
+// over.
 var ruleSetDeliveryTimeout = 15 * time.Second
 
+// ruleSetDelivery is a rule set with new contents for the running core.
+type ruleSetDelivery struct {
+	name, path string
+	// tried is the file that was read, nil when it was not this one's turn.
+	tried os.FileInfo
+	// loaded: the core matches with it. Else err says why not, when tried.
+	loaded bool
+	err    error
+}
+
 // deliverRuleSets hands the Linker Helper the new contents of rule sets its
-// core runs with (staleSets): names, and paths, the file of each. done says
-// which the core now matches with. The first failure ends the rest, since
-// the core has to start over then; err says what failed. Callers hold s.mu.
-func (s *Service) deliverRuleSets(u core.RuleSetUpdater, names, paths []string) (done []bool, err error) {
-	ctx, cancel := context.WithTimeout(context.Background(), ruleSetDeliveryTimeout)
+// core runs with (staleSets) and returns the first failure. With all, any
+// failure ends the other deliveries too, since the core has to start over
+// then. Without, it concerns its set alone, unless it is one the next would
+// most likely meet as well (deliveriesEnd). Callers hold s.mu.
+func (s *Service) deliverRuleSets(ctx context.Context, u core.RuleSetUpdater, sets []*ruleSetDelivery, all bool) (err error) {
+	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	sets := make([]runSetFile, len(paths))
-	for i, p := range paths {
-		sets[i] = s.runSetFiles[p]
-	}
+	late := fmt.Errorf("the Linker Helper took longer than %v", ruleSetDeliveryTimeout)
 	var next atomic.Int64
 	var once sync.Once
 	var wg sync.WaitGroup
-	done = make([]bool, len(paths))
-	for range min(ruleSetDeliveries, len(paths)) {
+	for range min(ruleSetDeliveries, len(sets)) {
 		wg.Go(func() {
 			for ctx.Err() == nil {
 				i := int(next.Add(1)) - 1
-				if i >= len(paths) {
+				if i >= len(sets) {
 					return
 				}
-				loaded, derr := deliverRuleSet(ctx, u, sets[i], paths[i])
-				if derr != nil {
-					once.Do(func() {
-						if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-							derr = fmt.Errorf("the Linker Helper took longer than %v", ruleSetDeliveryTimeout)
-						}
-						err = fmt.Errorf("%s: %w", names[i], derr)
-						cancel()
-					})
-					return
+				d := sets[i]
+				d.tried, d.err = deliverRuleSet(ctx, u, s.runSetFiles[d.path], d.path)
+				if d.loaded = d.err == nil; d.loaded {
+					continue
 				}
-				sets[i], done[i] = loaded, true
+				if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+					d.err = late
+				}
+				once.Do(func() { err = fmt.Errorf("%s: %w", d.name, d.err) })
+				switch {
+				case all:
+					cancel()
+				case deliveriesEnd(d.err):
+					next.Store(int64(len(sets)))
+				}
 			}
 		})
 	}
 	wg.Wait()
-	for i, p := range paths {
-		if done[i] {
-			s.runSetFiles[p] = sets[i]
+	for _, d := range sets {
+		if d.loaded {
+			set := s.runSetFiles[d.path]
+			set.FileInfo = d.tried
+			s.runSetFiles[d.path] = set
+		} else if err == nil { // out of time between two of them
+			err = late
 		}
 	}
-	if err == nil && slices.Contains(done, false) { // out of time between two of them
-		err = fmt.Errorf("the Linker Helper took longer than %v", ruleSetDeliveryTimeout)
+	return err
+}
+
+// deliveriesEnd reports a failure of the Helper or its core rather than of
+// one rule set: the core did not confirm the contents, or there was no
+// answer.
+func deliveriesEnd(err error) bool {
+	var re *core.RuleSetError
+	return !errors.As(err, &re) || re.Code == core.RuleSetUnconfirmed
+}
+
+// deliverGeoSets hands over geo data that a background update brought. It
+// never restarts the core: what the core did not load waits for its next
+// start, with one event, and the same contents are not tried again until
+// then unless someone asks for an update. Callers hold s.mu.
+func (s *Service) deliverGeoSets(ctx context.Context, u core.RuleSetUpdater, sets []*ruleSetDelivery) {
+	if s.deliverRuleSets(ctx, u, sets, false) == nil {
+		return
 	}
-	return done, err
+	var left, why []string
+	for _, d := range sets {
+		if d.loaded {
+			continue
+		}
+		left = append(left, d.name)
+		if d.err != nil {
+			why = append(why, fmt.Sprintf("%s: %v", d.name, d.err))
+		}
+		if d.tried != nil {
+			if s.geoTried == nil {
+				s.geoTried = map[string]os.FileInfo{}
+			}
+			s.geoTried[d.path] = d.tried
+		}
+	}
+	s.event("rules", "the running core keeps the previous contents of %s until it starts again: %s", strings.Join(left, ", "), strings.Join(why, "; "))
 }
 
 // deliverRuleSet hands over one rule set and returns the file it read,
 // which may already be a newer one than staleSets saw, and may have been
 // replaced since.
-func deliverRuleSet(ctx context.Context, u core.RuleSetUpdater, set runSetFile, path string) (runSetFile, error) {
+func deliverRuleSet(ctx context.Context, u core.RuleSetUpdater, set runSetFile, path string) (os.FileInfo, error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return set, err
+		return nil, err
 	}
 	defer f.Close()
-	if set.FileInfo, err = f.Stat(); err != nil {
-		return set, err
+	fi, err := f.Stat()
+	if err != nil {
+		return nil, err
 	}
-	return set, u.UpdateRuleSet(ctx, set.tag, set.format, set.Size(), f)
+	return fi, u.UpdateRuleSet(ctx, set.tag, set.format, fi.Size(), f)
 }
 
 // reloadReason says why the core starts over: sets that got their first
@@ -598,11 +657,17 @@ func (s *Service) staleSets(files map[string]compile.LocalRuleSet) map[string]bo
 		// storeRuleList replaces a file only when its contents change, with
 		// a new file: comparing identity and time needs no reading.
 		now, err := os.Stat(f.Path)
-		if err == nil && !(os.SameFile(was.FileInfo, now) && was.Size() == now.Size() && was.ModTime().Equal(now.ModTime())) {
+		if err == nil && !sameCopy(was.FileInfo, now) {
 			stale[key] = true
 		}
 	}
 	return stale
+}
+
+// sameCopy reports that a rule set file (nil for none) was not replaced since: a and
+// b are the same one, unchanged.
+func sameCopy(a, b os.FileInfo) bool {
+	return a != nil && os.SameFile(a, b) && a.Size() == b.Size() && a.ModTime().Equal(b.ModTime())
 }
 
 // fetchRuleSet downloads t and checks it before anything is replaced: not
