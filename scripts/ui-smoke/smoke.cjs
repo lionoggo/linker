@@ -814,6 +814,7 @@ async function sweep(browser, base, theme, width, shots) {
         await page.reload();
         await page.route("**/v1/test", refuse);
         // A line chosen: a confirmation with Undo. A test refused: an error.
+        await linesStill(page);
         await page.locator('main [data-line="Tokyo T03"]').click();
         await page.locator("[data-toast=ok]").first().waitFor();
         await page.getByRole("button", { name: "Test speed", exact: true }).click();
@@ -1083,6 +1084,31 @@ async function outlet(dlg, policy) {
   if (label) return goes.getByRole("button", { name: label, exact: true }).click();
   await goes.getByRole("button", { name: "Proxy", exact: true }).click();
   await dlg.getByRole("combobox", { name: "Policy", exact: true }).selectOption(policy);
+}
+
+// The Lines page brings the current line into view when it opens and keeps it
+// there for up to 3 s while more loads, until the person scrolls or presses
+// something. A click in that moment can land on a line that has just moved.
+// Waits until the list stands still, then ends that as a scroll would.
+async function linesStill(page) {
+  const top = () =>
+    page.locator("main [data-line]").first().evaluate((el) => {
+      let box = el;
+      while (box && getComputedStyle(box).overflowY !== "auto") box = box.parentElement;
+      return box ? box.scrollTop : 0;
+    });
+  await page.locator("main [data-line]").first().waitFor();
+  let before = await top();
+  let still = 0;
+  await until(async () => {
+    await sleep(100);
+    const now = await top();
+    still = now === before ? still + 1 : 0;
+    before = now;
+    return still >= 4;
+  }, "the lines to stand still");
+  await page.locator("main [data-line]").first().dispatchEvent("wheel");
+  await sleep(50);
 }
 
 async function until(fn, what, ms = 8000) {
@@ -3553,7 +3579,11 @@ async function interactions(browser, base, api, shots) {
     // Subscriptions are source cards on the Lines page: the card's menu edits
     // one, "Add source" adds one.
     const editSource = async (pg, name) => {
-      await pg.locator(`main [data-source="subscription:${name}"] [aria-haspopup=menu]`).click();
+      const menu = pg.locator(`main [data-source="subscription:${name}"] [aria-haspopup=menu]`);
+      await menu.waitFor();
+      // A list that moves closes an open menu.
+      if (await pg.locator("main [data-line]").count()) await linesStill(pg);
+      await menu.click();
       await pg.getByRole("menuitem", { name: /^(Edit subscription|编辑订阅)/ }).click();
     };
     const addSubscription = async (pg) => {
