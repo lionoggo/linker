@@ -79,3 +79,16 @@ func TestExplainUsesLocalRuleSetCopies(t *testing.T) {
 		t.Errorf("after the update: %q", rule)
 	}
 }
+
+// The matchers are dropped once nothing was explained for a while.
+func TestExplainCacheDropsItsMatchers(t *testing.T) {
+	c := &setCache{m: map[string]cachedSet{"a": {}}}
+	c.mu.Lock()
+	c.used()
+	c.mu.Unlock()
+	defer c.idle.Stop()
+	c.drop()
+	if c.m != nil {
+		t.Fatalf("matchers kept: %v", c.m)
+	}
+}
