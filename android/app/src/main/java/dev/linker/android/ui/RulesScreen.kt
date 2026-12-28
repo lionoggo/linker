@@ -12,8 +12,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.layout.size
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -59,22 +60,19 @@ import dev.linker.android.searchRules
 /** A subpage's title row, with Back (the system's back does the same). */
 @Composable
 internal fun PageTitle(title: String, onBack: () -> Unit, actions: @Composable () -> Unit = {}) {
-    BackHandler(onBack = onBack)
-    Row(Modifier.padding(start = 4.dp, end = 12.dp, top = 8.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.close)) }
-        Text(title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-        actions()
-    }
+    SubpageHeader(title, onBack) { actions() }
 }
 
 @Composable
 internal fun Hint(text: String) {
-    Text(text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(20.dp))
+    Text(text, style = MaterialTheme.typography.bodySmall, color = linkerColors.muted, modifier = Modifier.padding(horizontal = PageGutter + 4.dp, vertical = 14.dp))
 }
 
 @Composable
 internal fun Loading() {
-    Column(Modifier.fillMaxWidth().padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally) { CircularProgressIndicator() }
+    Column(Modifier.fillMaxWidth().padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        CircularProgressIndicator(Modifier.size(28.dp), strokeWidth = 2.5.dp, color = linkerColors.accent)
+    }
 }
 
 /** The rules in the order they are checked, with search. */
@@ -93,7 +91,7 @@ fun RulesScreen(state: AppState, onBack: () -> Unit) {
         }
         if (searching || query.isNotEmpty()) {
             item {
-                SearchField(query, { query = it }, stringResource(R.string.rules_search), onClose = { query = ""; searching = false }, Modifier.padding(horizontal = 20.dp, vertical = 4.dp))
+                SearchField(query, { query = it }, stringResource(R.string.rules_search), onClose = { query = ""; searching = false }, Modifier.padding(horizontal = PageGutter, vertical = 4.dp))
             }
         }
         val all = rules
@@ -103,12 +101,16 @@ fun RulesScreen(state: AppState, onBack: () -> Unit) {
         }
         // What overrides add, in place and without a number; what they
         // take out, dimmed where it was.
-        items(searchRules(rulesInPlace(all), query), key = { e -> if (e is RuleEntry.Own) "r${e.n}" else "o${(e as RuleEntry.Added).index}" }) { e ->
-            when (e) {
-                is RuleEntry.Own -> RuleRow(e.n, e.rule, e.rule.removedBy?.let { stringResource(R.string.ovr_mark_removed, it) }, removed = e.rule.removedBy != null)
-                is RuleEntry.Added -> RuleRow(null, e.rule, stringResource(R.string.ovr_mark_from, e.override), removed = false)
+        val shown = searchRules(rulesInPlace(all), query)
+        itemsIndexed(shown, key = { _, e -> if (e is RuleEntry.Own) "r${e.n}" else "o${(e as RuleEntry.Added).index}" }) { i, e ->
+            val c = linkerColors
+            Column(Modifier.padding(horizontal = PageGutter).cardItem(i == 0, i == shown.lastIndex, c.panel, c.line)) {
+                when (e) {
+                    is RuleEntry.Own -> RuleRow(e.n, e.rule, e.rule.removedBy?.let { stringResource(R.string.ovr_mark_removed, it) }, removed = e.rule.removedBy != null)
+                    is RuleEntry.Added -> RuleRow(null, e.rule, stringResource(R.string.ovr_mark_from, e.override), removed = false)
+                }
+                if (i != shown.lastIndex) RowDivider(46.dp)
             }
-            HorizontalDivider()
         }
         item { Hint(stringResource(R.string.read_only_here)) }
     }
@@ -119,11 +121,11 @@ fun RulesScreen(state: AppState, onBack: () -> Unit) {
 private fun RuleRow(n: Int?, r: Rule, caption: String? = null, removed: Boolean = false) {
     val tones = LocalTones.current
     Row(
-        Modifier.fillMaxWidth().alpha(if (removed) 0.5f else 1f).padding(horizontal = 20.dp, vertical = 10.dp),
+        Modifier.fillMaxWidth().alpha(if (removed) 0.5f else 1f).padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.Top,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Text(n?.toString().orEmpty(), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.End, modifier = Modifier.widthIn(min = 24.dp).padding(top = 2.dp))
+        Text(n?.toString().orEmpty(), style = MaterialTheme.typography.labelSmall.merge(Numeric), color = linkerColors.soft, textAlign = TextAlign.End, modifier = Modifier.widthIn(min = 24.dp).padding(top = 3.dp))
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 val text = when (val t = ruleText(r)) {
@@ -138,16 +140,16 @@ private fun RuleRow(n: Int?, r: Rule, caption: String? = null, removed: Boolean 
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false),
                 )
-                ruleSourceTag(r)?.let { Tag(sourceLabel(it), MaterialTheme.colorScheme.onSurfaceVariant) }
+                ruleSourceTag(r)?.let { Tag(sourceLabel(it), linkerColors.muted) }
             }
             caption?.let {
-                Text(it, style = MaterialTheme.typography.bodySmall, color = if (removed) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary)
+                Text(it, style = MaterialTheme.typography.bodySmall, color = if (removed) linkerColors.muted else linkerColors.accent2)
             }
             r.error?.let {
                 Text("${stringResource(R.string.rules_unreadable)}: $it", style = MaterialTheme.typography.bodySmall, color = tones.bad)
             }
         }
-        Text(r.policy, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+        Text(r.policy, style = MaterialTheme.typography.labelMedium, color = linkerColors.muted, maxLines = 1, modifier = Modifier.padding(top = 2.dp))
     }
 }
 
@@ -168,6 +170,8 @@ private fun sourceLabel(source: String): String = when (source) {
 fun ModulesScreen(state: AppState, onBack: () -> Unit) {
     var modules by remember { mutableStateOf<List<Module>?>(null) }
     var open by rememberSaveable { mutableStateOf<String?>(null) }
+    // Before the module's page takes the screen: Back keeps the place.
+    val list = rememberLazyListState()
     LaunchedEffect(Unit) { modules = state.modules() ?: emptyList() }
 
     val shown = open?.let { name -> modules?.firstOrNull { it.name == name } }
@@ -175,20 +179,23 @@ fun ModulesScreen(state: AppState, onBack: () -> Unit) {
         ModuleScreen(shown) { open = null }
         return
     }
-    LazyColumn(contentPadding = PaddingValues(bottom = 24.dp)) {
+    LazyColumn(state = list, contentPadding = PaddingValues(bottom = 24.dp)) {
         item { PageTitle(stringResource(R.string.mod_title), onBack) }
         val all = modules
         when {
             all == null -> item { Loading() }
             // The desktop's "add one from an address" happens on the computer.
             all.isEmpty() -> {
-                item { Hint(stringResource(R.string.mod_none)) }
+                item { EmptyState(R.drawable.lc_puzzle, stringResource(R.string.mod_none), modifier = Modifier.padding(horizontal = PageGutter, vertical = 8.dp)) }
                 item { Hint(stringResource(R.string.read_only_here)) }
             }
             else -> {
-                items(all, key = { it.name }) { m ->
-                    ModuleRow(m) { open = m.name }
-                    HorizontalDivider()
+                itemsIndexed(all, key = { _, m -> m.name }) { i, m ->
+                    val c = linkerColors
+                    Column(Modifier.padding(horizontal = PageGutter).cardItem(i == 0, i == all.lastIndex, c.panel, c.line)) {
+                        ModuleRow(m) { open = m.name }
+                        if (i != all.lastIndex) RowDivider()
+                    }
                 }
                 item { Hint(stringResource(R.string.mod_hint) + "\n" + stringResource(R.string.mod_never_run) + "\n" + stringResource(R.string.read_only_here)) }
             }
@@ -199,13 +206,13 @@ fun ModulesScreen(state: AppState, onBack: () -> Unit) {
 @Composable
 private fun ModuleRow(m: Module, onClick: () -> Unit) {
     val tones = LocalTones.current
-    Column(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 20.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+    Column(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(m.name, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
             if (m.hasUpdate) Tag(stringResource(R.string.mod_update_available), tones.warn)
             Tag(
                 stringResource(if (m.enabled) R.string.module_on else R.string.module_off),
-                if (m.enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                if (m.enabled) linkerColors.good else linkerColors.muted,
             )
         }
         m.description?.let {
@@ -231,11 +238,13 @@ private fun ModuleScreen(m: Module, onBack: () -> Unit) {
     LazyColumn(contentPadding = PaddingValues(bottom = 24.dp)) {
         item { PageTitle(m.name, onBack) }
         item {
-            Column(Modifier.padding(horizontal = 20.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(stringResource(R.string.mod_via), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text(viaText(m.via), style = MaterialTheme.typography.bodyLarge)
-                Text(counts(m), style = MaterialTheme.typography.bodyMedium)
-                m.description?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
+            LinkerCard(Modifier.fillMaxWidth().padding(horizontal = PageGutter, vertical = 8.dp)) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    SectionLabel(stringResource(R.string.mod_via))
+                    Text(viaText(m.via), style = MaterialTheme.typography.bodyLarge)
+                    Text(counts(m), style = MaterialTheme.typography.bodyMedium, color = linkerColors.muted)
+                    m.description?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
+                }
             }
         }
         lines(rulesTitle, m.rules, dim = false)
@@ -243,7 +252,7 @@ private fun ModuleScreen(m: Module, onBack: () -> Unit) {
         if (m.skipped.isNotEmpty()) {
             item { SectionTitle(skippedTitle) }
             items(m.skipped) { s ->
-                Text(skipText(s), style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp))
+                Text(skipText(s), style = MaterialTheme.typography.bodySmall, color = linkerColors.muted, modifier = Modifier.padding(horizontal = PageGutter + 4.dp, vertical = 4.dp))
             }
         }
     }
@@ -258,8 +267,8 @@ private fun androidx.compose.foundation.lazy.LazyListScope.lines(title: String, 
             line,
             style = MaterialTheme.typography.bodySmall,
             fontFamily = FontFamily.Monospace,
-            color = if (dim) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.padding(horizontal = 20.dp, vertical = 3.dp),
+            color = if (dim) linkerColors.muted else linkerColors.fg,
+            modifier = Modifier.padding(horizontal = PageGutter + 4.dp, vertical = 3.dp),
         )
     }
 }
@@ -269,7 +278,7 @@ private fun pluralLeftOut(n: Int): String = pluralStringResource(R.plurals.mod_l
 
 @Composable
 private fun SectionTitle(text: String) {
-    Text(text, style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 6.dp))
+    SectionLabel(text, Modifier.padding(start = PageGutter + 4.dp, end = PageGutter, top = 20.dp, bottom = 8.dp))
 }
 
 /** Where rules naming a policy Linker does not have go. */

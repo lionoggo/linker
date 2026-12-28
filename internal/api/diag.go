@@ -37,12 +37,32 @@ type Diagnostics struct {
 	Notifications []Notification `json:"notifications"`
 	Events        []Event        `json:"events"`
 	Logs          []LogEntry     `json:"logs"`
+	// Crash is the end of crash.log: the tracebacks of the app's last
+	// fatal Go runtime errors, kept because they end the process silently.
+	Crash string `json:"crash,omitempty"`
+	// Hang is the end of hang.log: the goroutine stacks the desktop app
+	// wrote when its UI thread stopped answering for 30 seconds.
+	Hang string `json:"hang,omitempty"`
+	// HelperCrash is the end of the Linker Helper's crash.log (enhanced
+	// mode; the macOS Helper the app registers): its last unrecovered
+	// panics and fatal errors. HelperCrashModified is when the file was
+	// last written, about when the last crash happened. HelperLog is the
+	// last lines of its helper.log (start, stop and recovery messages).
+	// Both are root's on the disk; the Helper hands them to its owner.
+	HelperCrash         string     `json:"helper_crash,omitempty"`
+	HelperCrashModified *time.Time `json:"helper_crash_modified,omitempty"`
+	HelperLog           string     `json:"helper_log,omitempty"`
+	// HelperLogsError says why they are missing although a Helper
+	// answered: one older than this Linker does not hand them over.
+	HelperLogsError string `json:"helper_logs_error,omitempty"`
 	// Unlock summarises the service checks; absent where there are none
 	// (the phone apps).
 	Unlock *DiagUnlock `json:"unlock,omitempty"`
 	// Tailnet summarises the embedded tailnet, when the profile has one:
 	// counts and states only, never addresses, names, keys or login pages.
 	Tailnet *DiagTailnet `json:"tailnet,omitempty"`
+	// Memory is the daemon process's Go memory when the report was made.
+	Memory *DiagMemory `json:"memory,omitempty"`
 }
 
 // DiagTailnet is the embedded tailnet in a diagnostics report.
@@ -71,6 +91,17 @@ type DiagTailnet struct {
 	Error          string `json:"error,omitempty"`
 }
 
+// DiagMemory is the daemon process's Go runtime memory, in bytes: enough
+// to tell memory in use from memory not yet given back to the system.
+type DiagMemory struct {
+	HeapInUse    uint64 `json:"heap_in_use"`   // live objects and their spans
+	HeapIdle     uint64 `json:"heap_idle"`     // free heap still held
+	HeapReleased uint64 `json:"heap_released"` // of the idle, given back to the system
+	Sys          uint64 `json:"sys"`           // everything the runtime got from the system
+	Goroutines   int    `json:"goroutines"`
+	GCs          uint32 `json:"gcs"`
+}
+
 // DiagUnlock is the service checks in counts and the time of the latest
 // one: never a line's name, a region or a result per line.
 type DiagUnlock struct {
@@ -97,7 +128,8 @@ type DiagSettings struct {
 	TUNMTU        int             `json:"tun_mtu,omitempty"`
 	TUNStrict     *bool           `json:"tun_strict_route,omitempty"` // false when turned off; absent when on
 	AllowLAN      bool            `json:"allow_lan"`
-	WebPassword   bool            `json:"web_password"` // a LAN web UI password is set
+	WebPassword   bool            `json:"web_password"`           // a LAN web UI password is set
+	LANPassword   bool            `json:"lan_password,omitempty"` // the proxy ports ask devices on the network for a password (lan_auth)
 	TestURL       string          `json:"test_url,omitempty"`
 	FakeIP        *bool           `json:"fake_ip,omitempty"`
 	DNSRemote     []string        `json:"dns_remote"`
@@ -170,4 +202,22 @@ type DiagBackups struct {
 	PasswordSet     bool   `json:"password_set,omitempty"`
 	SecretStore     string `json:"secret_store,omitempty"`
 	UploadLastError string `json:"upload_last_error,omitempty"`
+}
+
+// CPUReport is GET /v1/diagnostics/profile: where the daemon's process
+// spends its time and holds its memory, for a report about high CPU use,
+// high memory use or a hang. It holds
+// code locations only, never a value: no addresses, names or secrets.
+type CPUReport struct {
+	Seconds int `json:"seconds"`
+	// Goroutines is every goroutine's stack at the end
+	// (runtime/pprof "goroutine", debug=2).
+	Goroutines string `json:"goroutines"`
+	// CPU is a CPU profile over Seconds in pprof format (`go tool pprof`);
+	// base64 in JSON.
+	CPU []byte `json:"cpu"`
+	// Heap is a heap profile taken at the end, after a garbage collection,
+	// in pprof format: where the memory in use was allocated. Base64 in
+	// JSON; absent from older daemons.
+	Heap []byte `json:"heap,omitempty"`
 }

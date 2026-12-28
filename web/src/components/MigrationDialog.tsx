@@ -2,8 +2,8 @@ import { useEffect, useState } from "react";
 import { Loader2, RefreshCw } from "lucide-react";
 import { api, type MigrationCandidate, type ProfileMigrationResult } from "../api";
 import { dateLocale, type Key, useT } from "../i18n";
-import { Modal, useToast } from "./ui";
-import { ProfileImportPreview } from "./ProfileImportPreview";
+import { Modal, Radio, useToast } from "./ui";
+import { ProfileImportPreview, takenByDefault } from "./ProfileImportPreview";
 
 const reasonKeys: Record<string, Key> = {
   permission: "migration.reason.permission", cloud: "migration.reason.cloud", missing: "migration.reason.missing",
@@ -40,7 +40,7 @@ export function MigrationDialog({ onClose, onDone }: { onClose: () => void; onDo
     setBusy(true);
     try {
       const result = await api.migrateProfile(selected, dry, dry ? undefined : preview?.preview_id, dry ? undefined : override);
-      if (dry) {setPreview(result);setOverride([]);}
+      if (dry) {setPreview(result);setOverride(takenByDefault(result.settings));}
       else { toast.ok(t(result.applied ? "migration.done" : "migration.unchanged")); onDone(result); }
     } catch (error) {
       setPreview(undefined);
@@ -61,7 +61,7 @@ export function MigrationDialog({ onClose, onDone }: { onClose: () => void; onDo
       : profiles.length === 0 ? <p className="rounded-lg bg-fg/[0.03] p-4 text-[12px] text-muted" role="status">{t("migration.empty")}</p>
         : <div className="max-h-56 divide-y divide-line overflow-y-auto rounded-lg border border-line" role="radiogroup" aria-label={t("migration.sources")}>
           {profiles.map(profile => <label key={profile.id} className={`flex items-start gap-3 p-3 ${profile.available ? "cursor-pointer" : "opacity-70"}`}>
-            <input type="radio" name="migration-source" className="mt-1" checked={selected === profile.id} disabled={!profile.available || busy} onChange={() => { setSelected(profile.id); setPreview(undefined); }} />
+            <Radio name="migration-source" className="mt-1" checked={selected === profile.id} disabled={!profile.available || busy} onChange={() => { setSelected(profile.id); setPreview(undefined); }} />
             <span className="min-w-0 flex-1 text-[12px]">
               <span className="flex flex-wrap items-center gap-x-2 gap-y-1 font-medium"><span className="break-all">{profile.name}</span>{profile.current && <span className="rounded bg-accent/10 px-1.5 text-[10px] text-accent2">{t("migration.current")}</span>}</span>
               <span className="mt-0.5 block text-[11px] text-muted">{profile.software}{new Date(profile.modified_at).getFullYear() > 1 && ` · ${new Date(profile.modified_at).toLocaleString(dateLocale(lang))}`}</span>

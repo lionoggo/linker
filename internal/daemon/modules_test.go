@@ -1,14 +1,19 @@
 package daemon
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/chenhg5/linker/internal/api"
+	"github.com/chenhg5/linker/internal/profile"
 	"github.com/chenhg5/linker/internal/route"
 )
 
@@ -343,5 +348,103 @@ func TestModuleRuleCap(t *testing.T) {
 	_, err := s.PreviewModule(t.Context(), api.ModuleSource{Text: "#!name=Big\n[Rule]\n" + strings.Repeat("DOMAIN,a.example,REJECT\n", 5001)})
 	if err == nil || !strings.Contains(err.Error(), "at most 5000") {
 		t.Fatalf("cap: %v", err)
+	}
+}
+
+// TestCoverIndexMatchesModuleCovers: the index Sites uses gives the same
+// first list as trying moduleCovers on each rule in order.
+func TestCoverIndexMatchesModuleCovers(t *testing.T) {
+	lists := [][]string{
+		{"DOMAIN-SUFFIX,Example.org,REJECT", "DOMAIN,exact.test,DIRECT", "GEOSITE,cn,DIRECT"},
+		{"DOMAIN-KEYWORD,track,REJECT", "DOMAIN-SUFFIX,org,REJECT", "RULE-SET,ads,REJECT"},
+		{"DOMAIN,www.example.org,DIRECT", "DOMAIN-SUFFIX,b.c.d,REJECT", "IP-CIDR,10.0.0.0/8,DIRECT"},
+	}
+	var idx coverIndex
+	parsed := make([][]profile.Rule, len(lists))
+	for i, l := range lists {
+		for _, line := range l {
+			r, err := profile.ParseRule(line)
+			if err != nil {
+				t.Fatal(err)
+			}
+			parsed[i] = append(parsed[i], r)
+			idx.add(i, r)
+		}
+	}
+	slow := func(typ, value string) int {
+		for i, rs := range parsed {
+			if slices.ContainsFunc(rs, func(r profile.Rule) bool { return moduleCovers(r, typ, value) }) {
+				return i
+			}
+		}
+		return -1
+	}
+	cases := [][2]string{
+		{"DOMAIN-SUFFIX", "example.org"}, {"DOMAIN-SUFFIX", "WWW.Example.ORG"}, {"DOMAIN", "www.example.org"},
+		{"DOMAIN", "exact.test"}, {"DOMAIN-SUFFIX", "exact.test"}, {"DOMAIN", "a.exact.test"},
+		{"DOMAIN-SUFFIX", "tracker.net"}, {"DOMAIN", "x.org"}, {"DOMAIN-SUFFIX", "a.b.c.d"}, {"DOMAIN-SUFFIX", "c.d"},
+		{"DOMAIN-SUFFIX", "notexample.org"}, {"DOMAIN-SUFFIX", "example.com"}, {"GEOSITE", "CN"}, {"GEOSITE", "us"},
+		{"RULE-SET", "ads"}, {"RULE-SET", "other"}, {"IP-CIDR", "10.0.0.0/8"}, {"DOMAIN-KEYWORD", "track"}, {"DOMAIN", ""},
+	}
+	for _, c := range cases {
+		if got, want := idx.find(c[0], c[1]), slow(c[0], c[1]); got != want {
+			t.Errorf("%s,%s: index says %d, rule by rule %d", c[0], c[1], got, want)
+		}
+	}
+}
+
+// TestSitesLargeModule: Sites with a large module enabled and thousands of
+// site rules parses the module once and does not lay the layers over the
+// profile again on every call (#206).
+func TestSitesLargeModule(t *testing.T) {
+	home := t.TempDir()
+	var b strings.Builder
+	b.WriteString("mode: rule\nlisten: 127.0.0.1:27997\nproxies:\n  - {name: us-1, type: socks, server: 10.0.0.1, port: 1080}\ngroups:\n  - {name: Proxy, type: select, proxies: [us-1]}\nrules:\n")
+	const n = 4000
+	for i := range n {
+		fmt.Fprintf(&b, "  - DOMAIN-SUFFIX,site%d.example,Proxy\n", i)
+	}
+	b.WriteString("  - MATCH,Proxy\n")
+	if err := os.WriteFile(filepath.Join(home, "profile.yaml"), []byte(b.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s, err := New(Config{Home: home, Core: &tempCore{}, SystemProxy: nopProxy{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Start(api.StartRequest{}); err != nil {
+		t.Fatal(err)
+	}
+	var mod strings.Builder
+	mod.WriteString("#!name=Big\n[Rule]\n")
+	for i := range 2000 {
+		fmt.Fprintf(&mod, "DOMAIN-SUFFIX,ad%d.test,REJECT\n", i)
+	}
+	mod.WriteString("DOMAIN-SUFFIX,site7.example,REJECT\n")
+	addModule(t, s, api.ModuleSource{Text: mod.String()})
+	s.Sites() // the first call may lay the layers over the profile
+	start := time.Now()
+	sites := s.Sites().Sites
+	took := time.Since(start)
+	t.Logf("Sites with %d rules and a 2,001-line module: %v", n, took)
+	if len(sites) != n {
+		t.Fatalf("%d sites", len(sites))
+	}
+	for _, x := range sites {
+		if want := map[bool]string{true: "Big"}[x.Domain == "site7.example"]; x.OverriddenBy != want {
+			t.Fatalf("%s overridden by %q, want %q", x.Domain, x.OverriddenBy, want)
+		}
+	}
+	if took > 2*time.Second {
+		t.Fatalf("Sites took %v", took)
+	}
+	// Turning the module off is seen at once.
+	if _, err := s.SetModuleEnabled(api.ModuleRef{Name: "Big"}, false); err != nil {
+		t.Fatal(err)
+	}
+	for _, x := range s.Sites().Sites {
+		if x.OverriddenBy != "" {
+			t.Fatalf("%s still overridden by %q", x.Domain, x.OverriddenBy)
+		}
 	}
 }

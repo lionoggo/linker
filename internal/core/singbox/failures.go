@@ -20,7 +20,6 @@ import (
 	"github.com/sagernet/sing/common"
 	N "github.com/sagernet/sing/common/network"
 
-	"github.com/chenhg5/linker/internal/compile"
 	"github.com/chenhg5/linker/internal/core"
 )
 
@@ -40,6 +39,9 @@ type connNote struct {
 	reason string // core.ReasonConn*
 	node   string // the outbound that failed (the chain's last hop)
 	destIP string // the address a direct connection reached
+	// process is the app's path, looked up after routing (ownerLookup)
+	// when sing-box did not look it up first.
+	process string
 }
 
 type connNotes struct {
@@ -91,9 +93,30 @@ func (n *connNotes) apply(c *core.Connection, id uuid.UUID) {
 	if c.DestIP == "" && v.destIP != "" {
 		c.DestIP = v.destIP
 	}
+	if c.Process == "" && v.process != "" {
+		c.Process = v.process
+	}
 }
 
-type noteTracker struct{ notes *connNotes }
+type noteTracker struct {
+	notes *connNotes
+	owner *ownerLookup // nil: no app lookup after routing
+	// open reports whether a connection is still open (the first
+	// tracker's list), so a lookup can skip one that closed meanwhile.
+	open func(uuid.UUID) bool
+}
+
+// lookOwner queues the lookup of the app behind connection id, when
+// sing-box routed it without looking (ownerLookup).
+func (t *noteTracker) lookOwner(id uuid.UUID, md adapter.InboundContext) {
+	var open func() bool
+	if t.open != nil {
+		open = func() bool { return t.open(id) }
+	}
+	t.owner.later(md, open, func(path string) {
+		t.notes.update(id, func(n *connNote) { n.process = path })
+	})
+}
 
 var _ adapter.ConnectionTracker = (*noteTracker)(nil)
 
@@ -102,6 +125,7 @@ func (t *noteTracker) RoutedConnection(_ context.Context, conn net.Conn, md adap
 	if !ok {
 		return conn
 	}
+	t.lookOwner(id, md)
 	return &noteConn{Conn: conn, notes: t.notes, id: id, node: lastHop(md), direct: isDirect(md)}
 }
 
@@ -117,7 +141,8 @@ func (t *noteTracker) RoutedPacketConnection(_ context.Context, conn N.PacketCon
 		ip := md.DestinationAddresses[0].String()
 		t.notes.update(id, func(v *connNote) { v.destIP = ip })
 	}
-	return &notePacketConn{PacketConn: conn, notes: t.notes, id: id, node: lastHop(md), direct: typ == compile.TypeTailscaleDirect}
+	t.lookOwner(id, md)
+	return &notePacketConn{PacketConn: conn, notes: t.notes, id: id, node: lastHop(md), direct: typ == core.TypeTailscaleDirect}
 }
 
 // TUN flows that are forwarded without a connection have nothing to note.
@@ -150,7 +175,7 @@ func lastHopType(md adapter.InboundContext) string {
 
 func isDirect(md adapter.InboundContext) bool {
 	typ := lastHopType(md)
-	return typ == C.TypeDirect || typ == compile.TypeTailscaleDirect
+	return typ == C.TypeDirect || typ == core.TypeTailscaleDirect
 }
 
 type noteConn struct {

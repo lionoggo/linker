@@ -54,7 +54,7 @@ func TestNamedDNSValidationAndRoundTrip(t *testing.T) {
 
 	for _, tc := range []struct{ name, old, new, err string }{
 		{"missing via", "via: Service", "via: ''", "via is required"},
-		{"unknown via", "via: Service", "via: Absent", "does not name a known"},
+		{"tailnet off", "via: Service", "via: TAILNET", "does not name a known"},
 		{"direct member", "[Line, REJECT]", "[Line, DIRECT]", "can reach DIRECT"},
 		{"nested DIRECT", "[Line, REJECT]", "[Line, Sub]}\n  - {name: Sub, type: select, proxies: [DIRECT]", "can reach DIRECT"},
 		{"per-destination", "Service, type: select", "Service, type: load-balance", "chooses by destination"},
@@ -64,7 +64,7 @@ func TestNamedDNSValidationAndRoundTrip(t *testing.T) {
 		{"inline via", `server: "10.0.0.53"`, `server: "10.0.0.53", via: Service`, "expected only match, server, resolver"},
 		{"legacy URL fragment", `server: "10.0.0.53"`, `server: "udp://10.0.0.53#Service"`, "fragments do not select"},
 		{"via typo", "via: Service", "detour: Service", "expected only name, url, via"},
-		{"dns field typo", "  policy:", "  policys:", "expected only direct, remote, hosts, servers, policy"},
+		{"dns field typo", "  policy:", "  policys:", "expected only direct, remote, remote_detour, proxy_server, hosts, servers, policy"},
 		{"duplicate name", "name: direct-doh", "name: service-doh", "duplicate resolver name"},
 		{"masked url", "test%2Fendpoint", "%E2%80%A6", "enter the full DNS URL"},
 		{"malformed endpoint", "192.0.2.1/test%2Fendpoint", "192.0.2.1/fixture-secret%XX", "want a DNS URL"},

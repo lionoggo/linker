@@ -23,6 +23,7 @@ internal/api            JSON contract shared by daemon and clients
 internal/client         Go client for the daemon API
 internal/cli            command table, output, exit codes
 internal/integration    daemon + HTTP + client + CLI + real core in one process
+internal/appshell       the desktop app's logic that needs no Wails: window state, UI-thread watchdog (tested)
 ```
 
 Dependencies point inward: `node` and `profile` know nothing about sing-box; only `core/singbox` and `cmd/linker` import it.
@@ -36,6 +37,7 @@ make test     # go test -race with sing-box build tags
 make check    # vet + test (what CI runs on Linux, macOS and Windows)
 make cross    # release binaries for darwin/windows/linux
 make tun-e2e  # Linux, root or sudo: enhanced mode end to end in a private netns (scripts/tun-e2e)
+make bench    # Linux, root or sudo, iperf3: the core against mihomo, Concord and sing-box, about 6 h (QUICK=1: 1.5 h; docs/benchmark.md); not part of check
 make server-e2e # Linux with systemd, root, throwaway machine: `linker server install` for real (scripts/server-e2e)
 make ui-smoke # every page of the built UI against a real daemon in Chromium (scripts/ui-smoke; needs Playwright)
 make ios-archive TEAM=<id> # Mac: signed iOS Release archive, no upload (ios/scripts/testflight.sh uploads)
@@ -53,9 +55,10 @@ Test desktop-app changes on a Mac with `make preview-app` ("Linker Preview": sep
 - **Platforms.** CI runs on Linux, macOS and Windows. Keep OS-specific code in `_darwin.go`, `_windows.go`, `_other.go` files.
 - **CLI design.** Commands are `noun verb` with long flags; JSON when stdout is not a terminal; structured errors with code, suggestion and retryable; distinct exit codes; `--dry-run` on state-changing commands. Commands are declared once in `internal/cli/commands.go`, which drives parsing, help and `linker schema`; keep it accurate.
 - **API changes.** Update `internal/api`, `docs/api.md` and the CLI together. Keep old clients working.
-- **sing-box upgrades.** Only `internal/compile` and `internal/core/singbox` should need changes. `TestCheckDefaultAndRichProfiles` runs every construct the compiler emits through the embedded sing-box; extend it when the compiler learns something new.
+- **Desktop app UI thread.** In `cmd/linker-app`, callbacks on the UI thread never block or wait, and no lock is held across a Wails call (`NewWithOptions`, `InvokeSync`, dialogs, menu updates): on Windows these run the message loop and can re-enter the same code (#212). New OS event handlers hand their work to a goroutine or `application.InvokeAsync`. The process ends only through `exitApp`. Logic that needs no Wails (window state, the UI-thread watchdog) lives in `internal/appshell` and `internal/traymenu`, where it is tested.
+- **sing-box upgrades.** Only `internal/compile` and `internal/core/singbox` should need changes. Desktop device identity wraps the first rule returned by `Router.Rules()`; this relies on the pinned version returning its backing slice. Keep `TestPinnedRouterDeviceMatchReadsFreshIdentityAndFailsClosed` passing and recheck that lifecycle/actions and MAC metadata capture still work when upgrading. `TestCheckDefaultAndRichProfiles` runs every construct the compiler emits through the embedded sing-box; extend it when the compiler learns something new.
 - **Tests.** Prefer unit tests next to the code; use `internal/integration` for flows across daemon, API and CLI. Tests must not depend on `LINKER_HOME` or the user's real config (pass `--home` / temp dirs) and must not need internet access.
 - **Secrets.** Node passwords and UUIDs are secrets. Never log them; the API masks them unless asked (`?secrets=true`). Profile and cache files are written with mode 0600.
 - **License.** GPL-3.0-or-later. Do not use the sing-box name for the product or imply endorsement (sing-box license, additional terms).
 - **Docs.** User-facing behaviour changes go into `README.md` or `docs/`. Write docs, comments and commit messages in English.
-- **Phone app words.** The iOS app copies desktop texts from `web/src/i18n.tsx`: every `reason.*`, `chg.*`, `sub.*`, `plan.*` and `req.*` key, plus the few keys listed in the script, into `ios/App/<lang>.lproj/Shared.strings`. After changing those keys, run `node ios/scripts/strings-from-i18n.mjs`; the `ios` CI job fails when the copies are stale. Keep these entries on one line (`"key": "value",`), which is all the script reads. Android has the same kind of script: `android/scripts/strings-from-i18n.mjs`.
+- **Phone app words.** The phone apps copy desktop texts from `web/src/i18n.tsx`. iOS copies every key with a prefix in `PREFIXES` of `ios/scripts/strings-from-i18n.mjs`, plus its `KEYS`, into `ios/App/<lang>.lproj/Shared.strings`. Android copies the keys in `KEYS` of `android/scripts/strings-from-i18n.mjs` into `strings_shared.xml`. Those lists are the source of truth: check them rather than a copy here. After changing a copied key, run both scripts (`node ios/scripts/strings-from-i18n.mjs`, `node android/scripts/strings-from-i18n.mjs`); the `ios` and `android` CI jobs fail when the copies are stale (`--check`). Keep these entries on one line (`"key": "value",`), which is all the scripts read.

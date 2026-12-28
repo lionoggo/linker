@@ -85,13 +85,35 @@ data class Status(
     val groups: List<Group>,
     val nicknames: Map<String, String>,
     val lastError: String?,
+    /** The UI's accent colour Linker keeps (mist, sage, mint, clay, mono); null from an older Linker. */
+    val accent: String? = null,
 ) {
-    /** The group a beginner's "line" choice controls: the first select group. */
-    val mainGroup: Group? get() = groups.firstOrNull { it.type == "select" }
+    /**
+     * The group a beginner's "line" choice controls: the first select group
+     * that is not an app's own (simple.ts mainGroup).
+     */
+    val mainGroup: Group? get() = groups.firstOrNull { it.type == "select" && !it.name.startsWith(APP_GROUP) }
+
+    /**
+     * There are groups, but none to choose a line in: the main group was made
+     * automatic. Adding an automatic group repairs it (simple.ts lostMainGroup).
+     */
+    val lostMainGroup: Boolean
+        get() = mainGroup == null && groups.any { g -> !g.name.startsWith(APP_GROUP) && g.members.any { it != "DIRECT" && it != "REJECT" } }
 
     /** The main group's automatic member ("pick the fastest"), if any. */
     val autoMember: String?
-        get() = mainGroup?.members?.firstOrNull { m -> groups.any { it.name == m && it.type == "url-test" } }
+        get() = mainGroup?.members?.firstOrNull { m -> groups.any { it.name == m && (it.type == "url-test" || it.type == "smart") } }
+
+    /**
+     * The Lines page offers to add an automatic group: the main group has
+     * none, and has at least two lines to pick from (as on the desktop).
+     */
+    val canAddAuto: Boolean
+        get() {
+            val main = mainGroup ?: return false
+            return autoMember == null && main.members.count { m -> m != "DIRECT" && m != "REJECT" && groups.none { it.name == m } } >= 2
+        }
 
     private fun group(name: String) = groups.firstOrNull { it.name == name }
 
@@ -112,6 +134,9 @@ data class Status(
     fun label(node: String) = nicknames[node] ?: node
 
     companion object {
+        /** How Linker names the group it makes for one app. */
+        private const val APP_GROUP = "App: "
+
         fun parse(o: JSONObject) = Status(
             version = o.optString("version"),
             running = o.optBoolean("running"),
@@ -120,13 +145,25 @@ data class Status(
             groups = o.optJSONArray("groups").objects().map { Group.parse(it) },
             nicknames = o.optJSONObject("nicknames")?.let { n -> n.keys().asSequence().associateWith { n.optString(it) } } ?: emptyMap(),
             lastError = o.optString("last_error").ifEmpty { null },
+            accent = o.optString("accent").ifEmpty { null },
         )
     }
 }
 
-data class Traffic(val upBps: Long, val downBps: Long) {
+data class Traffic(
+    val upBps: Long,
+    val downBps: Long,
+    /** Bytes up and down since Linker started. */
+    val upTotal: Long = 0,
+    val downTotal: Long = 0,
+    /** The last minute, a point a second, oldest first: up and down bytes. */
+    val history: List<Pair<Long, Long>> = emptyList(),
+) {
     companion object {
-        fun parse(o: JSONObject) = Traffic(o.optLong("up_bps"), o.optLong("down_bps"))
+        fun parse(o: JSONObject) = Traffic(
+            o.optLong("up_bps"), o.optLong("down_bps"), o.optLong("up_total"), o.optLong("down_total"),
+            o.optJSONArray("history").objects().map { it.optLong("up") to it.optLong("down") },
+        )
     }
 }
 
@@ -138,6 +175,27 @@ fun parseDelays(o: JSONObject): Map<String, Delay> {
     return d.keys().asSequence().associateWith { k ->
         val x = d.getJSONObject(k)
         Delay(if (x.has("ms")) x.optInt("ms") else null, x.optString("error").ifEmpty { null }, x.optString("error_code").ifEmpty { null })
+    }
+}
+
+/**
+ * A failed latency test for people, as the desktop words it
+ * (web/src/errors.ts delayFailure): "Timed out", or "Not reachable" with the
+ * cause. A failure Linker has no words for keeps the core's message in raw,
+ * which the desktop shows in a tooltip.
+ */
+data class DelayFailure(val label: Int, val cause: Int? = null, val raw: String? = null)
+
+fun delayFailure(d: Delay?): DelayFailure? {
+    val error = d?.error ?: return null
+    return when (d.code) {
+        "delay.timeout" -> DelayFailure(R.string.quality_timeout)
+        "delay.refused" -> DelayFailure(R.string.quality_down, R.string.delay_refused)
+        "delay.dns" -> DelayFailure(R.string.quality_down, R.string.delay_dns)
+        "delay.tls" -> DelayFailure(R.string.quality_down, R.string.delay_tls)
+        "delay.closed" -> DelayFailure(R.string.quality_down, R.string.delay_closed)
+        // Without the request it was: Head "https://…/generate_204": EOF.
+        else -> DelayFailure(R.string.quality_down, raw = error.replace(Regex("^[A-Z][a-z]+ \"[^\"]*\": "), ""))
     }
 }
 

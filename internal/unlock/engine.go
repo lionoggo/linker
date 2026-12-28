@@ -225,6 +225,11 @@ func (r *run) probe(ctx context.Context, line string, t *Target, req Request, re
 		return err
 	}
 	defer func() { <-r.global }()
+	// A select that finds both a free slot and a canceled ctx picks either
+	// one, so a stopped run can get here: it must not start a request.
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if r.isLimited(t.ID) {
 		return errRateLimited
 	}
@@ -242,10 +247,13 @@ func (r *run) probe(ctx context.Context, line string, t *Target, req Request, re
 		h[k] = v
 	}
 	resp, err := r.e.Prober.Probe(pctx, line, core.ProbeRequest{Method: req.Method, URL: req.URL, Header: h, FollowRedirects: req.FollowRedirects, MaxBody: req.MaxBody})
+	// An answer that comes back only after the request's time ran out is a
+	// timeout too: Go's HTTP client can still hand over a response read
+	// while it hangs up, such as a server's empty reply to the hang-up.
+	if pctx.Err() != nil && ctx.Err() == nil {
+		return context.DeadlineExceeded
+	}
 	if err != nil {
-		if pctx.Err() != nil && ctx.Err() == nil {
-			return context.DeadlineExceeded
-		}
 		return err
 	}
 	if resp.Status == http.StatusTooManyRequests {
@@ -406,9 +414,10 @@ func capture(re interface {
 }
 
 // failed is the result of a check that got no answer: the kind of
-// failure only, never the error's text (it can hold an address).
+// failure and, for "failed", where it broke down (Cause), never the
+// error's text (it can hold an address).
 func failed(ctx context.Context, err error) api.UnlockResult {
-	kind := api.UnlockFailed
+	kind, cause := api.UnlockFailed, ""
 	var ne net.Error
 	switch {
 	case errors.Is(err, errRateLimited):
@@ -417,6 +426,8 @@ func failed(ctx context.Context, err error) api.UnlockResult {
 		kind = api.UnlockCanceled
 	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &ne) && ne.Timeout():
 		kind = api.UnlockTimeout
+	default:
+		cause = Cause(err)
 	}
-	return api.UnlockResult{Status: api.UnlockError, Error: kind}
+	return api.UnlockResult{Status: api.UnlockError, Error: kind, Cause: cause}
 }

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"slices"
+	"strconv"
 	"sync"
 	"time"
 
@@ -190,10 +191,64 @@ type smartConn struct {
 	ended       func()            // it closed
 }
 
+// smartLiveMax open connections are remembered by source address (for
+// Connections: the member each went through).
+const smartLiveMax = 1 << 16
+
+// sourceKey is how an open connection is found again: its source address.
+func sourceKey(addr M.Socksaddr) string {
+	if !addr.Addr.IsValid() || addr.Port == 0 {
+		return ""
+	}
+	return net.JoinHostPort(addr.Addr.Unmap().String(), strconv.Itoa(int(addr.Port)))
+}
+
+// remember notes that the connection from source went through member i,
+// until forget.
+func (s *smart) remember(source string, i int) {
+	if source == "" {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.live == nil {
+		s.live = map[string]int{}
+	}
+	if len(s.live) < smartLiveMax {
+		s.live[source] = i
+	}
+}
+
+func (s *smart) forget(source string) {
+	if source == "" {
+		return
+	}
+	s.mu.Lock()
+	delete(s.live, source)
+	s.mu.Unlock()
+}
+
+// MemberFor is the member the open connection from source (ip:port) went
+// through, if it is one of this group's.
+func (s *smart) MemberFor(source string) (string, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	i, ok := s.live[source]
+	if !ok || i < 0 || i >= len(s.tags) {
+		return "", false
+	}
+	return s.tags[i], true
+}
+
 // wrap watches conn, which member i opened to dest for plan p.
 func (s *smart) wrap(ctx context.Context, conn net.Conn, p smartPlan, i int, dest M.Socksaddr) net.Conn {
 	d := p.dest
-	c := &smartConn{done: func(bps float64) { s.rate(d, i, bps) }, replied: func() { s.confirm(d, i) }, ended: func() { s.closed(d) }}
+	source := ""
+	if meta := adapter.ContextFrom(ctx); meta != nil {
+		source = sourceKey(meta.Source)
+	}
+	s.remember(source, i)
+	c := &smartConn{done: func(bps float64) { s.rate(d, i, bps) }, replied: func() { s.confirm(d, i) }, ended: func() { s.closed(d); s.forget(source) }}
 	if d != nil {
 		c.fail = func(kind string) { s.connFailed(ctx, d, i, kind) }
 		tls := smartTLSPort(dest.Port)

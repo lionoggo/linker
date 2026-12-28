@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/chenhg5/linker/internal/core"
 	"net"
 	"strconv"
 	"strings"
@@ -14,8 +15,6 @@ import (
 	"github.com/sagernet/sing-box/adapter"
 	boxdns "github.com/sagernet/sing-box/dns"
 	"github.com/sagernet/sing-box/log"
-
-	"github.com/chenhg5/linker/internal/compile"
 )
 
 type tailscaleDNSOptions struct {
@@ -49,7 +48,7 @@ func newTailscaleDNS(_ context.Context, _ log.ContextLogger, tag string, o tails
 		o.ServerPort = 53
 	}
 	return &tailscaleDNS{
-		TransportAdapter: boxdns.NewTransportAdapter(compile.TypeTailscaleDNS, tag, nil),
+		TransportAdapter: boxdns.NewTransportAdapter(core.TypeTailscaleDNS, tag, nil),
 		address:          net.JoinHostPort(o.Server, strconv.Itoa(int(o.ServerPort))),
 		network:          o.Network,
 		dial:             dialTailscaleDNS,

@@ -23,6 +23,7 @@ import (
 	"github.com/chenhg5/linker/internal/api"
 	"github.com/chenhg5/linker/internal/compile"
 	"github.com/chenhg5/linker/internal/profile"
+	"github.com/chenhg5/linker/internal/region"
 	"github.com/chenhg5/linker/internal/ruleset"
 )
 
@@ -35,7 +36,7 @@ type siteCategory struct {
 }
 
 // SiteCategories lists the categories in the order the app shows them.
-var SiteCategories = []siteCategory{
+var SiteCategories = append([]siteCategory{
 	{"ai", []string{"GEOSITE,category-ai-!cn"}},
 	{"google", []string{"GEOSITE,google"}},
 	{"streaming", []string{"GEOSITE,youtube", "GEOSITE,netflix", "GEOSITE,disney", "GEOSITE,hbo", "GEOSITE,primevideo", "GEOSITE,spotify"}},
@@ -48,17 +49,24 @@ var SiteCategories = []siteCategory{
 	{"apple", []string{"GEOSITE,apple"}},
 	{"games", []string{"GEOSITE,steam"}},
 	{"ads", []string{"GEOSITE,category-ads-all"}},
-	{"cn", []string{"GEOSITE,cn", "GEOIP,cn"}},
+}, regionCategories()...)
+
+// regionCategories are the sites of each country Linker has default rules
+// for ("cn", "ru", "ir"): a new profile sends one of them directly.
+func regionCategories() []siteCategory {
+	var out []siteCategory
+	for _, r := range region.All {
+		out = append(out, siteCategory{r.ID, r.Rules})
+	}
+	return out
 }
 
 // placeRank orders categories in the rule list: ad blocking first (an ad
-// host may also belong to a service), mainland sites last (the broadest).
+// host may also belong to a service), the sites of a country last (the
+// broadest).
 func placeRank(id string) int {
-	switch id {
-	case "ads":
+	if id == "ads" {
 		return -1
-	case "cn":
-		return len(SiteCategories)
 	}
 	return slices.IndexFunc(SiteCategories, func(c siteCategory) bool { return c.ID == id })
 }
@@ -93,14 +101,14 @@ func categoryOf() map[string]string {
 }
 
 // routeName describes a rule's policy as a route (see api.SiteRoute).
-func (s *Service) routeName(p *profile.Profile, policy string) string {
+func routeName(p *profile.Profile, policy string, isNode func(string) bool) string {
 	switch policy {
 	case "":
 		return "off"
 	case profile.PolicyReject:
 		return "reject"
 	}
-	r := routeOf(p, policy, s.isNode)
+	r := routeOf(p, policy, isNode)
 	if r == "follow" {
 		return "off"
 	}
@@ -113,12 +121,15 @@ func (s *Service) Sites() api.Sites {
 	defer s.mu.Unlock()
 	p := s.prof
 	cats := categoryOf()
+	gone := s.goneLines()
+	isNode := withGone(s.nodeLookup(), gone)
 	policies := map[string][]string{} // category -> policy of each of its lines present
 	out := api.Sites{Categories: []api.SiteCategory{}, Sites: []api.SiteRule{}, Lists: []api.RuleListInfo{}}
 	listRoute := map[string]string{}
 	if len(s.st.Modules) > 0 {
-		s.layerFixup() // which modules' rules are in use (s.modView)
+		s.layerFixupIfStale() // which modules' rules are in use (s.modView)
 	}
+	decides := s.moduleDecider()
 	for _, line := range p.Rules {
 		r, err := profile.ParseRule(line)
 		if err != nil {
@@ -131,25 +142,26 @@ func (s *Service) Sites() api.Sites {
 		switch r.Type {
 		case profile.RuleDomainSuffix, profile.RuleDomain:
 			out.Sites = append(out.Sites, api.SiteRule{Domain: r.Value, Exact: r.Type == profile.RuleDomain,
-				SiteRoute: api.SiteRoute{Route: s.routeName(p, r.Policy), Policy: r.Policy, OverriddenBy: s.moduleDeciding(r.Type, r.Value)}})
+				SiteRoute: api.SiteRoute{Route: routeName(p, r.Policy, isNode), Policy: r.Policy, OverriddenBy: decides(r.Type, r.Value), Gone: goneInfo(gone, r.Policy)}})
 		case profile.RuleRuleSet:
 			if _, seen := listRoute[r.Value]; !seen {
 				listRoute[r.Value] = r.Policy
 			}
 		case profile.RuleMatch:
-			out.Final = api.SiteRoute{Route: s.routeName(p, r.Policy), Policy: r.Policy}
+			out.Final = api.SiteRoute{Route: routeName(p, r.Policy, isNode), Policy: r.Policy, Gone: goneInfo(gone, r.Policy)}
 		}
 	}
 	for _, c := range SiteCategories {
 		sc := api.SiteCategory{ID: c.ID, Rules: c.Rules, SiteRoute: api.SiteRoute{Route: "off"}}
 		if ps := policies[c.ID]; len(ps) > 0 {
 			sc.Policy = ps[0]
-			sc.Route = s.routeName(p, ps[0])
+			sc.Route = routeName(p, ps[0], isNode)
+			sc.Gone = goneInfo(gone, ps[0])
 			if len(ps) != len(c.Rules) || slices.ContainsFunc(ps, func(x string) bool { return x != ps[0] }) {
 				sc.Route = "custom" // some of its lines, or lines that disagree
 			}
 			typ, value, _ := catSpec(c.Rules[0])
-			sc.OverriddenBy = s.moduleDeciding(typ, value)
+			sc.OverriddenBy = decides(typ, value)
 		}
 		out.Categories = append(out.Categories, sc)
 	}
@@ -159,7 +171,7 @@ func (s *Service) Sites() api.Sites {
 			Kind: m.Kind, Rules: m.Rules, Skipped: m.Skipped, UpdatedAt: m.UpdatedAt, Error: m.Error,
 			SiteRoute: api.SiteRoute{Route: "off"}}
 		if pol, ok := listRoute[rs.Name]; ok {
-			info.SiteRoute = api.SiteRoute{Route: s.routeName(p, pol), Policy: pol, OverriddenBy: s.moduleDeciding(profile.RuleRuleSet, rs.Name)}
+			info.SiteRoute = api.SiteRoute{Route: routeName(p, pol, isNode), Policy: pol, OverriddenBy: decides(profile.RuleRuleSet, rs.Name), Gone: goneInfo(gone, pol)}
 		}
 		out.Lists = append(out.Lists, info)
 	}
@@ -516,9 +528,11 @@ func (s *Service) storeRuleList(name string, l *ruleset.List) (bool, error) {
 	old, _ := os.ReadFile(f)
 	changed := !bytes.Equal(old, l.Data)
 	if changed {
-		// The core watches this folder and loads the file as soon as it
-		// changes: it only ever sees a complete copy, renamed into place
-		// once on disk (so a power cut cannot leave an empty one either).
+		// A core in this process watches this folder and loads the file as
+		// soon as it changes: it only ever sees a complete copy, renamed
+		// into place once on disk (so a power cut cannot leave an empty one
+		// either). A core in the Linker Helper runs on private copies and
+		// needs a reload: see staleSets, which relies on the new file.
 		if err := writeFileSynced(f, l.Data); err != nil {
 			return false, err
 		}
@@ -557,7 +571,8 @@ func writeFileSynced(f string, data []byte) error {
 
 // UpdateRuleLists downloads the named lists (all when empty). Like
 // UpdateRuleSets it reloads when a list gets its first copy or changes
-// format, or a set frozen for DNS policy changes.
+// format, when a set frozen for DNS policy changes, and when a core in the
+// Linker Helper runs on private copies that changed (staleSets).
 func (s *Service) UpdateRuleLists(ctx context.Context, names []string) ([]api.RuleListUpdateResult, error) {
 	s.updMu.Lock()
 	defer s.updMu.Unlock()
@@ -602,7 +617,10 @@ func (s *Service) UpdateRuleLists(ctx context.Context, names []string) ([]api.Ru
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	_, _, err := s.reloadForRuleSetCopies(s.ruleSetTargets(s.prof), changed, false)
+	// Only the rule lists count here: new geo copies wait for the next
+	// reload (rulesets.go).
+	lists := slices.DeleteFunc(s.ruleSetTargets(s.prof), func(t ruleSetTarget) bool { return t.kind == "geoip" || t.kind == "geosite" })
+	_, _, _, err := s.reloadForRuleSetCopies(lists, changed, false)
 	return results, err
 }
 

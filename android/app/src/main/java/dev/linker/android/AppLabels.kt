@@ -8,10 +8,13 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import java.util.concurrent.ConcurrentHashMap
 
+/** An app the per-app picker offers. [system]: no launcher entry (a service, a system component). */
+data class PickApp(val pkg: String, val label: String, val system: Boolean)
+
 /**
  * Names and icons of the apps behind connections, by package. Only apps
- * Linker may see are found (<queries>: apps with a launcher entry);
- * the others show their package name.
+ * Linker may see are found (the GitHub APKs see every app; a Play build only
+ * those with a launcher entry); the others show their package name.
  */
 class AppLabels(context: Context) {
     private val pm = context.packageManager
@@ -39,6 +42,30 @@ class AppLabels(context: Context) {
             .filter { it != self }
             .map { it to (label(it) ?: it) }
             .sortedBy { it.second.lowercase() }
+    }
+
+    /**
+     * Every app this build can see, but Linker: the launchable ones, then
+     * those without a launcher entry (marked [PickApp.system]), each by name.
+     * A Play build sees no more than [launchable] here.
+     */
+    fun installed(self: String): List<PickApp> {
+        val open = launchable(self)
+        val seen = open.map { it.first }.toSet()
+        @Suppress("DEPRECATION")
+        val all = if (android.os.Build.VERSION.SDK_INT >= 33) {
+            pm.getInstalledApplications(PackageManager.ApplicationInfoFlags.of(0))
+        } else {
+            pm.getInstalledApplications(0)
+        }
+        val rest = all.asSequence()
+            .map { it.packageName }
+            .filter { it != self && it !in seen }
+            .distinct()
+            .map { PickApp(it, label(it) ?: it, system = true) }
+            .sortedBy { it.label.lowercase() }
+            .toList()
+        return open.map { PickApp(it.first, it.second, system = false) } + rest
     }
 
     fun icon(pkg: String, sizePx: Int): ImageBitmap? {

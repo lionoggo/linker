@@ -195,3 +195,29 @@ func TestMigrationKeepsLocalSettingsUnlessOverridden(t *testing.T) {
 		t.Fatal("unknown migration override accepted")
 	}
 }
+
+// An import replaces lines, groups and rules, never this computer's place
+// in its tailnet: no other app's configuration has one.
+func TestImportKeepsTailnet(t *testing.T) {
+	for name, load := range map[string]func(*Service) error{
+		"clash": func(s *Service) error { _, err := s.ImportClash(api.ClashImport{YAML: clashWithLocal}); return err },
+		"surge": func(s *Service) error {
+			_, err := s.ImportSurge(api.SurgeImport{Conf: "[Proxy]\nExample = http, 192.0.2.1, 8080\n[Rule]\nFINAL,Example\n"})
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := localService(t)
+			s.prof.Tailscale = &profile.Tailscale{Name: "Tailnet", Hostname: "fixture", AcceptRoutes: true}
+			if err := load(s); err != nil {
+				t.Fatal(err)
+			}
+			if ts := s.prof.Tailscale; ts == nil || ts.Hostname != "fixture" || !ts.AcceptRoutes {
+				t.Fatalf("tailscale after the import: %+v", ts)
+			}
+			if len(s.prof.Proxies) != 1 {
+				t.Fatal("the lines were not replaced")
+			}
+		})
+	}
+}

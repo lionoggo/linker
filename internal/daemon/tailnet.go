@@ -736,7 +736,8 @@ func (s *Service) reconcileTailnet(ctx context.Context) {
 	}
 	s.mu.Unlock()
 	helper := s.helperRemote()
-	if helper != nil {
+	_, separate := helper.(helperState)
+	if separate {
 		// Enhanced mode: move what arrived, and take the identity back
 		// when it may have changed (a login, a logout) or now and then.
 		s.tsync.sync(cctx, helper, st.State != prevState)
@@ -756,7 +757,7 @@ func (s *Service) reconcileTailnet(ctx context.Context) {
 		}
 	}
 	s.reconcileExitNode(cctx, tc, st, want)
-	if helper == nil {
+	if !separate {
 		s.announceTaildrop(cctx, st)
 	}
 }
@@ -832,7 +833,7 @@ func (s *Service) reconcileExitNode(ctx context.Context, tc core.Tailnet, st cor
 }
 
 // announceTaildrop tells people about files that arrived since the last
-// round (normal mode: the core writes them straight to the folder).
+// round (a core in this process writes them straight to the folder).
 func (s *Service) announceTaildrop(ctx context.Context, st core.TailnetStatus) {
 	td, ok := s.core.(core.Taildrop)
 	if !ok {

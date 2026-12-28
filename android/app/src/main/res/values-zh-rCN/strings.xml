@@ -18,6 +18,8 @@
         <item quantity="other">选择 App（已选 %1$d 个）</item>
     </plurals>
     <string name="per_app_search">搜索 App</string>
+    <string name="per_app_show_system">显示系统 App</string>
+    <string name="per_app_system">系统</string>
     <string name="channel_alerts">提醒</string>
     <string name="auto_title">自动连接</string>
     <string name="auto_start">开机自动连接</string>
@@ -45,4 +47,11 @@
     <string name="shortcut_mode_rule">规则模式</string>
     <string name="shortcut_mode_global">全局模式</string>
     <string name="shortcut_mode_direct">直连模式</string>
+    <string name="scan_qr">扫描二维码</string>
+    <string name="scan_hint">将相机对准订阅或线路的二维码。</string>
+    <string name="scan_camera_needed">扫描二维码需要使用相机。不会录制或发送任何内容。</string>
+    <string name="scan_allow">允许使用相机</string>
+    <string name="scan_open_settings">打开设置</string>
+    <string name="scan_no_camera">这台手机没有可用的相机。</string>
+    <string name="scan_not_linker">这个二维码里没有订阅地址或线路。</string>
 </resources>

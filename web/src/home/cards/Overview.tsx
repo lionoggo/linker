@@ -3,6 +3,7 @@ import { goTo, useApp } from "../../state";
 import { useT } from "../../i18n";
 import { mainGroup } from "../../simple";
 import { useSubscriptions } from "../kit";
+import { StatusChips } from "../StatusChips";
 import type { CardProps, HomeCardDef } from "../types";
 
 // lineCountries counts the main group's lines by measured exit country;
@@ -23,7 +24,8 @@ export function useLineCountries() {
   return { nodes, countries: [...counts.entries()].sort((a, b) => b[1] - a[1]), unknown, dead };
 }
 
-// Overview: subscriptions, lines, countries and active requests at a glance.
+// Overview: subscriptions, lines, countries, active requests and the
+// settings that change how traffic flows, at a glance.
 function Overview({ size }: CardProps) {
   const { status, traffic } = useApp();
   const { t } = useT();
@@ -37,6 +39,7 @@ function Overview({ size }: CardProps) {
   ];
   // Four in a row on a full-width card, two by two when narrower.
   return (
+    <>
     <div className={`grid gap-3 ${size === "full" ? "grid-cols-4" : "grid-cols-2"}`}>
       {tiles.map((x) => (
         <button key={x.label} onClick={() => goTo(x.page)} className="flex min-w-0 items-baseline gap-2 rounded-lg bg-fg/[0.035] px-3.5 py-2.5 text-left transition-colors hover:bg-fg/[0.06]">
@@ -45,6 +48,10 @@ function Overview({ size }: CardProps) {
         </button>
       ))}
     </div>
+    <div className="mt-3 text-[11px] text-muted">
+      <StatusChips />
+    </div>
+    </>
   );
 }
 

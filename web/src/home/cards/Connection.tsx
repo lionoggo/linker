@@ -1,6 +1,6 @@
 import { useRef, useState, type ReactNode } from "react";
 import { Activity, ArrowDown, ArrowUp, ChevronDown, Loader2, Power } from "lucide-react";
-import { api, type Diagnosis } from "../../api";
+import { api, proxyFailure, type Diagnosis } from "../../api";
 import { goTo, useApp } from "../../state";
 import { useT } from "../../i18n";
 import { speed } from "../../format";
@@ -56,13 +56,16 @@ function Connection({ editing }: CardProps) {
       if (status.mode === "direct") await api.setMode(lastMode());
       const proxied = !ch.warnings?.some((w) => w.startsWith("system proxy"));
       toast.ok(proxied ? t("home.onToast") : t("ov.startedNoProxy", { addr: status.listen }));
+      const why = proxyFailure(ch);
+      if (why) toast.fail(why);
     });
   const useFreePort = () =>
     act(async () => {
       if (!freeListen || !issue) return;
       await api.patchSettings({ [issue.setting]: freeListen });
-      await api.start(true);
+      const why = proxyFailure(await api.start(true));
       toast.ok(t("home.movedPort", { addr: freeListen }));
+      if (why) toast.fail(why);
     });
   const resume = () =>
     act(async () => {
@@ -80,7 +83,7 @@ function Connection({ editing }: CardProps) {
         return t(spent ? `home.cause.plan.${spent}` : "home.cause.down");
       }
       case "bypass":
-        return t("home.cause.bypass");
+        return t(status.system_proxy?.enabled ? "home.cause.bypassOther" : "home.cause.bypass");
       case "offline":
         return t("home.cause.offline");
       case "slow":
@@ -150,6 +153,11 @@ function Connection({ editing }: CardProps) {
             <p className="mt-0.5 pl-6 text-[12px] text-bad" title={startError.raw}>
               {startError.text}
               {startError.hint && !freeListen && <span className="ml-1 text-muted">{startError.hint}</span>}
+            </p>
+          )}
+          {k === "off" && issue?.reason === "port_in_use" && !!issue.holder_pid && (
+            <p className="mt-0.5 pl-6 text-[12px] text-muted" data-port-holder>
+              {issue.holder_linker ? t("home.portHolderLinker", { pid: issue.holder_pid }) : t("home.portHolder", { name: issue.holder_name || "?", pid: issue.holder_pid })}
             </p>
           )}
         </div>

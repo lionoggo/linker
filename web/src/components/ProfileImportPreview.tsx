@@ -1,6 +1,8 @@
 import { AlertTriangle } from "lucide-react";
 import type { ImportSetting, ProfileImportResult } from "../api";
+import { Checkbox } from "./ui";
 import { useT } from "../i18n";
+import { skipText } from "../skip";
 
 const names = (xs: string[]) => xs.slice(0, 8).join(", ") + (xs.length > 8 ? ` +${xs.length - 8}` : "");
 
@@ -10,6 +12,11 @@ const names = (xs: string[]) => xs.slice(0, 8).join(", ") + (xs.length > 8 ? ` +
 // subscriptions whose lines join the new main group.
 // override and onOverride, when given, let the person take some of the
 // config's settings of this computer; they are kept by default.
+// takenByDefault: settings to tick before the person chooses. A config's
+// DNS for line servers replaces nothing when this computer has none.
+export const takenByDefault = (settings?: ImportSetting[]) =>
+  (settings ?? []).filter((s) => s.key === "dns.proxy_server" && !s.current).map((s) => s.key);
+
 export function ProfileImportPreview({ result, override, onOverride }: { result: ProfileImportResult; override?: string[]; onOverride?: (keys: string[]) => void }) {
   const { t } = useT();
   const shown = (s: ImportSetting, v: string) =>
@@ -24,6 +31,8 @@ export function ProfileImportPreview({ result, override, onOverride }: { result:
       <div className="mt-2 space-y-0.5 text-muted">
         <div className="font-medium text-fg">{t("clash.replaces", { p: result.replaces.proxies, g: result.replaces.groups, r: result.replaces.rules })}</div>
         <div>{t("clash.keeps")}</div>
+        {!!result.in_subscription?.length && <div data-in-subscription>{t("imp.inSub", { n: result.in_subscription.length })}</div>}
+        {!!result.subscriptions_added?.length && <div>{t("clash.subsAdded", { subs: result.subscriptions_added.join(", ") })}</div>}
         {!!result.subscriptions_join?.length && <div>{t("clash.subsJoin", { subs: result.subscriptions_join.join(", "), group: result.main_group ?? "" })}</div>}
         <div>{t("clash.restorePoint")}</div>
       </div>
@@ -37,9 +46,8 @@ export function ProfileImportPreview({ result, override, onOverride }: { result:
             const on = override ? override.includes(s.key) : s.overridden;
             return (
               <li key={s.key} className="flex items-start gap-2">
-                <input
-                  type="checkbox"
-                  className="mt-0.5 accent-[rgb(var(--accent))]"
+                <Checkbox
+                  className="mt-0.5"
                   aria-label={t("imp.localTake", { setting: t(`imp.local.${s.key}` as "imp.local.mode") })}
                   checked={on}
                   disabled={!onOverride}
@@ -50,6 +58,7 @@ export function ProfileImportPreview({ result, override, onOverride }: { result:
                   <div className="break-all text-muted">
                     {t(on ? "imp.localTaking" : "imp.localKeeping", { current: shown(s, s.current), imported: shown(s, s.imported) })}
                   </div>
+                  {s.notes?.map((n) => <div key={n} className="break-all text-muted">{n}</div>)}
                 </div>
               </li>
             );
@@ -64,7 +73,7 @@ export function ProfileImportPreview({ result, override, onOverride }: { result:
           {result.overrides.map((o) => (
             <li key={o.name} className="min-w-0">
               <div className="flex min-w-0 items-center gap-1.5">
-                <span className="truncate">{o.name}</span>
+                <span dir="auto" className="truncate">{o.name}</span>
                 <span className="shrink-0 text-muted">· {o.scope === "all" ? t("ovr.scopeAll") : o.scope.replace(/^subscription:/, "")}</span>
                 {!o.enabled && !o.switched_off && <span className="shrink-0 text-muted">· {t("ovr.off")}</span>}
               </div>
@@ -79,7 +88,7 @@ export function ProfileImportPreview({ result, override, onOverride }: { result:
         </ul>
       </div>
     )}
-    {result.dropped?.map((item, index) => <div key={index} className="mt-1 text-bad">{t("imp.skipped", item)}</div>)}
+    {result.dropped?.map((item, index) => <div key={index} className="mt-1 text-bad">{skipText(t, item)}</div>)}
     {result.warnings?.map((warning, index) => <div key={index} className="mt-1 text-warn">{warning}</div>)}
   </div>;
 }

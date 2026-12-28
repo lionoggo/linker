@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"errors"
 	"slices"
 	"sort"
 	"strings"
@@ -151,6 +152,7 @@ func (s *Service) withLayers(p *profile.Profile) *profile.Profile {
 	// Overrides' groups and rules are the person's own: applied first, so
 	// the layers (temporary rules, modules) go before their rules, as they
 	// go before the profile's.
+	s.fixedFor = "" // whatever this lays over, it is not a fixup to reuse
 	p, owner, warns := p.WithOverrideRoutes()
 	s.ovr = overrideView{owner: owner, warnings: warns}
 	// Layers that ended (switched to their fallback, or ran out while
@@ -169,10 +171,28 @@ func (s *Service) withLayers(p *profile.Profile) *profile.Profile {
 		s.layers = layerView{}
 		return p
 	}
+	// A layer naming a line that is gone is left out too (its traffic
+	// follows the rules again), not sent to the main group or rejected as
+	// the person's own rules are (profile.GoneRef).
+	baseGone := map[string]bool{}
+	if r, err := s.resolve(p); err == nil {
+		for _, g := range r.Gone {
+			baseGone[g.GoneKey()] = true
+		}
+	}
 	var applied []layer
 	for _, l := range live {
 		trial, _, _ := layOver(p, append(slices.Clone(applied), l), nil)
-		if _, err := s.resolve(trial); err != nil {
+		r, err := s.resolve(trial)
+		if err == nil {
+			for _, g := range r.Gone {
+				if !baseGone[g.GoneKey()] {
+					err = errors.New(g.Unknown())
+					break
+				}
+			}
+		}
+		if err != nil {
 			s.layerInvalid(l, err)
 			continue
 		}

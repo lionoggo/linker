@@ -115,3 +115,89 @@ func readToken(t *testing.T, home string) string {
 	}
 	return ep.Token
 }
+
+// OpenWrt's LuCI menu entry: `linker web login-link` (root, through the
+// API token) gives a code that signs a browser in on the web address once,
+// even before any web password is set.
+func TestWebLoginLinkFromCLI(t *testing.T) {
+	h := newHarness(t)
+	home := t.TempDir()
+	if err := os.WriteFile(filepath.Join(home, "profile.yaml"), []byte(fmt.Sprintf("mode: rule\nlisten: 127.0.0.1:%d\n", freePort(t))), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	svc, err := daemon.New(daemon.Config{Home: home, Core: singbox.New(), SystemProxy: &fakeProxy{},
+		Secrets: secretstore.NewFileStore(filepath.Join(home, "secrets"))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	webAddr := fmt.Sprintf("127.0.0.1:%d", freePort(t))
+	ready := make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		done <- daemon.Run(ctx, svc, daemon.RunOptions{Addr: fmt.Sprintf("127.0.0.1:%d", freePort(t)), WebAddr: webAddr, Ready: ready})
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-done
+		svc.Shutdown()
+	})
+	<-ready
+	link := func() string {
+		t.Helper()
+		code, out, errs := h.run("--home", home, "web", "login-link")
+		var l struct {
+			Code      string `json:"code"`
+			Path      string `json:"path"`
+			ExpiresIn int    `json:"expires_in"`
+		}
+		if code != 0 || json.Unmarshal([]byte(out), &l) != nil || len(l.Code) != 64 || l.Path != "/login#code="+l.Code || l.ExpiresIn != 60 {
+			t.Fatalf("web login-link: %d %s %s", code, out, errs)
+		}
+		return l.Code
+	}
+	login := func(c *http.Client, body string) (*http.Response, map[string]any) {
+		t.Helper()
+		var res *http.Response
+		var err error
+		for i := 0; i < 50; i++ { // the web listener starts beside the API
+			req, _ := http.NewRequest("POST", "http://"+webAddr+"/v1/web/login", strings.NewReader(body))
+			req.Header.Set("Content-Type", "application/json")
+			if res, err = c.Do(req); err == nil {
+				break
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		var m map[string]any
+		_ = json.NewDecoder(res.Body).Decode(&m)
+		return res, m
+	}
+	if code, out, _ := h.run("--home", home, "web", "login-link", "--dry-run"); !strings.Contains(out, `"dry_run": true`) || strings.Contains(out, `"code"`) {
+		t.Fatalf("dry run: %d %s", code, out)
+	}
+	jar, _ := cookiejar.New(nil)
+	c := &http.Client{Jar: jar, Timeout: 5 * time.Second}
+	code := link()
+	if res, m := login(c, `{"code":"`+code+`"}`); res.StatusCode != http.StatusOK || m["signed_in"] != true || m["password_set"] != false {
+		t.Fatalf("sign in with the link: %d %v", res.StatusCode, m)
+	}
+	res, err := c.Get("http://" + webAddr + "/v1/status")
+	if err != nil || res.StatusCode != http.StatusOK {
+		t.Fatalf("/v1/status after the link: %v %v", err, res)
+	}
+	res.Body.Close()
+	if res, m := login(&http.Client{Timeout: 5 * time.Second}, `{"code":"`+code+`"}`); res.StatusCode != http.StatusUnauthorized || m["reason_code"] != "web.link_invalid" {
+		t.Fatalf("the same link again: %d %v", res.StatusCode, m)
+	}
+	// With a password set, a new link works too.
+	if code, _, errs := h.runIn("s3cret-pw\n", "--home", home, "web", "password"); code != 0 {
+		t.Fatalf("web password: %d %s", code, errs)
+	}
+	if res, m := login(&http.Client{Timeout: 5 * time.Second}, `{"code":"`+link()+`"}`); res.StatusCode != http.StatusOK || m["password_set"] != true {
+		t.Fatalf("link with a password: %d %v", res.StatusCode, m)
+	}
+}

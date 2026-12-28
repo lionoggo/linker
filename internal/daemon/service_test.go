@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -798,5 +799,49 @@ rules:
 	}
 	if s.st.Selected["Auto"] != "b" || c.selected["Auto"] != "" {
 		t.Fatalf("a stopped core's check moved the group: state %q, core %q", s.st.Selected["Auto"], c.selected["Auto"])
+	}
+}
+
+// stuckCore is a running core whose Groups call hangs until released, as
+// a stalled Linker Helper's would.
+type stuckCore struct {
+	fakeCore
+	asked   chan struct{}
+	release chan struct{}
+}
+
+func (c stuckCore) Groups() ([]core.GroupState, error) {
+	c.asked <- struct{}{}
+	<-c.release
+	return nil, nil
+}
+
+// TestStatusAsksCoreOutsideLock: while the core (the helper, in enhanced
+// mode) is slow to answer Status, other requests are not held up.
+func TestStatusAsksCoreOutsideLock(t *testing.T) {
+	home := t.TempDir()
+	prof := "mode: rule\nlisten: 127.0.0.1:27997\nproxies:\n  - {name: us-1, type: socks, server: 10.0.0.1, port: 1080}\nrules:\n  - MATCH,us-1\n"
+	if err := os.WriteFile(filepath.Join(home, "profile.yaml"), []byte(prof), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	on := true
+	c := stuckCore{fakeCore{on: &on}, make(chan struct{}), make(chan struct{})}
+	s, err := New(Config{Home: home, Core: c, SystemProxy: nopProxy{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan api.Status)
+	go func() { done <- s.Status() }()
+	<-c.asked // Status is waiting for the core
+	got := make(chan struct{})
+	go func() { s.GetProfile(false); close(got) }()
+	select {
+	case <-got:
+	case <-time.After(5 * time.Second):
+		t.Fatal("a request waited for the core behind Status")
+	}
+	close(c.release)
+	if st := <-done; !st.Running {
+		t.Fatalf("status %+v", st)
 	}
 }

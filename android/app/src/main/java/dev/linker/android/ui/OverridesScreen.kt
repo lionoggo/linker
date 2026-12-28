@@ -9,9 +9,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Warning
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.ui.res.painterResource
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -44,7 +43,7 @@ import dev.linker.android.overrideStatus
 fun OverrideScopeRow(title: String?, s: OverrideScope, note: String? = null, indent: Boolean = false, onClick: () -> Unit) {
     val tones = LocalTones.current
     Row(
-        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(start = if (indent) 16.dp else 0.dp, top = 6.dp, bottom = 6.dp),
+        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(start = if (indent) 46.dp else 16.dp, end = 12.dp, top = if (indent) 0.dp else 10.dp, bottom = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -57,14 +56,14 @@ fun OverrideScopeRow(title: String?, s: OverrideScope, note: String? = null, ind
                     pluralStringResource(R.plurals.ovr_count, s.count, s.count)
                 },
                 style = if (title == null) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.bodySmall,
-                color = if (title == null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                color = if (title == null) linkerColors.accent2 else linkerColors.muted,
             )
             note?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = tones.warn) }
         }
         if (s.warnings) {
-            Icon(Icons.Filled.Warning, contentDescription = stringResource(R.string.ovr_has_warnings), tint = tones.warn, modifier = Modifier.size(18.dp))
+            Icon(painterResource(R.drawable.lc_triangle_alert), contentDescription = stringResource(R.string.ovr_has_warnings), tint = tones.warn, modifier = Modifier.size(18.dp))
         }
-        Text("›", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Icon(painterResource(R.drawable.lc_chevron_right), contentDescription = null, tint = linkerColors.soft, modifier = Modifier.size(18.dp))
     }
 }
 
@@ -79,10 +78,13 @@ fun OverridesScreen(state: AppState, scope: String, onBack: () -> Unit) {
     LazyColumn(contentPadding = PaddingValues(bottom = 24.dp)) {
         item { PageTitle(title, onBack) }
         if (orphan) item { Hint(stringResource(R.string.ovr_orphan)) }
-        if (mine.isEmpty()) item { Hint(stringResource(R.string.ovr_empty)) }
-        items(mine, key = { it.name }) { o ->
-            OverrideRow(o)
-            HorizontalDivider()
+        if (mine.isEmpty()) item { EmptyState(R.drawable.lc_layers, stringResource(R.string.ovr_empty), modifier = Modifier.padding(PageGutter)) }
+        itemsIndexed(mine, key = { _, o -> o.name }) { i, o ->
+            val c = linkerColors
+            Column(Modifier.padding(horizontal = PageGutter).cardItem(i == 0, i == mine.lastIndex, c.panel, c.line)) {
+                OverrideRow(o)
+                if (i != mine.lastIndex) RowDivider()
+            }
         }
         item { Hint(stringResource(R.string.ovr_phone_read_only)) }
     }
@@ -91,13 +93,13 @@ fun OverridesScreen(state: AppState, scope: String, onBack: () -> Unit) {
 @Composable
 private fun OverrideRow(o: Override) {
     val tones = LocalTones.current
-    Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
         Text(o.name, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-        Text(statusText(overrideStatus(o)), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(statusText(overrideStatus(o)), style = MaterialTheme.typography.bodySmall, color = linkerColors.muted)
         o.warnings.forEach { w ->
             val bad = w.code == "override.insecure" || w.code == "override.via_plaintext"
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.Top) {
-                Icon(Icons.Filled.Warning, contentDescription = null, tint = if (bad) tones.bad else tones.warn, modifier = Modifier.size(14.dp).padding(top = 2.dp))
+                Icon(painterResource(R.drawable.lc_triangle_alert), contentDescription = null, tint = if (bad) tones.bad else tones.warn, modifier = Modifier.size(14.dp).padding(top = 2.dp))
                 Text(warningText(w), style = MaterialTheme.typography.bodySmall, color = if (bad) tones.bad else tones.warn)
             }
         }

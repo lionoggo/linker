@@ -2,9 +2,9 @@ import { useEffect, useState } from "react";
 import { AppWindow, ArrowRight, Globe, Loader2 } from "lucide-react";
 import { api, type Connection, type Explanation } from "../api";
 import { useApp } from "../state";
-import { useT } from "../i18n";
+import { chain, useT } from "../i18n";
 import { appName, processRuleName, siteOf } from "../format";
-import { Modal, useToast } from "./ui";
+import { Checkbox, Modal, useToast } from "./ui";
 
 type Scope = "app" | "site";
 
@@ -56,13 +56,13 @@ export function RouteDialog({ conn, onClose, onDone }: { conn: Connection; onClo
     <button
       disabled={disabled}
       onClick={() => setScope(value)}
-      className={`flex flex-1 items-start gap-2.5 rounded-lg border p-3 text-left transition-all disabled:opacity-40 ${
+      className={`flex flex-1 items-start gap-2.5 rounded-lg border p-3 text-start transition-all disabled:opacity-40 ${
         scope === value ? "border-accent bg-accent/[0.07] ring-1 ring-accent" : "border-line hover:border-fg/20"
       }`}
     >
       <div className="mt-0.5 text-accent">{icon}</div>
       <div className="min-w-0">
-        <div className="truncate font-medium">{title}</div>
+        <div dir="auto" className="truncate font-medium">{title}</div>
         <div className="truncate text-[11px] text-muted">{sub}</div>
       </div>
     </button>
@@ -107,7 +107,7 @@ export function RouteDialog({ conn, onClose, onDone }: { conn: Connection; onClo
         <div className="rounded-lg bg-fg/[0.03] p-3 text-[12px]">
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="text-muted">{t("route.now")}</span>
-            <span className="rounded bg-fg/[0.07] px-1.5 py-px">{before?.chain?.join(" → ") ?? conn.chain.join(" → ")}</span>
+            <span className="rounded bg-fg/[0.07] px-1.5 py-px">{chain(before?.chain ?? conn.chain)}</span>
             <ArrowRight size={12} className="text-muted" />
             <span className="rounded bg-accent px-1.5 py-px font-medium text-bg">{policy}</span>
           </div>
@@ -115,7 +115,7 @@ export function RouteDialog({ conn, onClose, onDone }: { conn: Connection; onClo
           {scope === "app" && <div className="mt-1 text-[11px] text-muted">{t("route.appHint")}</div>}
         </div>
         <label className="flex items-center gap-2 text-[13px]">
-          <input type="checkbox" checked={now} onChange={(e) => setNow(e.target.checked)} />
+          <Checkbox checked={now} onChange={(e) => setNow(e.target.checked)} />
           {t("route.reconnect")}
         </label>
       </div>

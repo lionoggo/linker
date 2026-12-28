@@ -258,7 +258,9 @@ func (s *Service) onNetworkLocked(n netinfo.Snapshot) {
 	old := s.netOv
 	ov := overlayFor(s.prof, n, true, old)
 	subnet := usesSubnet(s.prof)
-	if ov.policy == old.policy && ov.def == old.def && !subnet {
+	gateway := s.lanGatewayChanged() || s.lanAuthChanged() || s.lanSourcesChanged()
+	device := s.runDeviceFallback != nil && s.runDeviceNetwork != s.deviceNetworkKey()
+	if ov.policy == old.policy && ov.def == old.def && !subnet && !gateway && !device {
 		return
 	}
 	oldMode := s.effectiveMode(s.prof)
@@ -268,7 +270,7 @@ func (s *Service) onNetworkLocked(n netinfo.Snapshot) {
 	}
 	// A Helper that does not answer its status RPC is not a stopped core.
 	running, known := s.autoRunStateLocked()
-	reload := running && (newMode != oldMode || subnet)
+	reload := running && (newMode != oldMode || subnet || gateway || device)
 	if reload {
 		// Capture the person's picks while the old overlay still says
 		// which live picks are the policy's, not theirs.
@@ -289,7 +291,7 @@ func (s *Service) onNetworkLocked(n netinfo.Snapshot) {
 	if !known {
 		// Neither a reload nor a live switch can be made now; the core may
 		// still run with the previous network's mode and picks.
-		if newMode != oldMode || subnet || !maps.Equal(old.sel, ov.sel) {
+		if newMode != oldMode || subnet || gateway || device || !maps.Equal(old.sel, ov.sel) {
 			s.markReloadPendingLocked(why, errHelperStatusUnknown(), old.sel)
 		}
 		return

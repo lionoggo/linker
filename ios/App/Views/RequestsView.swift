@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Requests: open connections and the recent closed ones, with search and
+/// Requests (Settings > Advanced): open connections and the recent closed ones, with search and
 /// filters as on the desktop (web/src/pages/Requests.tsx). iOS does not say
 /// which app made a connection, so there is no app filter.
 struct RequestsView: View {
@@ -44,67 +44,90 @@ struct RequestsView: View {
     }
 
     var body: some View {
-        NavigationStack {
-            let shown = rows
-            List {
-                if filtering || !all.isEmpty {
-                    Section {
-                        filterMenus
-                    } footer: {
+        let shown = rows
+        List {
+            if filtering || !all.isEmpty {
+                Section {
+                    stateFilter
+                        .listRowInsets(EdgeInsets(top: Space.s, leading: Space.l, bottom: Space.s, trailing: Space.l))
+                } footer: {
+                    if filtering {
                         HStack {
                             Text(Words.ui("req.shown", ["n": String(shown.count), "total": String(all.count)]))
+                                .monospacedDigit()
                             Spacer()
-                            if filtering {
-                                Button(Words.ui("loc.clear")) { clear() }
-                                    .font(.footnote)
-                            }
+                            Button(Words.ui("loc.clear")) { clear() }
+                                .font(.footnote.weight(.medium))
                         }
                     }
                 }
-                Section {
-                    ForEach(shown) { r in
-                        Button {
-                            selected = r
-                        } label: {
-                            RequestRow(r: r)
-                        }
-                        .buttonStyle(.plain)
+                .panelRows()
+            }
+            Section {
+                ForEach(shown) { r in
+                    Button {
+                        selected = r
+                    } label: {
+                        RequestRow(r: r)
                     }
+                    .buttonStyle(.plain)
                 }
             }
-            .overlay {
-                if shown.isEmpty {
-                    if all.isEmpty {
-                        ContentUnavailableView(Words.ui("req.empty"), systemImage: "list.bullet.rectangle",
-                                               description: Text(Words.ui(model.running ? "req.emptyOn" : "req.emptyOff")))
-                    } else {
-                        ContentUnavailableView(Words.ui("req.noMatch"), systemImage: "line.3.horizontal.decrease.circle",
-                                               description: Text(Words.ui("req.noMatchHint")))
-                    }
+            .panelRows()
+        }
+        .linkerList()
+        .overlay {
+            if shown.isEmpty {
+                if all.isEmpty {
+                    ContentUnavailableView(Words.ui("req.empty"), systemImage: "dot.radiowaves.left.and.right",
+                                           description: Text(Words.ui(model.running ? "req.emptyOn" : "req.emptyOff")))
+                } else {
+                    ContentUnavailableView(Words.ui("req.noMatch"), systemImage: "line.3.horizontal.decrease.circle",
+                                           description: Text(Words.ui("req.noMatchHint")))
                 }
             }
-            .quietSearch(text: $query, prompt: Words.ui("req.filter"))
-            .contentMargins(.bottom, tabBarClearance, for: .scrollContent)
-            .navigationTitle(Words.ui("req.title"))
-            .refreshable { await model.loadRequests() }
-            // The history outlives the core: shown even when Linker is off.
-            .task {
-                while !Task.isCancelled {
-                    model.loadRequests()
-                    try? await Task.sleep(for: .seconds(2))
+        }
+        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .automatic), prompt: Words.ui("req.filter"))
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Menu {
+                    filterMenus
+                } label: {
+                    Label(Words.ui("phone.filter"), systemImage: line == "all" && rule == "all" ? "line.3.horizontal.decrease" : "line.3.horizontal.decrease.circle.fill")
                 }
             }
-            .sheet(item: $selected) { r in
-                RequestDetail(r: model.requests.first { $0.id == r.id } ?? r)
-                    .presentationDetents([.medium, .large])
+        }
+        .contentMargins(.bottom, tabBarClearance, for: .scrollContent)
+        .navigationTitle(Words.ui("req.title"))
+        .navigationBarTitleDisplayMode(.inline)
+        .refreshable { await model.loadRequests() }
+        // The history outlives the core: shown even when Linker is off.
+        .task {
+            while !Task.isCancelled {
+                model.loadRequests()
+                try? await Task.sleep(for: .seconds(2))
             }
+        }
+        .sheet(item: $selected) { r in
+            RequestDetail(r: model.requests.first { $0.id == r.id } ?? r)
+                .presentationDetents([.medium, .large])
         }
     }
 
-    @ViewBuilder private var filterMenus: some View {
+    /// All / Open / Ended / Failed with counts, as the desktop's chips
+    /// (ui-standard.md §5.5).
+    private var stateFilter: some View {
         let states = Dictionary(uniqueKeysWithValues: facet("state", \.state))
-        FilterPicker(label: Words.ui("req.fState"), value: $state,
-                     options: ["active", "closed", "failed"].map { (key: $0, label: stateLabel($0), count: states[$0] ?? 0) })
+        let total = states.values.reduce(0, +)
+        let options = [SegmentOption(value: "all", label: "\(Words.ui("req.all")) \(total)")]
+            + ["active", "closed", "failed"].map { SegmentOption(value: $0, label: "\(stateLabel($0)) \(states[$0] ?? 0)") }
+        return LinkerSegmented(options: options, selection: state) { state = $0 }
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel(Words.ui("req.fState"))
+    }
+
+    /// Line and rule, in the toolbar's filter menu.
+    @ViewBuilder private var filterMenus: some View {
         FilterPicker(label: Words.ui("req.fLine"), value: $line,
                      options: facet("line", \.line).map { (key: $0.0, label: lineName($0.0), count: $0.1) })
         FilterPicker(label: Words.ui("req.fRule"), value: $rule,
@@ -127,7 +150,7 @@ private struct FilterPicker: View {
 
     var body: some View {
         Picker(label, selection: $value) {
-            Text(String(localized: "All")).tag("all")
+            Text(Words.ui("req.all")).tag("all")
             ForEach(options, id: \.key) { o in
                 Text("\(o.label) (\(o.count))").tag(o.key)
             }
@@ -136,36 +159,49 @@ private struct FilterPicker: View {
                 Text(value).tag(value)
             }
         }
+        .pickerStyle(.menu)
     }
 }
 
 private struct RequestRow: View {
     let r: RequestEntry
 
+    /// Open in green, failed in red, ended in grey: the desktop's dots.
+    private var dot: Color {
+        if r.state == "failed" { return Palette.bad }
+        return r.active == true ? Palette.good : Palette.soft
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            HStack(spacing: 6) {
-                Text(r.host.isEmpty ? (r.destIp ?? "—") : r.host).font(.body).lineLimit(1)
-                Spacer()
-                if r.state == "failed" {
-                    Text(Words.ui("req.failed"))
-                        .font(.caption2)
-                        .padding(.horizontal, 4)
-                        .background(Color.red.opacity(0.15), in: RoundedRectangle(cornerRadius: 3))
-                        .foregroundStyle(.red)
-                } else if r.active == true {
-                    Circle().fill(.green).frame(width: 6, height: 6)
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Circle()
+                .fill(dot)
+                .frame(width: 7, height: 7)
+                .alignmentGuide(.firstTextBaseline) { d in d[VerticalAlignment.center] + 5 }
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 6) {
+                    Text(r.host.isEmpty ? (r.destIp ?? "—") : r.host)
+                        .font(.lkBodyEmphasis)
+                        .foregroundStyle(Palette.fg)
+                        .lineLimit(1)
+                    Spacer(minLength: Space.xs)
+                    if r.state == "failed" {
+                        Badge(text: Words.ui("req.failed"), tone: .bad)
+                    }
                 }
+                Text("\(r.rule) → \(lineName(r.line))")
+                    .font(.lkCaption)
+                    .foregroundStyle(Palette.muted)
+                    .lineLimit(1)
+                Text("↑ \(formatBytes(r.upload))  ↓ \(formatBytes(r.download))")
+                    .font(.lkNumber(.caption2))
+                    .foregroundStyle(Palette.muted)
             }
-            Text("\(r.rule) → \(lineName(r.line))")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-            Text("↑ \(formatBytes(r.upload))  ↓ \(formatBytes(r.download))")
-                .font(.caption2.monospacedDigit())
-                .foregroundStyle(.secondary)
         }
+        .padding(.vertical, 2)
         .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -178,24 +214,32 @@ private struct RequestDetail: View {
     var body: some View {
         NavigationStack {
             List {
-                LabeledContent(Words.ui("req.rule"), value: r.rule)
-                LabeledContent(Words.ui("req.fLine"), value: (r.chain ?? []).map(lineName).joined(separator: " → "))
-                LabeledContent(Words.ui("req.state"), value: Words.ui(r.active == true ? "req.openFor" : "req.closedAfter", ["d": r.duration]))
-                if let start = r.start { LabeledContent(Words.ui("req.started"), value: clock(start)) }
-                if let end = r.end { LabeledContent(Words.ui("req.ended"), value: clock(end)) }
-                LabeledContent(Words.ui("req.traffic"), value: "↑ \(formatBytes(r.upload))  ↓ \(formatBytes(r.download))")
-                LabeledContent(Words.ui("req.target"), value: target)
-                if let inbound = r.inbound, !inbound.isEmpty { LabeledContent(Words.ui("req.inbound"), value: inbound) }
-                if let error = r.error, !error.isEmpty {
-                    LabeledContent(Words.ui("req.error")) { Text(error).foregroundStyle(.red) }
-                }
-                if r.active == true {
-                    Button(Words.ui("req.close"), role: .destructive) {
-                        model.closeConnection(r.id)
-                        dismiss()
+                Section {
+                    LabeledContent(Words.ui("req.rule"), value: r.rule)
+                    LabeledContent(Words.ui("req.fLine"), value: (r.chain ?? []).map(lineName).joined(separator: " → "))
+                    LabeledContent(Words.ui("req.state"), value: Words.ui(r.active == true ? "req.openFor" : "req.closedAfter", ["d": r.duration]))
+                    if let start = r.start { LabeledContent(Words.ui("req.started"), value: clock(start)) }
+                    if let end = r.end { LabeledContent(Words.ui("req.ended"), value: clock(end)) }
+                    LabeledContent(Words.ui("req.traffic"), value: "↑ \(formatBytes(r.upload))  ↓ \(formatBytes(r.download))")
+                    LabeledContent(Words.ui("req.target"), value: target)
+                    if let inbound = r.inbound, !inbound.isEmpty { LabeledContent(Words.ui("req.inbound"), value: inbound) }
+                    if let error = r.error, !error.isEmpty {
+                        LabeledContent(Words.ui("req.error")) { Text(error).foregroundStyle(Palette.bad) }
                     }
                 }
+                .panelRows()
+                if r.active == true {
+                    Section {
+                        Button(Words.ui("req.close"), role: .destructive) {
+                            model.closeConnection(r.id)
+                            dismiss()
+                        }
+                        .foregroundStyle(Palette.bad)
+                    }
+                    .panelRows()
+                }
             }
+            .linkerList()
             .navigationTitle(r.host.isEmpty ? (r.destIp ?? "") : r.host)
             .navigationBarTitleDisplayMode(.inline)
         }

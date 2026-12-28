@@ -49,12 +49,14 @@ type RuleSetUpdate struct {
 type RuleSetUpdateResult struct {
 	Results []RuleSetUpdateItem `json:"results"`
 	// Reload is none (copies changed in place: no connection was cut),
-	// reloaded (the core started over to load a first copy, which ends
-	// open connections) or, on a dry run, would_reload.
+	// reloaded (the core started over to load a first copy or, in the
+	// Linker Helper, new contents, which ends open connections) or, on a
+	// dry run, would_reload (first copies only: nothing is downloaded, so
+	// whether contents would change is not known).
 	Reload       string `json:"reload"`
 	ReloadReason string `json:"reload_reason,omitempty"`
-	// ReloadFor names the rule sets whose first copy is (or, on a dry run,
-	// would be) the reason for the reload.
+	// ReloadFor names the rule sets whose first copy or new contents are
+	// (or, on a dry run, would be) the reason for the reload.
 	ReloadFor []string `json:"reload_for,omitempty"`
 	DryRun    bool     `json:"dry_run,omitempty"`
 }

@@ -12,3 +12,4 @@ bin/
 /ios/Linker.xcodeproj/
 /ios/build/
 __pycache__/
+/bench-results/

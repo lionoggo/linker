@@ -29,6 +29,11 @@ export function lineDown(node: string | undefined, delay: Delay | undefined, d: 
   return failed || gone;
 }
 
+// skipped: neither the system proxy nor enhanced mode sends traffic to
+// Linker. Another program's system proxy counts as none: status.capture
+// says so; an older daemon has only the switch.
+export const skipped = (s: Status) => (s.capture ? s.capture === "none" && !!s.system_proxy : s.system_proxy?.enabled === false);
+
 // healthOf: the first that applies wins, the most severe first.
 export function healthOf({ status, delays, diagnosis, server, dismissed }: HealthInput): Health {
   if (!status) return "loading";
@@ -39,7 +44,7 @@ export function healthOf({ status, delays, diagnosis, server, dismissed }: Healt
   const node = currentNode(status);
   const delay = node ? delays[node] : undefined;
   if (lineDown(node, delay, diagnosis)) return "down";
-  if (server === false && !dismissed && !status.tun && status.system_proxy?.enabled === false) return "bypass";
+  if (server === false && !dismissed && !status.tun && skipped(status)) return "bypass";
   if (diagnosis?.local.bad) return "local";
   if (node && node !== "DIRECT") {
     if (diagnosis?.line?.bad && diagnosis.node === node && !goneProbe(diagnosis.line)) return "unsteady";

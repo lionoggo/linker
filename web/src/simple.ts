@@ -1,9 +1,16 @@
 import type { GroupState, Status } from "./api";
 
 // The group a beginner's "location" choice controls: the first select
-// group (usually "Proxy"). Everything else stays in Advanced.
+// group that is not an app's own (usually "Proxy"). Everything else stays
+// in Advanced.
 export function mainGroup(status?: Status): GroupState | undefined {
-  return status?.groups?.find((g) => g.type === "select");
+  return status?.groups?.find((g) => g.type === "select" && !g.name.startsWith("App: "));
+}
+
+// lostMainGroup: there are groups, but none to choose a line in, since the
+// main group was made automatic. Adding an automatic group repairs it.
+export function lostMainGroup(status?: Status): boolean {
+  return !mainGroup(status) && !!status?.groups?.some((g) => !g.name.startsWith("App: ") && g.members.some((m) => m !== "DIRECT" && m !== "REJECT"));
 }
 
 // The node traffic actually leaves from, following nested groups.

@@ -168,8 +168,19 @@ func (s *Service) LoadWebDAVSecrets(context.Context) {
 
 // checkWebDAVURL accepts an https folder, or http on this computer or the
 // local network (a private address, or a .local, .lan, .home.arpa or
-// .internal name). It says whether it is plain http.
+// .internal name). It says whether it is plain http. The folder returned
+// is the one to use (webdav.Folder): the root of 坚果云 becomes a linker
+// folder inside it.
 func checkWebDAVURL(raw string) (*url.URL, bool, error) {
+	u, plain, err := checkWebDAVAddress(raw)
+	if err != nil {
+		return nil, false, err
+	}
+	u, _ = webdav.Folder(u)
+	return u, plain, nil
+}
+
+func checkWebDAVAddress(raw string) (*url.URL, bool, error) {
 	u, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") {
 		return nil, false, errorf(api.CodeBadRequest, "e.g. https://dav.example.com/backups/linker", "the WebDAV address must be an https URL")
@@ -245,7 +256,7 @@ func (s *Service) SetWebDAV(p api.WebDAVPatch) (api.WebDAV, error) {
 	if p.Password != nil && len(*p.Password) > secretstore.MaxValue || p.Passphrase != nil && len(*p.Passphrase) > secretstore.MaxValue {
 		return api.WebDAV{}, errorf(api.CodeBadRequest, "", "too long")
 	}
-	if p.Passphrase != nil && *p.Passphrase != "" && len(*p.Passphrase) < backup.MinPassphrase {
+	if p.Passphrase != nil && *p.Passphrase != "" && backup.ShortPassphrase(*p.Passphrase) {
 		return api.WebDAV{}, errorf(api.CodeBadRequest, "use at least 8 characters", "the passphrase is too short")
 	}
 	if p.Keep != nil && (*p.Keep < 1 || *p.Keep > api.WebDAVMaxKeep) {
@@ -423,10 +434,18 @@ func (s *Service) TestWebDAV(ctx context.Context, req api.WebDAVTestRequest) (ap
 	return api.WebDAVTest{OK: true, Files: len(files) - 1}, nil
 }
 
-// webdavError is a WebDAV failure as an API error.
+// webdavError is a WebDAV failure as an API error. A 401 is the user name
+// or password; a 403 is not: the server refuses the request itself.
 func webdavError(err error) error {
 	if webdav.Unauthorized(err) {
-		return errorf(api.CodeUnauthorized, "check the WebDAV user name and password", "%v", err)
+		return reason(errorf(api.CodeUnauthorized,
+			"check the WebDAV user name and password; 坚果云 (Jianguoyun) needs an app password (Account info › Security › Third-party apps), not the account password",
+			"%v: the server refused the user name or password", err), api.ReasonWebDAVUnauthorized)
+	}
+	if webdav.Forbidden(err) {
+		return reason(actFirst(errorf(api.CodeUnavailable,
+			"the folder may not allow writing; with 坚果云 (Jianguoyun) use a folder inside /dav/, e.g. https://dav.jianguoyun.com/dav/linker/",
+			"%v: the server refused this", err)), api.ReasonWebDAVForbidden)
 	}
 	var e *webdav.Error
 	if errors.As(err, &e) && e.Status == 0 {
@@ -611,31 +630,16 @@ func (s *Service) webdavBackupData(ctx context.Context, name, passphrase string)
 	if err != nil {
 		return "", err
 	}
-	if passphrase != "" {
-		s.rememberSecret(passphrase)
-	} else if strings.HasSuffix(name, ".enc") && ws.w.PassphraseSet {
-		// The saved one; when it can't be read, ask for it.
-		passphrase, _ = s.readSecret(secretPassphrase, "passphrase")
-	}
 	b, err := c.Get(ctx, name)
 	if err != nil {
 		return "", webdavError(err)
 	}
-	if !backup.IsEncrypted(b) {
-		if strings.HasSuffix(name, ".enc") {
-			return "", errorf(api.CodeInvalid, "choose another backup", "the encrypted backup is damaged")
-		}
-		return string(b), nil
+	if !backup.IsEncrypted(b) && strings.HasSuffix(name, ".enc") {
+		return "", damagedBackup()
 	}
-	if passphrase == "" {
-		return "", errorf(api.CodeUnauthorized, "give the backup passphrase it was encrypted with (not the WebDAV password)", "this backup is encrypted")
-	}
-	plain, err := backup.Decrypt(b, passphrase)
-	switch {
-	case errors.Is(err, backup.ErrPassphrase):
-		return "", errorf(api.CodeUnauthorized, "give the backup passphrase it was encrypted with (not the WebDAV password)", "wrong backup passphrase")
-	case err != nil:
-		return "", errorf(api.CodeInvalid, "choose another backup", "the encrypted backup is damaged")
+	plain, err := s.openBackup(b, passphrase)
+	if err != nil {
+		return "", err
 	}
 	return string(plain), nil
 }

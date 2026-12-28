@@ -6,19 +6,45 @@ struct GroupSummaryRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
-            HStack {
-                Text(group.name)
-                Text(groupKind(group))
-                    .font(.caption2)
-                    .padding(.horizontal, 5)
-                    .padding(.vertical, 1)
-                    .background(Color.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 4))
-                    .foregroundStyle(.secondary)
+            HStack(spacing: 6) {
+                Text(group.name).font(.lkBodyEmphasis).foregroundStyle(Palette.fg)
+                Badge(text: groupKind(group))
             }
             if let current = currentText(group) {
-                Text(current).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                Text(current).font(.lkCaption).foregroundStyle(Palette.muted)
             }
         }
+    }
+}
+
+/// Settings > Advanced > Policy groups: every group, each opening its page
+/// (the desktop's Policy groups page).
+struct PolicyGroupsView: View {
+    @EnvironmentObject private var model: AppModel
+
+    var body: some View {
+        List {
+            let groups = model.status?.groups ?? []
+            if groups.isEmpty {
+                Text(Words.ui("pol.empty")).font(.lkBody).foregroundStyle(Palette.muted)
+                    .panelRows()
+            } else {
+                Section {
+                    ForEach(groups) { g in
+                        NavigationLink {
+                            GroupView(name: g.name)
+                        } label: {
+                            GroupSummaryRow(group: g)
+                        }
+                    }
+                }
+                .panelRows()
+            }
+        }
+        .linkerList()
+        .contentMargins(.bottom, tabBarClearance, for: .scrollContent)
+        .navigationTitle(Words.ui("nav.policies"))
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
 
@@ -29,7 +55,8 @@ struct GroupView: View {
     @EnvironmentObject private var model: AppModel
     let name: String
     @State private var query = ""
-    @State private var byLatency = false
+    /// "default" or "speed", as the Lines page's sort.
+    @State private var sort = "default"
 
     private var group: GroupState? { model.status?.groups?.first { $0.name == name } }
 
@@ -43,32 +70,46 @@ struct GroupView: View {
                     }
                     if g.type == "fallback", !g.members.isEmpty, g.selected != g.members[0] {
                         VStack(alignment: .leading, spacing: 4) {
-                            Text(Words.ui("pol.onBackup"))
-                                .font(.caption.weight(.medium))
-                                .foregroundStyle(.orange)
-                            Text(fallbackWhy(g)).font(.caption).foregroundStyle(.secondary)
+                            Badge(text: Words.ui("pol.onBackup"), tone: .warn)
+                            Text(fallbackWhy(g)).font(.lkCaption).foregroundStyle(Palette.muted)
                         }
                     }
                     if let sw = g.lastSwitch {
-                        Text(Words.ui("pol.lastSwitch", ["time": shortTime(sw.at), "from": sw.from, "to": sw.to]) + " · " + switchWhy(sw))
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                        // The move, then why on its own line: in one run the
+                        // names wrap in the middle.
+                        Text(Words.ui(sw.from.isEmpty ? "pol.firstPick" : "pol.lastSwitch", ["time": shortTime(sw.at), "from": sw.from, "to": sw.to]) + "\n" + switchWhy(sw))
+                            .font(.lkCaption)
+                            .foregroundStyle(Palette.muted)
                     }
                 }
-                GroupMembers(group: g, query: query, byLatency: byLatency)
+                .panelRows()
+                GroupMembers(group: g, query: query, byLatency: sort == "speed")
+                    .panelRows()
             } else {
-                Text(Words.ui("pol.empty"))
+                Text(Words.ui("pol.empty")).foregroundStyle(Palette.muted)
+                    .panelRows()
             }
         }
+        .linkerList()
+        .sensoryFeedback(.selection, trigger: group?.selected)
         .quietSearch(text: $query, prompt: Words.ui("pol.searchGroup", ["group": name]))
         .contentMargins(.bottom, tabBarClearance, for: .scrollContent)
         .navigationTitle(name)
+        .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            Toggle(isOn: $byLatency) {
-                Label(Words.ui("pol.sort"), systemImage: "arrow.up.arrow.down")
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                Menu {
+                    Picker(Words.ui("loc.sort"), selection: $sort) {
+                        Text(Words.ui("loc.sortDefault")).tag("default")
+                        Text(Words.ui("loc.sortSpeed")).tag("speed")
+                    }
+                    .pickerStyle(.inline)
+                } label: {
+                    Label(Words.ui("loc.sort"), systemImage: "arrow.up.arrow.down")
+                }
+                Button(Words.ui("pol.test")) { model.test(group: name) }
+                    .disabled(model.busy)
             }
-            Button(Words.ui("pol.test")) { model.test(group: name) }
-                .disabled(model.busy)
         }
         .onAppear { model.loadNodes() }
     }
@@ -95,8 +136,11 @@ struct GroupView: View {
         return r
     }
 
-    /// Why a smart group last moved.
+    /// Why a smart group last moved, or made its first choice (from is empty).
     private func switchWhy(_ sw: GroupSwitch) -> String {
+        if sw.reason.contains(" was fastest in a speed test") { return Words.ui("pol.switchSpeedTest", ["to": sw.to]) }
+        if sw.from.isEmpty { return Words.ui(sw.reason.contains("first to connect") ? "pol.firstConnect" : "pol.firstHealth") }
+        if sw.reason.contains("is not tested yet") { return Words.ui("pol.switchTested", ["from": sw.from, "to": sw.to]) }
         guard sw.failover == true else { return Words.ui("pol.switchBetter", ["from": sw.from, "to": sw.to]) }
         if let m = matches(#"is down \((\d+) connection failures in a row\)"#, sw.reason) {
             return Words.ui("pol.switchDownFailures", ["from": sw.from, "n": m[0]])
@@ -169,31 +213,43 @@ private struct MemberRow: View {
     var body: some View {
         HStack(spacing: 8) {
             VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 6) {
-                    Text(member).fontWeight(current ? .semibold : .regular).lineLimit(1)
-                    if current {
-                        Text(Words.ui("loc.current"))
-                            .font(.caption2.weight(.medium))
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 1)
-                            .background(Color.accentColor.opacity(0.15), in: RoundedRectangle(cornerRadius: 4))
-                            .foregroundStyle(Color.accentColor)
-                    }
-                    if let scores = group.scores {
-                        ScoreBadge(score: scores[member])
+                // The badges go under a name that leaves them no room, rather
+                // than squeeze it into a narrow column.
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 6) { name; badges }
+                    VStack(alignment: .leading, spacing: 4) {
+                        name
+                        HStack(spacing: 6) { badges }
                     }
                 }
-                Text(subtitle).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                Text(subtitle).font(.caption2).foregroundStyle(Palette.muted).lineLimit(1)
                 if let scores = group.scores, let line = scoreLine(scores[member]) {
-                    Text(line).font(.caption2.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1)
+                    Text(line).font(.lkNumber(.caption2)).foregroundStyle(Palette.muted).lineLimit(1)
                 }
             }
             Spacer()
-            DelayLabel(delay: model.delays[member])
+            LatencyView(delay: model.delays[member])
         }
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
         .accessibilityHint(group.scores.map { scoreDetail($0[member]) } ?? "")
+    }
+
+    private var name: some View {
+        Text(member)
+            .font(current ? .lkBody.weight(.semibold) : .lkBody)
+            .foregroundStyle(Palette.fg)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    @ViewBuilder
+    private var badges: some View {
+        if current {
+            Badge(text: Words.ui("loc.current"), tone: .accent, filled: true)
+        }
+        if let scores = group.scores {
+            ScoreBadge(score: scores[member])
+        }
     }
 
     /// "vless · grpc · reality", "built-in" or "group".
@@ -259,30 +315,7 @@ private struct ScoreBadge: View {
         let untested = score == nil || score?.samples == 0
         let few = score?.few == true
         let text = untested ? Words.ui("pol.scoreUntested") : Words.ui("pol.score", ["n": String(score?.score ?? 0)])
-        let tone: Color = down ? .red : untested || few ? .secondary : .accentColor
-        Text(text)
-            .font(.caption2.weight(.medium).monospacedDigit())
-            .padding(.horizontal, 5)
-            .padding(.vertical, 1)
-            .background(tone.opacity(0.12), in: RoundedRectangle(cornerRadius: 4))
-            .foregroundStyle(tone)
-    }
-}
-
-/// A latency result: "82 ms" in green, yellow or red, or why it failed.
-struct DelayLabel: View {
-    let delay: Delay?
-
-    var body: some View {
-        if let d = delay {
-            if let ms = d.ms {
-                Text("\(ms) ms").font(.caption.monospacedDigit()).foregroundStyle(latencyColor(ms))
-            } else {
-                Text(Words.delayFailure(d)?.label ?? String(localized: "Timeout"))
-                    .font(.caption)
-                    .foregroundStyle(.red)
-            }
-        }
+        Badge(text: text, tone: down ? .bad : untested || few ? .neutral : .accent)
     }
 }
 

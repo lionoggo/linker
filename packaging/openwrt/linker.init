@@ -50,7 +50,7 @@ start_service() {
 	mkdir -p "$HOME_DIR"
 	chmod 700 "$HOME_DIR"
 	procd_open_instance
-	# RUN starts `linker --home /etc/linker daemon run --no-updates` (opkg
+	# RUN starts `linker --home /etc/linker daemon run --no-updates` (opkg or apk
 	# updates this Linker, so it never looks for releases itself), with
 	# --web-addr from the web options.
 	procd_set_param command "$RUN"

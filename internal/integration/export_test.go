@@ -1,6 +1,7 @@
 package integration
 
 import (
+	"archive/zip"
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
@@ -121,6 +122,41 @@ func TestNodeShareAndExport(t *testing.T) {
 	h.ok(&stdout, "diag", "export", "--output", "-")
 	if stdout.Version == "" || len(stdout.Profile.Nodes) != 3 {
 		t.Fatalf("report on stdout: %+v", stdout)
+	}
+
+	// --profile adds where the time and memory go to the zip:
+	// goroutines.txt, cpu.pprof and heap.pprof, with no node password in
+	// them.
+	profiled := filepath.Join(dir, "profiled.zip")
+	h.ok(&diag, "diag", "export", "--output", profiled, "--profile", "1")
+	zr, err := zip.OpenReader(profiled)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := map[string][]byte{}
+	for _, f := range zr.File {
+		rc, err := f.Open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		files[f.Name], _ = io.ReadAll(rc)
+		rc.Close()
+	}
+	zr.Close()
+	if !strings.Contains(string(files["goroutines.txt"]), "goroutine ") || len(files["cpu.pprof"]) == 0 || len(files["heap.pprof"]) == 0 || files["diagnostics.json"] == nil {
+		t.Fatalf("profiled report holds %d files: goroutines %d bytes, cpu %d bytes, heap %d bytes", len(files), len(files["goroutines.txt"]), len(files["cpu.pprof"]), len(files["heap.pprof"]))
+	}
+	var withMem api.Diagnostics
+	if err := json.Unmarshal(files["diagnostics.json"], &withMem); err != nil || withMem.Memory == nil || withMem.Memory.HeapInUse == 0 || withMem.Memory.Goroutines == 0 {
+		t.Fatalf("report memory: %+v (%v)", withMem.Memory, err)
+	}
+	if strings.Contains(string(files["goroutines.txt"]), ssSecret) {
+		t.Fatal("a node password is in the goroutine stacks")
+	}
+	for _, bad := range [][]string{{"--output", "-", "--profile", "1"}, {"--output", filepath.Join(dir, "p.json"), "--profile", "1"}, {"--profile", "61"}} {
+		if code, _, errs := h.run(append([]string{"diag", "export"}, bad...)...); code != cli.ExitUsage || !strings.Contains(errs, "profile") {
+			t.Fatalf("%v: exit %d %s", bad, code, errs)
+		}
 	}
 
 	// Links, for chosen nodes; snell has no link and is skipped with a reason.

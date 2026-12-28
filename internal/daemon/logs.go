@@ -195,12 +195,18 @@ func maskLogURL(raw string) string {
 
 var shareLinkUser = regexp.MustCompile(`\b([a-z][a-z0-9+.-]*://)[^\s/@"'<>]+@`)
 
+// authPassword is the password the core quotes when a proxy port turns a
+// client away ("authentication failed, username=…, password=…"): a near
+// miss of the real one, so masked too.
+var authPassword = regexp.MustCompile(`\b(password=)[^\s,]+`)
+
 // redactLog masks secrets in a log line: every http(s) URL down to its
 // host, the user part of any other link (share links carry the UUID or
 // password there), and the known secrets wherever they appear.
 func redactLog(text string, known *strings.Replacer) string {
 	text = anyURL.ReplaceAllStringFunc(text, maskLogURL)
 	text = shareLinkUser.ReplaceAllString(text, "${1}***@")
+	text = authPassword.ReplaceAllString(text, "${1}***")
 	if known != nil {
 		text = known.Replace(text)
 	}
@@ -208,8 +214,8 @@ func redactLog(text string, known *strings.Replacer) string {
 }
 
 // updateLogSecrets refreshes the secrets lines are masked with: node
-// passwords, UUIDs and keys (profile and subscriptions), share links, and
-// subscription URLs with their tokens. Callers hold s.mu.
+// passwords, UUIDs and keys (profile and subscriptions), share links,
+// subscription URLs with their tokens, and the LAN and listener passwords. Callers hold s.mu.
 func (s *Service) updateLogSecrets() {
 	var parts []string
 	add := func(n profile.ProxyEntry) {
@@ -234,7 +240,16 @@ func (s *Service) updateLogSecrets() {
 			parts = append(parts, tokenURLParts(rs.URL)...)
 		}
 		parts = append(parts, tokenURLParts(s.prof.TestURL)...)
-		for _, d := range slices.Concat(s.prof.DNS.Remote, s.prof.DNS.Direct) {
+		// The passwords other devices give: the LAN password, listeners'.
+		if a := s.prof.LANAuth; a != nil {
+			parts = append(parts, a.Password)
+		}
+		for _, l := range s.prof.Listeners {
+			for _, u := range l.Users {
+				parts = append(parts, u.Password)
+			}
+		}
+		for _, d := range slices.Concat(s.prof.DNS.Remote, s.prof.DNS.Direct, s.prof.DNS.ProxyServer) {
 			parts = append(parts, tokenURLParts(d)...)
 			parts = append(parts, dnsAccountID(d)...)
 		}

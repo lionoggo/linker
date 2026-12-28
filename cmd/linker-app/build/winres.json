@@ -1,5 +1,5 @@
 {
-  "RT_GROUP_ICON": {"APP": {"0000": "icon-1024.png"}},
+  "RT_GROUP_ICON": {"#3": {"0000": "windows-icon/icon.ico"}},
   "RT_MANIFEST": {"#1": {"0409": {
     "execution-level": "as invoker",
     "dpi-awareness": "per monitor v2",

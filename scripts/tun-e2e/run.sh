@@ -65,7 +65,7 @@ PIDS="$PIDS $!"
 python3 "$HERE/dnssrv.py" > /dev/null 2>&1 &
 DNSS=$!; PIDS="$PIDS $DNSS"
 # Only the test Shadowsocks server maps this resolver's TEST-NET IP to loopback.
-python3 "$HERE/dnssrv.py" 5354 203.0.113.7 > /dev/null 2>&1 &
+python3 "$HERE/dnssrv.py" 127.0.0.1 5354 "" 203.0.113.7 > /dev/null 2>&1 &
 PIDS="$PIDS $!"
 
 # The "remote server": a second helper running a Shadowsocks inbound.
@@ -135,6 +135,23 @@ sleep 1; L request list > "$T/reqs.json" 2>&1; grep -q "203.0.113.5\|fake.test" 
 L traffic show | grep -q '"down_total": [1-9]' && ok "traffic totals come from the helper" || bad "no totals"
 L group select --group Proxy --member DIRECT > /dev/null && [ "$(get)" != 200 ] && ok "switch line in enhanced mode (DIRECT cannot reach it)" || bad "select in TUN"
 L group select --group Proxy --member SS > /dev/null && [ "$(get)" = 200 ] && ok "switch back to SS works" || bad "select back"
+# IPv6 off (#359): a connection to public IPv6 is refused as it starts
+# (curl: could not connect, exit 7), not accepted and then reset on its
+# first data (exit 52 or 56), which apps do not take as a reason to fall
+# back to IPv4; and the refusal shows up as a request. Without IPv6 in the
+# kernel the interface has no IPv6 and curl fails on its own (also exit 7).
+if [ ! -e /proc/net/if_inet6 ]; then
+	echo "SKIP IPv6 off: this kernel has no IPv6"
+elif L settings set --no-ipv6 > "$T/ipv6off.json"; then
+	sleep 2
+	curl -s -m 6 -o /dev/null 'http://[2001:db8::5]:18080/ok'; rc=$?
+	[ "$rc" = 7 ] && ok "IPv6 off: public IPv6 refused before the handshake (curl exit 7)" || bad "IPv6 off: curl exit $rc (7: refused at connect; 52/56: reset after the handshake)"
+	sleep 1; L request list > "$T/reqs6.json" 2>&1
+	grep -q 'conn.ipv6_off' "$T/reqs6.json" && ok "IPv6 off: the refusal is listed as a request (conn.ipv6_off)" || bad "IPv6 off: no refused request"
+	L settings set --ipv6 > /dev/null && sleep 2 && [ "$(get)" = 200 ] && ok "IPv6 on again" || bad "IPv6 on again"
+else
+	bad "settings set --no-ipv6"; cat "$T/ipv6off.json"
+fi
 kill $DNSS 2>/dev/null; sleep 0.5
 DIP=$(python3 "$HERE/dnsq.py" 203.0.113.53 www.down.test 2>&1 | tail -n 1)
 case "$DIP" in 198.18.*|198.19.*) ok "direct DNS down: names still get fake IPs ($DIP)";; *) bad "direct DNS down: '$DIP'";; esac
@@ -170,11 +187,16 @@ kill -9 "$HELPER"; wait "$HELPER" 2> /dev/null; sleep 1
 [ -z "$(tunif)" ] && ok "kill -9: the TUN interface is gone" || bad "kill -9: interface left: $(tunif)"
 [ "$(curl -s -m 4 -o /dev/null -w '%{http_code}' http://127.0.0.1:18080/ok)" = 200 ] && ok "kill -9: local traffic still works" || bad "kill -9: loopback broken"
 [ -n "$(rules | grep -v -x -F "$BEFORE")" ] && ok "kill -9 leaves policy rules behind (the case the next start cleans up)" || ok "kill -9 left no rules"
-# systemd restarts the helper; the new one removes the old one's rules.
+# systemd restarts the helper; the new one removes the old one's rules,
+# and Linker, still on in enhanced mode, starts the core in it again by
+# itself (WatchHelper looks every 5 seconds).
 "$BIN" helper run --label "$LABEL" --owner-uid 0 --owner-home "$T" > "$T/helper2.log" 2>&1 &
 HELPER=$!; PIDS="$PIDS $HELPER"
 for i in 1 2 3 4 5 6 7 8 9 10; do [ -S "/run/$LABEL.sock" ] && L helper status 2> /dev/null | grep -q '"answering": true' && break; sleep 0.5; done
-[ "$(rules)" = "$BEFORE" ] && ok "kill -9: the restarted helper removed the rules the killed one left" || { bad "rules still left after the helper restarted"; rules | grep -v -x -F "$BEFORE"; }
+for i in $(seq 1 30); do L event list --limit 20 | grep -q "Linker Helper restarted unexpectedly; reconnected" && break; sleep 1; done
+L event list --limit 20 | grep -q "Linker Helper restarted unexpectedly; reconnected" && [ "$(get)" = 200 ] && ok "kill -9: Linker reconnected to the restarted helper by itself, traffic captured again" || bad "no reconnect after the helper restarted"
+NOW=$(rules | grep -v -x -F "$BEFORE" | sort)
+[ "$NOW" = "$(echo "$ADDED" | sort)" ] && ok "kill -9: the restarted helper removed the rules the killed one left (only the new core's are there)" || { bad "rules after the helper restarted are not just the new core's"; echo "$NOW"; }
 L core stop > /dev/null 2>&1; L core start > /dev/null 2>&1
 L tun on | grep -q '"applied": true' && sleep 1.5 && [ "$(get)" = 200 ] && ok "after kill -9: a new helper turns enhanced mode on again" || bad "enhanced mode after kill -9"
 L tun off | grep -q '"applied": true' && sleep 1

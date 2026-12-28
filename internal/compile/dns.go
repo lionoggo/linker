@@ -37,8 +37,8 @@ func (c *compiler) namedDNSServers() ([]any, error) {
 		if p := u.EscapedPath(); p != "" {
 			s["path"] = p
 		}
-		if entry.Via != profile.PolicyDirect {
-			s["detour"] = entry.Via
+		if via := c.r.DNSServerVia(entry); via != profile.PolicyDirect {
+			s["detour"] = via // REJECT while its line is gone: queries fail
 		}
 		servers = append(servers, c.bindQuad100(s))
 	}
@@ -308,10 +308,11 @@ func (c *compiler) policyServer(addr string, servers *[]any, have map[string]str
 	if err != nil {
 		return "", err
 	}
-	if c.r.TUN && s["type"] == "local" && !c.mobile() {
-		s = obj{"type": "dhcp", "tag": tag} // see the direct server
-	}
 	have[addr] = tag
+	if c.r.TUN && s["type"] == "local" && !c.mobile() {
+		*servers = append(*servers, c.systemResolver(tag)...) // see the direct server
+		return tag, nil
+	}
 	*servers = append(*servers, s)
 	return tag, nil
 }
@@ -363,6 +364,8 @@ func (c *compiler) dnsPolicyMatch(pol profile.DNSPolicy) obj {
 		return obj{"rule_set": c.userRuleSet(v)}
 	case profile.DNSMatchGeoSite:
 		return obj{"rule_set": c.geoSite(strings.ToLower(v))}
+	case profile.DNSMatchWildcard:
+		return obj{"domain_regex": profile.WildcardRegex(v)}
 	default:
 		return obj{"domain_suffix": v}
 	}

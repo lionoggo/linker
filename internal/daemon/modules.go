@@ -172,6 +172,7 @@ func (s *Service) moduleLayer(p *profile.Profile, m moduleMeta, mod *profile.Mod
 	for _, rs := range p.RuleSets {
 		lists[rs.Name] = true
 	}
+	isNode := s.nodeLookup()
 	var (
 		v              modView
 		viaPolicy      string
@@ -200,7 +201,7 @@ func (s *Service) moduleLayer(p *profile.Profile, m moduleMeta, mod *profile.Mod
 			policy = profile.PolicyDirect
 		case strings.EqualFold(policy, profile.PolicyReject):
 			policy = profile.PolicyReject
-		case groups[policy] || s.isNode(policy):
+		case groups[policy] || isNode(policy):
 		default:
 			if !viaInitialised {
 				viaInitialised = true
@@ -520,10 +521,10 @@ func moduleCovers(m profile.Rule, typ, value string) bool {
 // moduleOverrides are the person's site, category and list routes that
 // rules decide instead (the module's come first). Callers hold s.mu.
 func (s *Service) moduleOverrides(rules []string) []string {
-	var mine []profile.Rule
+	var mine coverIndex
 	for _, line := range rules {
 		if r, err := profile.ParseRule(line); err == nil {
-			mine = append(mine, r)
+			mine.add(0, r)
 		}
 	}
 	cats := categoryOf()
@@ -550,7 +551,7 @@ func (s *Service) moduleOverrides(rules []string) []string {
 		if seen[name] {
 			continue
 		}
-		if slices.ContainsFunc(mine, func(m profile.Rule) bool { return moduleCovers(m, r.Type, r.Value) }) {
+		if mine.find(r.Type, r.Value) >= 0 {
 			seen[name] = true
 			out = append(out, name)
 		}
@@ -558,22 +559,100 @@ func (s *Service) moduleOverrides(rules []string) []string {
 	return out
 }
 
-// moduleDeciding is the first enabled module whose rules decide the
-// person's rule (type, value) instead, or "". Callers hold s.mu, after a
-// build (s.modView).
-func (s *Service) moduleDeciding(typ, value string) string {
+// moduleDecider answers "which enabled module's rules decide the person's
+// rule (type, value) instead?" ("" for none), for many rules: the modules'
+// rules are parsed and indexed once, not once per rule asked about (#206:
+// Sites asked for every site rule). Callers hold s.mu, after a build
+// (s.modView).
+func (s *Service) moduleDecider() func(typ, value string) string {
+	var names []string
+	var idx coverIndex
 	for _, m := range s.st.Modules {
 		v, ok := s.modView[m.Name]
 		if !m.Enabled || !ok {
 			continue
 		}
 		for _, line := range v.lines {
-			if r, err := profile.ParseRule(line); err == nil && moduleCovers(r, typ, value) {
-				return m.Name
+			if r, err := profile.ParseRule(line); err == nil {
+				idx.add(len(names), r)
 			}
 		}
+		names = append(names, m.Name)
 	}
-	return ""
+	return func(typ, value string) string {
+		if i := idx.find(typ, value); i >= 0 {
+			return names[i]
+		}
+		return ""
+	}
+}
+
+// coverIndex finds, among numbered lists of rules, the first list with a
+// rule that covers (typ, value) as moduleCovers says, without trying each
+// rule. Add the lists in order.
+type coverIndex struct {
+	exact    map[string]int // lowered "TYPE,value"
+	domain   map[string]int // DOMAIN values, lowered
+	suffix   map[string]int // DOMAIN-SUFFIX values, lowered
+	keywords []coverKeyword
+}
+
+type coverKeyword struct {
+	kw string
+	i  int
+}
+
+func (x *coverIndex) add(i int, r profile.Rule) {
+	put := func(m *map[string]int, k string) {
+		if *m == nil {
+			*m = map[string]int{}
+		}
+		if _, ok := (*m)[k]; !ok {
+			(*m)[k] = i
+		}
+	}
+	put(&x.exact, strings.ToLower(r.Type)+","+strings.ToLower(r.Value))
+	v := strings.ToLower(r.Value)
+	switch r.Type {
+	case profile.RuleDomainSuffix:
+		put(&x.suffix, v)
+	case profile.RuleDomain:
+		put(&x.domain, v)
+	case profile.RuleDomainKeyword:
+		x.keywords = append(x.keywords, coverKeyword{v, i})
+	}
+}
+
+// find is the first list covering (typ, value), or -1.
+func (x *coverIndex) find(typ, value string) int {
+	best := -1
+	see := func(i int, ok bool) {
+		if ok && (best < 0 || i < best) {
+			best = i
+		}
+	}
+	i, ok := x.exact[strings.ToLower(typ)+","+strings.ToLower(value)]
+	see(i, ok)
+	if typ != profile.RuleDomain && typ != profile.RuleDomainSuffix {
+		return best
+	}
+	d := strings.ToLower(value)
+	i, ok = x.domain[d]
+	see(i, ok)
+	// A suffix rule covers d itself and every name under it.
+	for rest := d; ; {
+		i, ok = x.suffix[rest]
+		see(i, ok)
+		dot := strings.IndexByte(rest, '.')
+		if dot < 0 {
+			break
+		}
+		rest = rest[dot+1:]
+	}
+	for _, k := range x.keywords {
+		see(k.i, strings.Contains(d, k.kw))
+	}
+	return best
 }
 
 // ApplyModule adds or updates a module as previewed, and reloads a

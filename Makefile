@@ -1,14 +1,18 @@
 # sing-box features compiled into Linker. QUIC protocols (Hysteria2, TUIC)
 # need with_quic, uTLS/REALITY need with_utls, TUN needs with_gvisor, the
 # embedded Tailscale endpoint needs with_tailscale (and with_gvisor).
-TAGS ?= with_gvisor,with_quic,with_utls,with_wireguard,with_clash_api,with_dhcp,with_tailscale
+# with_xhttp links Xray (xray-core, MPL-2.0; NOTICE) for VLESS over XHTTP
+# lines, which sing-box lacks (core/singbox xhttp_xray.go); without it
+# such lines refuse connections. internal/helperrev/revgen has the same list.
+TAGS ?= with_gvisor,with_quic,with_utls,with_wireguard,with_clash_api,with_dhcp,with_tailscale,with_xhttp
 # The iOS Packet Tunnel: no Clash API (stats are counted in process) and no
 # DHCP DNS (iOS keeps the system resolver), plus sing-box's low-memory
 # buffers for the extension's ~50 MiB limit (docs/ios-plan.md).
-IOS_TAGS ?= with_gvisor,with_quic,with_utls,with_wireguard,with_low_memory
+# with_low_memory also caps XHTTP's buffers (core/singbox xhttp_lowmem.go).
+IOS_TAGS ?= with_gvisor,with_quic,with_utls,with_wireguard,with_low_memory,with_xhttp
 # Android's VpnService: the same, without the low-memory buffers (Android
 # sets no 50 MiB limit on it; docs/android-plan.md).
-ANDROID_TAGS ?= with_gvisor,with_quic,with_utls,with_wireguard
+ANDROID_TAGS ?= with_gvisor,with_quic,with_utls,with_wireguard,with_xhttp
 SINGBOX_VERSION := $(shell go list -m -f '{{.Version}}' github.com/sagernet/sing-box)
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 # Info.plist wants a plain number: v0.1.0 -> 0.1.0, anything else -> 0.0.0.
@@ -20,7 +24,7 @@ LDFLAGS := -s -w \
 # Everything except the desktop app, which needs cgo + WebKit (macOS) to build.
 PKGS = $(shell go list ./... | grep -v /cmd/linker-app)
 
-.PHONY: build vet test check cross clean web app preview-app windows-app windows-resource-check linux-app linux-package openwrt tun-e2e gateway-e2e server-e2e ui-smoke ios-framework ios-project ios-build ios-archive android-aar
+.PHONY: helper-revision build vet test check cross clean web app preview-app windows-app windows-resource-check linux-app linux-package openwrt tun-e2e bench gateway-e2e server-e2e ui-smoke ios-framework ios-project ios-build ios-screenshots ios-archive android-aar xray-vendor
 
 build:
 	go build -tags "$(TAGS)" -trimpath -ldflags "$(LDFLAGS)" -o bin/linker ./cmd/linker
@@ -37,6 +41,10 @@ vet:
 
 test:
 	go test -race -tags "$(TAGS)" $(PKGS)
+	# xray-core's XHTTP code has data races of its own, so its end-to-end
+	# tests skip under -race and run here without it.
+	go test -count=1 -tags "$(TAGS)" -run XHTTP ./internal/core/singbox
+	go test -count=1 -tags "$(TAGS),with_low_memory" -run XHTTP ./internal/core/singbox
 
 check: vet test
 
@@ -61,6 +69,11 @@ ios-build: ios-project
 		-sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
 		-derivedDataPath build CODE_SIGNING_ALLOWED=NO build
 
+# Mac only: PNGs of every iOS screen from fixture data, light and dark, in
+# ios/build/screenshots (ios/scripts/screenshots.sh; CI uploads them).
+ios-screenshots: ios-project
+	ios/scripts/screenshots.sh
+
 # Mac only: a signed Release archive of the iOS app, as TestFlight gets it,
 # without uploading: a check before a release. TEAM=<developer team ID>.
 # ios/scripts/testflight.sh uploads; see ios/README.md.
@@ -75,12 +88,31 @@ SUDO = $(shell [ "$$(id -u)" = 0 ] || echo sudo)
 
 tun-e2e: build
 	$(SUDO) env TUN_E2E_DIR="$(TUN_E2E_DIR)" unshare -n sh scripts/tun-e2e/run.sh
+	$(SUDO) env TUN_E2E_DIR="$(if $(TUN_E2E_DIR),$(TUN_E2E_DIR)/vpn)" unshare -n -m sh scripts/tun-e2e/vpn.sh
+
+# Core benchmark against mihomo, Concord and the official sing-box, in
+# private network namespaces (scripts/bench, docs/benchmark.md). Linux, root
+# or sudo, iperf3; downloads the pinned cores. Not part of check. QUICK=1
+# leaves out the memory-under-load test; SOAK=24h runs the soak instead.
+bench: build
+	QUICK="$(QUICK)" SOAK="$(SOAK)" sh scripts/bench/run.sh
+
+# The Linker Helper's revision (internal/helperrev/revision.txt): run after
+# changing code that runs in the Helper; a test fails while it is stale.
+helper-revision:
+	go run ./internal/helperrev/gen
+
+# third_party/xray-core: the Xray-core packages Linker links, patched
+# (scripts/xray-vendor.sh). Rerun after changing its version or imports.
+xray-vendor:
+	TAG_SETS="$(TAGS) $(IOS_TAGS) $(ANDROID_TAGS)" sh scripts/xray-vendor.sh
 
 # Router mode (profile gateway) end to end: a LAN device namespace behind a
 # "router" namespace running Linker (scripts/gateway-e2e). Linux, root.
 GATEWAY_E2E_DIR ?=
 gateway-e2e: build
 	$(SUDO) env GATEWAY_E2E_DIR="$(GATEWAY_E2E_DIR)" unshare -n sh scripts/gateway-e2e/run.sh
+	$(SUDO) env GATEWAY_E2E_DIR="$(GATEWAY_E2E_DIR)" unshare -n sh scripts/gateway-e2e/desktop.sh
 
 # The built UI (internal/webui/dist) against a real daemon in Chromium:
 # every page in light and dark at 1100 and 860 px, plus key interactions.
@@ -127,6 +159,9 @@ web:
 # the official app without touching it.
 APP_NAME ?= Linker
 APP_ID ?= dev.linker.app
+# HELPER_LABEL is the Linker Helper the app registers (SMAppService): its
+# socket and folder, and launchd label HELPER_LABEL.daemon. The preview has its own.
+HELPER_LABEL ?= dev.linker.helper
 # The URL scheme the app opens (linker://…); the preview app has its own.
 APP_SCHEME ?= linker
 FLAVOR ?=
@@ -146,10 +181,11 @@ app:
 	CGO_ENABLED=1 CGO_CFLAGS=-mmacosx-version-min=12.0 CGO_LDFLAGS=-mmacosx-version-min=12.0 \
 		go build -tags "production,$(TAGS),$(MAC_APP_TAGS)" -trimpath -ldflags "$(LDFLAGS) -X main.flavor=$(FLAVOR)" -o "$(APP_BUILD_DIR)/linker-app" ./cmd/linker-app
 	rm -rf $(APP) "$(APP_BUILD_DIR)/Linker.iconset"
-	mkdir -p $(APP)/Contents/MacOS $(APP)/Contents/Resources "$(APP_BUILD_DIR)/Linker.iconset"
+	mkdir -p $(APP)/Contents/MacOS $(APP)/Contents/Resources $(APP)/Contents/Library/LaunchDaemons "$(APP_BUILD_DIR)/Linker.iconset"
 	cp "$(APP_BUILD_DIR)/linker-app" $(APP)/Contents/MacOS/linker-app
 	CGO_ENABLED=0 go build -tags "$(TAGS)" -trimpath -ldflags "$(LDFLAGS)" -o $(APP)/Contents/Resources/linker ./cmd/linker
 	sed -e 's/@VERSION@/$(APP_VERSION)/g' -e 's/@NAME@/$(APP_NAME)/g' -e 's/@ID@/$(APP_ID)/g' -e 's/@SCHEME@/$(APP_SCHEME)/g' cmd/linker-app/build/Info.plist > $(APP)/Contents/Info.plist
+	sed -e 's/@DAEMON_LABEL@/$(HELPER_LABEL).daemon/g' -e 's/@HELPER_LABEL@/$(HELPER_LABEL)/g' -e 's/@ID@/$(APP_ID)/g' cmd/linker-app/build/helper-daemon.plist > $(APP)/Contents/Library/LaunchDaemons/$(HELPER_LABEL).daemon.plist
 	for s in 16 32 128 256 512; do \
 		sips -z $$s $$s cmd/linker-app/build/icon-1024.png --out "$(APP_BUILD_DIR)/Linker.iconset/icon_$${s}x$${s}.png" >/dev/null; \
 		d=$$((s*2)); sips -z $$d $$d cmd/linker-app/build/icon-1024.png --out "$(APP_BUILD_DIR)/Linker.iconset/icon_$${s}x$${s}@2x.png" >/dev/null; \
@@ -157,18 +193,19 @@ app:
 	iconutil -c icns "$(APP_BUILD_DIR)/Linker.iconset" -o $(APP)/Contents/Resources/Linker.icns
 	rm -rf "$(APP_BUILD_DIR)/Linker.iconset"
 	if [ -n "$$LINKER_SIGN_IDENTITY" ]; then \
-		codesign --force --options runtime --timestamp --sign "$$LINKER_SIGN_IDENTITY" $(APP)/Contents/Resources/linker && \
-		codesign --force --options runtime --timestamp --sign "$$LINKER_SIGN_IDENTITY" $(APP); \
+		sh scripts/codesign.sh --force --options runtime --timestamp --sign "$$LINKER_SIGN_IDENTITY" $(APP)/Contents/Resources/linker && \
+		sh scripts/codesign.sh --force --options runtime --timestamp --sign "$$LINKER_SIGN_IDENTITY" $(APP); \
 	else \
 		codesign --force --sign - $(APP)/Contents/Resources/linker && \
 		codesign --force --sign - $(APP); \
 	fi
-	codesign --verify --strict $(APP) && echo "built $(APP)"
+	codesign --verify --strict $(APP) && sh scripts/check-mac-bundle.sh $(APP) && echo "built $(APP)"
 
 # OpenWrt routers: bin/openwrt/linker-<arch> (static, no gVisor: routers
-# use the system stack) and dist/linker_<version>_openwrt_<arch>.ipk for
-# each of OPENWRT_TARGETS. See packaging/openwrt and docs/profile.md
-# ("Router mode").
+# use the system stack) and dist/linker_<version>_openwrt_<arch>.ipk and
+# .apk (OpenWrt 25.12; needs apk-tools 3 or Docker, else skipped with a note)
+# for each of OPENWRT_TARGETS. See packaging/openwrt, scripts/openwrt-package.sh,
+# docs/openwrt.md and docs/profile.md ("Router mode").
 OPENWRT_TAGS ?= with_quic,with_utls,with_clash_api,with_dhcp
 OPENWRT_TARGETS ?= arm64 armv7 amd64
 openwrt:
@@ -176,7 +213,7 @@ openwrt:
 	@set -e; for a in $(OPENWRT_TARGETS); do \
 		case $$a in armv7) env="GOARCH=arm GOARM=7";; mipsle|mips) env="GOARCH=$$a GOMIPS=softfloat";; *) env="GOARCH=$$a";; esac; \
 		echo "build openwrt $$a"; \
-		env $$env GOOS=linux CGO_ENABLED=0 go build -tags "$(OPENWRT_TAGS)" -trimpath -ldflags "$(LDFLAGS)" -o bin/openwrt/linker-$$a ./cmd/linker; \
+		env $$env GOOS=linux CGO_ENABLED=0 go build -tags "$(OPENWRT_TAGS)" -trimpath -ldflags "$(LDFLAGS) -X github.com/chenhg5/linker/internal/daemon.BuiltinHome=/etc/linker" -o bin/openwrt/linker-$$a ./cmd/linker; \
 		sh scripts/openwrt-package.sh "$(VERSION)" $$a bin/openwrt/linker-$$a; \
 	done
 
@@ -220,7 +257,7 @@ windows-resource-check:
 		python3 scripts/check-windows-resources.py "$(EXE)" "$$tmp/winres.json" "$(VERSION)" "$(KIND)" "$${GOARCH:-amd64}"
 
 preview-app:
-	$(MAKE) app APP_NAME="Linker Preview" APP_ID=dev.linker.app.preview APP_SCHEME=linker-preview FLAVOR=preview
+	$(MAKE) app APP_NAME="Linker Preview" APP_ID=dev.linker.app.preview APP_SCHEME=linker-preview FLAVOR=preview HELPER_LABEL=dev.linker.helper.preview
 
 clean:
 	rm -rf bin

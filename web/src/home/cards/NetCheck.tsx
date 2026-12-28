@@ -16,6 +16,9 @@ function NetCheck({ editing }: CardProps) {
   const { status, delays } = useApp();
   const { t } = useT();
   const node = currentNode(status);
+  // The network's own DNS server (DHCP) not answering: direct lookups go to
+  // public servers meanwhile, said here so it can be traced.
+  const dnsDown = status?.running && status.direct_dns?.failing ? status.direct_dns : undefined;
   const { result: d, busy } = useDiagnosis();
   const run = () => void diagnosisStore.run().catch(() => {});
   // Not while the page is being arranged: the card shows the last check.
@@ -68,6 +71,15 @@ function NetCheck({ editing }: CardProps) {
         </div>
       ) : (
         <p className="mt-1.5 text-[11px] leading-snug text-muted">{t("net.body")}</p>
+      )}
+      {dnsDown && (
+        <div className="mt-1.5 text-[11px] text-muted" title={t("net.dnsDownHint", { fallback: dnsDown.fallbacks[0] })} data-dns-down>
+          <div className="flex items-baseline justify-between gap-2">
+            <span className="truncate">{t("net.dns")}</span>
+            <span className="shrink-0 text-warn">{t("net.noReply")}</span>
+          </div>
+          <div className="truncate text-[10px]">{t("net.dnsDown", { servers: dnsDown.fallbacks.join(", ") })}</div>
+        </div>
       )}
     </>
   );

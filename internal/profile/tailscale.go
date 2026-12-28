@@ -179,8 +179,8 @@ func (p *Profile) CheckTailscale() []*TailscaleError {
 	return errs
 }
 
-// OwnPorts are the ports of Linker's own listeners in this profile, by
-// setting name. (The daemon adds its API and the core's controller.)
+// OwnPorts are the ports of Linker's own local proxies in this profile, the
+// listeners among them, by setting name. (The daemon adds its API and the core's controller.)
 func (p *Profile) OwnPorts() map[int]string {
 	out := map[int]string{}
 	for _, l := range []struct{ setting, addr string }{
@@ -191,6 +191,11 @@ func (p *Profile) OwnPorts() map[int]string {
 			if n, err := strconv.Atoi(port); err == nil && out[n] == "" {
 				out[n] = l.setting
 			}
+		}
+	}
+	for _, l := range p.Listeners {
+		if _, port, err := ListenerPort(l.Listen); err == nil && out[port] == "" {
+			out[port] = "listener " + l.Name
 		}
 	}
 	return out

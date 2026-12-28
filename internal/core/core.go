@@ -47,6 +47,22 @@ type RunningQuerier interface {
 	RunningContext(context.Context) (bool, error)
 }
 
+type userTestKey struct{}
+
+// UserTest marks a Test the user asked for (a speed test on a page or
+// `linker test`). After one, an automatic group moves to the fastest
+// member of the results; a test Linker runs by itself only adds to what
+// the groups know.
+func UserTest(ctx context.Context) context.Context {
+	return context.WithValue(ctx, userTestKey{}, true)
+}
+
+// IsUserTest reports whether ctx carries UserTest.
+func IsUserTest(ctx context.Context) bool {
+	v, _ := ctx.Value(userTestKey{}).(bool)
+	return v
+}
+
 // Core is a running proxy engine.
 type Core interface {
 	// Name identifies the core implementation, e.g. "sing-box".
@@ -68,6 +84,20 @@ type Core interface {
 	// Test measures latency through each named outbound (node or group).
 	Test(ctx context.Context, names []string, url string, timeout time.Duration) ([]Delay, error)
 }
+
+// ForwardingStarter is a Core that can also turn IP forwarding on while it
+// runs, for the desktop gateway (LAN devices that use this computer as
+// their gateway): the Linker Helper, which has the rights to.
+type ForwardingStarter interface {
+	// StartForwarding runs config like Start. With forward set and a TUN
+	// in config it then turns IP forwarding on; without, it puts
+	// forwarding back as it was. forwarding is "on" when it is on, else
+	// why not (empty from a Helper too old to know).
+	StartForwarding(config []byte, forward bool) (forwarding string, err error)
+}
+
+// ForwardingOn is ForwardingStarter's forwarding value when it is on.
+const ForwardingOn = "on"
 
 // RuleChecker is a Core that, while it checks a config, says how it
 // names the config's route rules: for each, in order, the text it gives
@@ -180,9 +210,17 @@ type Stats interface {
 	CloseConnection(id string) error
 }
 
+// ConnCounter is implemented by cores that can count open connections
+// without listing them: the tray and the window ask for the count every
+// second, and a list can be hundreds of connections.
+type ConnCounter interface {
+	ConnectionCount() (int, error)
+}
+
 // Connection is one open connection.
 type Connection struct {
 	SourceIP   string    `json:"source_ip,omitempty"`
+	SourceMAC  string    `json:"source_mac,omitempty"`
 	SourcePort string    `json:"source_port,omitempty"`
 	SourceName string    `json:"source_name,omitempty"` // passively supplied by the core, when known
 	ID         string    `json:"id"`
@@ -215,12 +253,13 @@ const (
 	ReasonConnClosed      = "conn.closed"      // the server closed or reset the connection
 	ReasonConnUnreachable = "conn.unreachable" // no route to the server
 	ReasonConnFailed      = "conn.failed"      // another failure
+	ReasonConnIPv6Off     = "conn.ipv6_off"    // refused: IPv6 is off and the address is public IPv6
 )
 
 var connFailureWords = map[string]string{
 	ReasonConnTimeout: "timed out", ReasonConnRefused: "connection refused", ReasonConnDNS: "name not resolved",
 	ReasonConnTLS: "TLS handshake failed", ReasonConnClosed: "connection closed", ReasonConnUnreachable: "network unreachable",
-	ReasonConnFailed: "connection failed",
+	ReasonConnFailed: "connection failed", ReasonConnIPv6Off: "IPv6 is off",
 }
 
 // ConnFailureText is Connection.Error: "jp-01: connection refused".
@@ -287,6 +326,27 @@ type DNSRecord struct {
 	Data string `json:"data"`
 }
 
+// DNSHealthReporter is implemented by cores whose direct DNS server can
+// fall back (TypeDNSFallback): they say whether its first server answers.
+type DNSHealthReporter interface {
+	DNSHealth() (DNSHealth, error)
+}
+
+// DNSHealth is how the direct DNS server's first server (the network's,
+// from DHCP) has been answering. Zero when the core has no fallback
+// server (direct DNS is set explicitly, or enhanced mode is off).
+type DNSHealth struct {
+	// Fallback: the direct DNS server has fallback servers.
+	Fallback bool `json:"fallback,omitempty"`
+	// Failing: its first server missed its last few lookups, so the
+	// fallback servers answered them. Since is when that began.
+	Failing bool      `json:"failing,omitempty"`
+	Since   time.Time `json:"since,omitzero"`
+	// FallbackAnswers counts lookups a fallback server answered since the
+	// core started.
+	FallbackAnswers int64 `json:"fallback_answers,omitempty"`
+}
+
 // GroupProber is a Core that can probe one destination through every
 // member of a smart group (linker group probe).
 type GroupProber interface {
@@ -332,3 +392,38 @@ type GroupProbeMember struct {
 	Score int  `json:"score"`
 	Down  bool `json:"down,omitempty"`
 }
+
+// HelperLogReader is implemented by the Linker Helper's client (and by
+// cores that pass it on): the ends of the Helper's own logs, which only
+// root can read on the disk. The Helper hands them to its owner alone,
+// over the same local endpoint as the rest.
+type HelperLogReader interface {
+	HelperLogs(ctx context.Context) (HelperLogs, error)
+}
+
+// HelperLogs are the ends of the Linker Helper's logs in its folder: no
+// node data, only the Helper's own messages and Go stacks.
+type HelperLogs struct {
+	// Crash is the end of crash.log (64 KiB at most): the Go runtime's
+	// report of the Helper's last unrecovered panics and fatal errors.
+	// Empty when there is none (only the macOS Helper the app registers
+	// writes one).
+	Crash string `json:"crash"`
+	// CrashSize is crash.log's whole size in bytes; CrashModified when
+	// it was last written, which is about when the last crash happened
+	// (the stacks carry no time).
+	CrashSize     int64      `json:"crash_size,omitempty"`
+	CrashModified *time.Time `json:"crash_modified,omitempty"`
+	// Log is the last lines (200 at most) of helper.log: the Helper's
+	// start, stop and recovery messages. Empty where it logs elsewhere
+	// (Linux: the systemd journal).
+	Log         string     `json:"log"`
+	LogSize     int64      `json:"log_size,omitempty"`
+	LogModified *time.Time `json:"log_modified,omitempty"`
+	// Dir is the Helper's folder, where both files are (root's, 0600).
+	Dir string `json:"dir,omitempty"`
+}
+
+// ErrHelperTooOld is HelperLogs' error from a Linker Helper that predates
+// the request: updating Linker updates the Helper.
+var ErrHelperTooOld = errors.New("this Linker Helper is older than Linker and cannot hand over its logs")

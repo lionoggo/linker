@@ -122,6 +122,37 @@ export function useApp() {
   return v;
 }
 
-export function goTo(page: string) {
-  window.dispatchEvent(new CustomEvent("linker-go", { detail: page }));
+// anchorPages: settings that live on another page than the name callers
+// know it by. The system proxy switch is on Diagnostics, which "overview"
+// (now the home page) used to name.
+const anchorPages: Record<string, string> = { sysproxy: "diagnostics" };
+
+// goTo opens a page. With an anchor it then brings the element marked
+// data-anchor="<anchor>" into view (opening a folded section around it) and
+// flashes it, so a link from Home lands on the setting it names.
+export function goTo(page: string, anchor?: string) {
+  window.dispatchEvent(new CustomEvent("linker-go", { detail: (anchor && anchorPages[anchor]) || page }));
+  if (anchor) showAnchor(anchor);
+}
+
+let anchorTimer: number | undefined;
+
+function showAnchor(anchor: string) {
+  window.clearTimeout(anchorTimer);
+  // The page may still be loading its data: look again for a few seconds.
+  const deadline = Date.now() + 4000;
+  const look = () => {
+    const el = document.querySelector<HTMLElement>(`[data-anchor="${CSS.escape(anchor)}"]`);
+    if (!el) {
+      if (Date.now() < deadline) anchorTimer = window.setTimeout(look, 80);
+      return;
+    }
+    for (let d = el.closest("details"); d; d = d.parentElement?.closest("details") ?? null) d.open = true;
+    el.scrollIntoView({ block: "center", behavior: "smooth" });
+    el.classList.remove("anchor-flash");
+    void el.offsetWidth; // restart the animation when it is already running
+    el.classList.add("anchor-flash");
+    window.setTimeout(() => el.classList.remove("anchor-flash"), 2000);
+  };
+  anchorTimer = window.setTimeout(look, 0);
 }

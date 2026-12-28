@@ -83,13 +83,11 @@ func TestResolveSubscriptionNameCollision(t *testing.T) {
 
 func TestResolveErrors(t *testing.T) {
 	cases := map[string]string{
-		"unknown policy": "proxies: []\ngroups: []\nrules: [\"DOMAIN,a.com,Nope\"]",
-		"bad type":       "groups: [{name: G, type: round-robin, proxies: [DIRECT]}]",
-		"cycle":          "groups: [{name: A, type: select, proxies: [B]}, {name: B, type: select, proxies: [A]}]",
-		"dup name":       "proxies: [{uri: \"trojan://p@a.example.com:443#X\"}]\ngroups: [{name: X, type: select, proxies: [DIRECT]}]",
-		"bad rule":       "rules: [\"IP-ASN,invalid,DIRECT\"]",
-		"bad mode":       "mode: tunnel",
-		"unknown member": "groups: [{name: G, type: select, proxies: [Ghost]}]",
+		"bad type": "groups: [{name: G, type: round-robin, proxies: [DIRECT]}]",
+		"cycle":    "groups: [{name: A, type: select, proxies: [B]}, {name: B, type: select, proxies: [A]}]",
+		"dup name": "proxies: [{uri: \"trojan://p@a.example.com:443#X\"}]\ngroups: [{name: X, type: select, proxies: [DIRECT]}]",
+		"bad rule": "rules: [\"IP-ASN,invalid,DIRECT\"]",
+		"bad mode": "mode: tunnel",
 	}
 	for name, y := range cases {
 		t.Run(name, func(t *testing.T) {

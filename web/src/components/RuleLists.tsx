@@ -6,12 +6,13 @@ import { Modal, Segmented, useToast } from "./ui";
 import { changeText } from "../errors";
 import { RuleSets } from "./RuleSets";
 import { Modules } from "./Modules";
+import { SubRules } from "./SubRules";
 import { TemporaryRules } from "./TemporaryRules";
 
 export function RuleLists({ onClose, onChanged, source }: { onClose: () => void; onChanged: () => void; source?: string }) {
   const { t } = useT();
   const toast = useToast();
-  const [tab, setTab] = useState<"lists" | "modules" | "temporary">(source?.startsWith("module:") ? "modules" : source ? "temporary" : "lists");
+  const [tab, setTab] = useState<"lists" | "modules" | "sub" | "temporary">(source?.startsWith("module:") ? "modules" : source?.startsWith("sub_rules:") ? "sub" : source ? "temporary" : "lists");
   const [removing, setRemoving] = useState<string>();
   const [adding, setAdding] = useState(false);
   const [url, setURL] = useState("");
@@ -40,7 +41,7 @@ export function RuleLists({ onClose, onChanged, source }: { onClose: () => void;
   return <>
     <Modal side title={t("ruleedit.manage")} onClose={onClose}>
       <div className="space-y-4" data-rule-lists>
-        <div data-rule-source-tabs><Segmented value={tab} onChange={setTab} options={[{ value: "lists", label: t("ruleedit.listTab") }, { value: "modules", label: t("mod.title") }, { value: "temporary", label: t("temp.title") }]} /></div>
+        <div data-rule-source-tabs><Segmented value={tab} onChange={setTab} options={[{ value: "lists", label: t("ruleedit.listTab") }, { value: "modules", label: t("mod.title") }, { value: "sub", label: t("sub2.title") }, { value: "temporary", label: t("temp.title") }]} /></div>
         {tab === "lists" && <>
           <p className="text-[12px] leading-relaxed text-muted">{t("ruleedit.listsHint")}</p>
           <button className="btn-primary" onClick={() => setAdding((v) => !v)}><Plus size={14} />{t("ruleedit.subscribe")}</button>
@@ -52,6 +53,7 @@ export function RuleLists({ onClose, onChanged, source }: { onClose: () => void;
           <RuleSets key={nonce} onChanged={onChanged} onRemoveList={setRemoving} />
         </>}
         {tab === "modules" && <Modules onChanged={onChanged} />}
+        {tab === "sub" && <SubRules onChanged={onChanged} />}
         {tab === "temporary" && <TemporaryRules onChanged={onChanged} showEmpty />}
       </div>
     </Modal>

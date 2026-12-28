@@ -4,7 +4,7 @@
 <shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
     <shortcut
         android:shortcutId="mode-rule"
-        android:icon="@drawable/ic_linker"
+        android:icon="@mipmap/ic_launcher"
         android:shortcutShortLabel="@string/shortcut_mode_rule">
         <intent
             android:action="dev.linker.android.SHORTCUT"
@@ -15,7 +15,7 @@
     </shortcut>
     <shortcut
         android:shortcutId="mode-global"
-        android:icon="@drawable/ic_linker"
+        android:icon="@mipmap/ic_launcher"
         android:shortcutShortLabel="@string/shortcut_mode_global">
         <intent
             android:action="dev.linker.android.SHORTCUT"
@@ -26,7 +26,7 @@
     </shortcut>
     <shortcut
         android:shortcutId="mode-direct"
-        android:icon="@drawable/ic_linker"
+        android:icon="@mipmap/ic_launcher"
         android:shortcutShortLabel="@string/shortcut_mode_direct">
         <intent
             android:action="dev.linker.android.SHORTCUT"

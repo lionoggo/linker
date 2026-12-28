@@ -2,6 +2,8 @@ package main
 
 import (
 	"errors"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -78,5 +80,52 @@ func TestSessionEndingQuitsWithoutWaiting(t *testing.T) {
 	q.configure(func() error { t.Fatal("session end waited for preparation"); return nil }, func() {}, nil)
 	if !q.shouldQuit() {
 		t.Fatal("logout or shutdown was cancelled")
+	}
+}
+
+// A quit disarms the crash guardian before anything else, whatever way it
+// takes; only a quit given up arms it again.
+func TestQuitDisarmsTheGuardian(t *testing.T) {
+	var mu sync.Mutex
+	var seen []string
+	note := func(s string) func() {
+		return func() { mu.Lock(); seen = append(seen, s); mu.Unlock() }
+	}
+	got := func() string { mu.Lock(); defer mu.Unlock(); return strings.Join(seen, " ") }
+	failed, done := make(chan struct{}), make(chan struct{})
+	fail := true
+	q := &quitController{leaving: note("leaving"), staying: note("staying")}
+	q.configure(func() error {
+		note("prepare")()
+		if fail {
+			return errors.New("DNS restore failed")
+		}
+		return nil
+	}, func() { close(done) }, func(error) { close(failed) })
+	q.shouldQuit()
+	<-failed
+	if g := got(); g != "leaving prepare staying" {
+		t.Fatalf("a failed quit: %s", g)
+	}
+	fail = false
+	q.shouldQuit()
+	<-done
+	if g := got(); g != "leaving prepare staying leaving prepare" {
+		t.Fatalf("a retried quit: %s", g)
+	}
+
+	// Without preparation: before the daemon is up, after allow (an update,
+	// a restart, Quit Anyway), and at logout or shutdown.
+	allowed := &quitController{}
+	allowed.configure(func() error { return nil }, func() {}, nil)
+	allowed.allow()
+	ending := &quitController{sessionEnding: func() bool { return true }}
+	ending.configure(func() error { return nil }, func() {}, nil)
+	for name, q := range map[string]*quitController{"early": {}, "allowed": allowed, "session ending": ending} {
+		left := false
+		q.leaving = func() { left = true }
+		if !q.shouldQuit() || !left {
+			t.Errorf("%s: guardian still armed", name)
+		}
 	}
 }

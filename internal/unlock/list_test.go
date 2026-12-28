@@ -2,6 +2,7 @@ package unlock
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -112,8 +113,13 @@ func TestNormRegion(t *testing.T) {
 	}
 }
 
-// The largest expression a list may hold still runs quickly over a large
-// page in well under a second or two.
+// The largest expression a list may hold costs about as much as ten small
+// ones: matching time grows with the compiled program (about 3 ms a step
+// on 330 KB without the race detector, so 0.4 s for the largest, 1.3 s on
+// a full 1 MB page; a 500-step program took 5.6 s). The test compares it
+// with a small reference expression timed on the same machine and build,
+// since a fixed time limit depends on the runner and the race detector
+// (15-50× slower): a 20 s limit failed on a slower Mac.
 func TestLargestAllowedExpressionIsCheap(t *testing.T) {
 	// Grow the expression until the next step would be refused.
 	var p string
@@ -128,17 +134,27 @@ func TestLargestAllowedExpressionIsCheap(t *testing.T) {
 	if err != nil || re == nil {
 		t.Fatalf("%q: %v", p, err)
 	}
-	// A quarter of the largest page: about 0.3 s without the race
-	// detector (1.3 s on a full 1 MB page; a 500-step program took 5.6 s).
-	page := []byte(strings.Repeat("abcdefghij", 1<<15)) // 330 KB, no match
-	start := time.Now()
-	re.Find(page)
-	// Generous, so the race detector (about 15× slower) does not make it
-	// flaky.
-	if took := time.Since(start); took > 20*time.Second {
-		t.Fatalf("%d-byte expression took %v on 330 KB", len(p), took)
+	ref, err := pattern("[a-z]{9}X") // 12 steps
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := []byte(strings.Repeat("abcdefghij", 1<<13)) // 82 KB, no match
+	cost := func(re *regexp.Regexp) time.Duration {
+		best := time.Duration(1<<63 - 1)
+		for i := 0; i < 2; i++ {
+			start := time.Now()
+			re.Find(page)
+			best = min(best, time.Since(start))
+		}
+		return best
+	}
+	small, large := cost(ref), cost(re)
+	// About 10× today (120 steps); 25× leaves room for noise and fails
+	// once the limit allows programs more than about twice as large.
+	if ratio := float64(large) / float64(small); ratio > 25 {
+		t.Fatalf("%d-byte expression took %v on 82 KB, %.0f× the reference's %v", len(p), large, ratio, small)
 	} else {
-		t.Logf("%d-byte expression: %v on 330 KB", len(p), took)
+		t.Logf("%d-byte expression: %v on 82 KB, %.1f× the reference's %v", len(p), large, ratio, small)
 	}
 }
 

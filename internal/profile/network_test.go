@@ -68,7 +68,7 @@ func TestNetworkPolicyErrors(t *testing.T) {
 		{"  - {name: A, match: {type: [wifi]}, mode: fast}", `mode "fast"`},
 		{"  - {name: A, match: {type: [wifi]}, select: {Nope: hk}}", `no group "Nope"`},
 		{"  - {name: A, match: {type: [wifi]}, select: {Auto: hk}}", "only select groups"},
-		{"  - {name: A, match: {type: [wifi]}, select: {Proxy: us}}", `no member "us"`},
+		{"  - {name: A, match: {type: [wifi]}, select: {Proxy: Auto}}", `no member "Auto"`},
 		{"  - {name: A, match: {type: [wifi]}, mode: direct}\n  - {name: A, match: {type: [ethernet]}, mode: direct}", "name used twice"},
 	} {
 		p, err := Parse([]byte(policyBase + "network_policies:\n" + c.yaml + "\n"))

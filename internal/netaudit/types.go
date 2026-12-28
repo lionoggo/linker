@@ -23,6 +23,9 @@ type Resolver struct {
 	Servers   []string `json:"servers,omitempty"`
 	Interface string   `json:"interface,omitempty"`
 	Scope     string   `json:"scope"`
+	// Port is the servers' port when it is not 53 (an /etc/resolver file
+	// may set one).
+	Port int `json:"port,omitempty"`
 }
 type ServiceDNS struct {
 	Service   string   `json:"service"`

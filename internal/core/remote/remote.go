@@ -21,6 +21,8 @@ import (
 	"time"
 
 	"github.com/chenhg5/linker/internal/core"
+	"github.com/chenhg5/linker/internal/helperrev"
+	"github.com/chenhg5/linker/internal/power"
 	"github.com/chenhg5/linker/internal/procstat"
 	"github.com/chenhg5/linker/internal/version"
 )
@@ -32,6 +34,14 @@ type (
 		// Tailnet is the tailnet's identity, handed to a Helper whose core
 		// does not run it yet (core.TailnetState). Never logged.
 		Tailnet *core.TailnetState `json:",omitempty"`
+		// LANForwarding asks the Helper to turn IP forwarding on while the
+		// core runs (desktop gateway); older Helpers ignore it.
+		LANForwarding bool `json:"lan_forwarding,omitempty"`
+	}
+	// startResp answers /start: Forwarding is core.ForwardingOn, or why
+	// forwarding is not on, when it was asked for.
+	startResp struct {
+		Forwarding string `json:"forwarding,omitempty"`
 	}
 	selectReq struct{ Group, Member string }
 	// stopReq is the optional /stop body; a Helper that predates Force
@@ -41,6 +51,9 @@ type (
 		Names     []string
 		URL       string
 		TimeoutMS int64
+		// User: a test the user asked for (core.UserTest). An older
+		// helper ignores it and only records the results.
+		User bool `json:",omitempty"`
 	}
 	groupProbeReq struct {
 		Group, Dest string
@@ -62,6 +75,7 @@ type (
 		Req      core.ProbeRequest
 	}
 	totalsResp   struct{ Up, Down int64 }
+	countResp    struct{ Connections int }
 	downloadResp struct {
 		N      int64
 		TookNS int64
@@ -72,6 +86,8 @@ type (
 	infoReq  struct{ Process bool }
 	infoResp struct {
 		Name, Version string
+		Boot          string         `json:",omitempty"`
+		Sleep         power.LidState `json:"sleep,omitempty"`
 		Running       bool
 		// Protocol is independent of the application's release version.
 		Protocol int `json:",omitempty"`
@@ -87,6 +103,13 @@ type (
 		// Process is the helper process's memory and CPU time, when
 		// asked for (infoReq); helpers before it leave it out.
 		Process *procstat.Sample `json:",omitempty"`
+		// Revision is the Helper's revision (internal/helperrev): an app
+		// with another one reinstalls it. Helpers from before it say
+		// nothing, and are reinstalled.
+		Revision string `json:",omitempty"`
+		// Features are what the Helper can do (core.HelperFeatures);
+		// older ones say nothing.
+		Features []string `json:",omitempty"`
 	}
 	errResp struct {
 		Error string
@@ -114,6 +137,11 @@ const (
 	// future incompatible contract increments HelperProtocolVersion.
 	legacyHelperProtocolVersion = 1
 )
+
+// forwardingConfigCore also turns IP forwarding on or back (the Helper).
+type forwardingConfigCore interface {
+	StartForwardingContext(ctx context.Context, config []byte, forward bool) (string, error)
+}
 
 // requestConfigCore is optional. The ordinary Core interface and wire schema
 // stay unchanged; privileged wrappers can consume connection-bound context.
@@ -148,6 +176,7 @@ func Handler(c core.Core) http.Handler {
 		}
 		return s, nil
 	}
+	boot := fmt.Sprint(time.Now().UnixNano())
 	h("/info", func(r *http.Request) (any, error) {
 		var q infoReq
 		_ = dec(r, &q) // an empty or {} body: the basics
@@ -155,7 +184,11 @@ func Handler(c core.Core) http.Handler {
 		tn, tok := c.(core.TailnetCapability)
 		ula, uok := c.(core.IPv6ULACapability)
 		out := infoResp{Name: c.Name(), Version: c.Version(), Running: c.Running(), Protocol: core.HelperProtocolVersion, Linker: version.Version, NamedDNS: ok && dns.SupportsNamedDNS(),
-			Tailscale: tok && tn.SupportsTailnet(), IPv6ULA: uok && ula.SupportsIPv6ULA()}
+			Tailscale: tok && tn.SupportsTailnet(), IPv6ULA: uok && ula.SupportsIPv6ULA(),
+			Revision: helperrev.Revision, Features: core.HelperFeatures, Boot: boot}
+		if r, ok := c.(core.GatewaySleepReporter); ok {
+			out.Sleep = r.GatewaySleepState()
+		}
 		if q.Process {
 			self := procstat.Self()
 			out.Process = &self
@@ -192,7 +225,12 @@ func Handler(c core.Core) http.Handler {
 			if !ok {
 				return nil, core.ErrTailnetUnsupported
 			}
-			return struct{}{}, im.StartWithTailnetState(r.Context(), q.Config, *q.Tailnet)
+			fw, err := im.StartWithTailnetState(r.Context(), q.Config, *q.Tailnet, q.LANForwarding)
+			return startResp{Forwarding: fw}, err
+		}
+		if fc, ok := c.(forwardingConfigCore); ok {
+			fw, err := fc.StartForwardingContext(r.Context(), q.Config, q.LANForwarding)
+			return startResp{Forwarding: fw}, err
 		}
 		if contextual, ok := c.(requestConfigCore); ok {
 			return struct{}{}, contextual.StartContext(r.Context(), q.Config)
@@ -228,7 +266,11 @@ func Handler(c core.Core) http.Handler {
 		if err := dec(r, &q); err != nil {
 			return nil, err
 		}
-		return c.Test(r.Context(), q.Names, q.URL, time.Duration(q.TimeoutMS)*time.Millisecond)
+		ctx := r.Context()
+		if q.User {
+			ctx = core.UserTest(ctx)
+		}
+		return c.Test(ctx, q.Names, q.URL, time.Duration(q.TimeoutMS)*time.Millisecond)
 	})
 	h("/group-probe", func(r *http.Request) (any, error) {
 		var q groupProbeReq
@@ -255,6 +297,18 @@ func Handler(c core.Core) http.Handler {
 			return nil, err
 		}
 		return s.Connections()
+	})
+	h("/connection-count", func(*http.Request) (any, error) {
+		s, err := stats()
+		if err != nil {
+			return nil, err
+		}
+		if cc, ok := s.(core.ConnCounter); ok {
+			n, err := cc.ConnectionCount()
+			return countResp{Connections: n}, err
+		}
+		list, err := s.Connections()
+		return countResp{Connections: len(list)}, err
 	})
 	// Read-only: the helper runs this as root, so it takes nothing but a cursor.
 	h("/closed", func(r *http.Request) (any, error) {
@@ -381,6 +435,14 @@ func Handler(c core.Core) http.Handler {
 		return struct{}{}, t.TailnetLogout(r.Context())
 	})
 	tailnetHandlers(mux, h, dec, c)
+	// Read-only: how the direct DNS server's first server answers.
+	h("/dns-health", func(r *http.Request) (any, error) {
+		d, ok := c.(core.DNSHealthReporter)
+		if !ok {
+			return core.DNSHealth{}, nil
+		}
+		return d.DNSHealth()
+	})
 	h("/download", func(r *http.Request) (any, error) {
 		var q fetchReq
 		if err := dec(r, &q); err != nil {
@@ -404,6 +466,10 @@ type Client struct {
 	mu sync.Mutex
 	// pendingTailnet goes with the next Start (SetTailnetState).
 	pendingTailnet *core.TailnetState
+	// noCount: the helper is too old to count connections (cleared on Start,
+	// which follows an update of the helper).
+	noCount atomic.Bool
+	sleep   atomic.Pointer[power.LidState]
 }
 
 // Dial returns a client for the socket; it does not connect until used.
@@ -467,6 +533,33 @@ func (c *Client) quick(path string, in, out any) error {
 // LinkerVersion is the helper's Linker version ("" when it does not answer).
 func (c *Client) LinkerVersion() string { return c.info().Linker }
 
+// Restart asks a managed Linker Helper (macOS SMAppService) to restart
+// into the build now in the app bundle: it stops its core, putting the
+// network back, and exits; launchd starts it again. Refused within a
+// minute of the last restart. Helpers installed the old way do not have
+// it (errNoPath).
+func (c *Client) Restart(ctx context.Context) error { return c.call(ctx, "/restart", nil, nil) }
+
+// HelperLogs returns the ends of the Linker Helper's own logs (crash.log
+// and helper.log in its folder, root's on the disk). A Helper older than
+// this request answers core.ErrHelperTooOld: updating Linker updates it.
+func (c *Client) HelperLogs(ctx context.Context) (core.HelperLogs, error) {
+	var l core.HelperLogs
+	err := c.call(ctx, "/helper-logs", nil, &l)
+	if errors.Is(err, errNoPath) {
+		return core.HelperLogs{}, core.ErrHelperTooOld
+	}
+	return l, err
+}
+
+// HelperFeatures are what the helper can do (core.HelperFeatures); none
+// when it does not answer or is older than features.
+func (c *Client) HelperFeatures() []string { return c.info().Features }
+
+// HelperRevision is the helper's revision (internal/helperrev; "" when it
+// does not answer or is older than revisions).
+func (c *Client) HelperRevision() string { return c.info().Revision }
+
 // LinkerVersionContext bounds a lifecycle health check by its install/stop
 // deadline rather than the normal RPC timeout.
 func (c *Client) LinkerVersionContext(ctx context.Context) (string, error) {
@@ -494,6 +587,18 @@ func (c *Client) CompatibilityContext(ctx context.Context, name, version string)
 		return false, "", err
 	}
 	return compatibleInfo(i, name, version), i.Linker, nil
+}
+
+// StatusContext is what the Helper says about itself in one bounded read:
+// whether it can be used, and whether an update is due (core.HelperStatus).
+func (c *Client) StatusContext(ctx context.Context, name, version string) (core.HelperStatus, error) {
+	var i infoResp
+	if err := c.call(ctx, "/info", nil, &i); err != nil {
+		return core.HelperStatus{}, err
+	}
+	compatible := compatibleInfo(i, name, version)
+	return core.HelperStatus{Compatible: compatible, Outdated: !compatible || i.Revision != helperrev.Revision,
+		Revision: i.Revision, Linker: i.Linker}, nil
 }
 
 func compatibleInfo(i infoResp, name, version string) bool {
@@ -535,7 +640,9 @@ func (c *Client) SupportsIPv6ULAContext(ctx context.Context) (bool, error) {
 
 func (c *Client) info() infoResp {
 	var i infoResp
-	_ = c.quick("/info", nil, &i)
+	if err := c.quick("/info", nil, &i); err == nil {
+		c.sleep.Store(&i.Sleep)
+	}
 	return i
 }
 
@@ -583,23 +690,38 @@ func (c *Client) slow(path string, in, out any) error {
 
 func (c *Client) Check(config []byte) error { return c.slow("/check", startReq{Config: config}, nil) }
 
-// Start runs config in the helper. A tailnet identity handed over with
-// SetTailnetState goes with every start until one succeeds: a start that
-// failed (a busy port, retried right after a switch) must not leave the
-// retry without it, or the helper starts an older copy of the node.
+// Start runs config in the helper.
 func (c *Client) Start(config []byte) error {
+	_, err := c.start(startReq{Config: config})
+	return err
+}
+
+// StartForwarding implements core.ForwardingStarter.
+func (c *Client) StartForwarding(config []byte, forward bool) (string, error) {
+	return c.start(startReq{Config: config, LANForwarding: forward})
+}
+
+// start sends q and returns what became of IP forwarding. A tailnet
+// identity handed over with SetTailnetState goes with every start, with
+// forwarding or without, until one succeeds: a start that failed (a busy
+// port, retried right after a switch) must not leave the retry without it,
+// or the helper starts an older copy of the node.
+func (c *Client) start(q startReq) (string, error) {
+	c.noCount.Store(false)
 	c.mu.Lock()
 	st := c.pendingTailnet
 	c.mu.Unlock()
-	err := c.slow("/start", startReq{Config: config, Tailnet: st}, nil)
-	if err == nil {
-		c.mu.Lock()
-		if c.pendingTailnet == st {
-			c.pendingTailnet = nil
-		}
-		c.mu.Unlock()
+	q.Tailnet = st
+	var out startResp
+	if err := c.slow("/start", q, &out); err != nil {
+		return out.Forwarding, err
 	}
-	return err
+	c.mu.Lock()
+	if c.pendingTailnet == st {
+		c.pendingTailnet = nil
+	}
+	c.mu.Unlock()
+	return out.Forwarding, nil
 }
 
 func (c *Client) Stop() error { return c.quick("/stop", nil, nil) }
@@ -620,7 +742,7 @@ func (c *Client) Select(group, member string) error {
 
 func (c *Client) Test(ctx context.Context, names []string, url string, timeout time.Duration) ([]core.Delay, error) {
 	var d []core.Delay
-	return d, c.call(ctx, "/test", testReq{Names: names, URL: url, TimeoutMS: timeout.Milliseconds()}, &d)
+	return d, c.call(ctx, "/test", testReq{Names: names, URL: url, TimeoutMS: timeout.Milliseconds(), User: core.IsUserTest(ctx)}, &d)
 }
 
 // ProbeGroup implements core.GroupProber. A helper too old to probe says
@@ -643,6 +765,24 @@ func (c *Client) Totals() (int64, int64, error) {
 func (c *Client) Connections() ([]core.Connection, error) {
 	var cs []core.Connection
 	return cs, c.quick("/connections", nil, &cs)
+}
+
+// ConnectionCount implements core.ConnCounter. A helper too old to count
+// gets asked for the list instead, as before.
+func (c *Client) ConnectionCount() (int, error) {
+	if !c.noCount.Load() {
+		var r countResp
+		err := c.quick("/connection-count", nil, &r)
+		if err == nil {
+			return r.Connections, nil
+		}
+		if !errors.Is(err, errNoPath) {
+			return 0, err
+		}
+		c.noCount.Store(true)
+	}
+	list, err := c.Connections()
+	return len(list), err
 }
 
 // ClosedConnections implements core.History. A helper too old to keep
@@ -760,15 +900,32 @@ func (e errResp) err() error {
 	return errors.New(e.Error)
 }
 
+// DNSHealth implements core.DNSHealthReporter. A Helper from before it
+// reports nothing (no fallback known).
+func (c *Client) DNSHealth() (core.DNSHealth, error) {
+	var h core.DNSHealth
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := c.call(ctx, "/dns-health", struct{}{}, &h); err != nil {
+		if errors.Is(err, errNoPath) {
+			return core.DNSHealth{}, nil
+		}
+		return core.DNSHealth{}, err
+	}
+	return h, nil
+}
+
 var (
-	_ core.Tailnet     = (*Client)(nil)
-	_ core.DNSResolver = (*Client)(nil)
-	_ core.Core        = (*Client)(nil)
-	_ core.Stats       = (*Client)(nil)
-	_ core.History     = (*Client)(nil)
-	_ core.Fetcher     = (*Client)(nil)
-	_ core.Downloader  = (*Client)(nil)
-	_ core.Prober      = (*Client)(nil)
+	_ core.Tailnet           = (*Client)(nil)
+	_ core.ForwardingStarter = (*Client)(nil)
+	_ core.DNSHealthReporter = (*Client)(nil)
+	_ core.DNSResolver       = (*Client)(nil)
+	_ core.Core              = (*Client)(nil)
+	_ core.Stats             = (*Client)(nil)
+	_ core.History           = (*Client)(nil)
+	_ core.Fetcher           = (*Client)(nil)
+	_ core.Downloader        = (*Client)(nil)
+	_ core.Prober            = (*Client)(nil)
 )
 
 // NetworkState retrieves only the helper's own network-change journal.

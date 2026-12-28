@@ -20,9 +20,9 @@ const (
 
 // Detect picks a language from preferred language tags, most preferred
 // first: BCP 47 (zh-Hant-TW, en-US) or POSIX locales (zh_TW.UTF-8). The
-// first English or Chinese tag decides; Chinese for Taiwan, Hong Kong,
-// Macau or the Hant script is Traditional, other Chinese is Simplified.
-// Without either, English.
+// first tag in one of our languages decides; Chinese for Taiwan, Hong
+// Kong, Macau or the Hant script is Traditional, other Chinese is
+// Simplified. Without any, English.
 func Detect(tags []string) Lang {
 	for _, raw := range tags {
 		tag := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(raw), "_", "-"))

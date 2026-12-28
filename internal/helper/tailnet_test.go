@@ -132,7 +132,7 @@ func TestHelperTailnetStateHandOver(t *testing.T) {
 	}
 	id := map[string][]byte{core.TailnetStateFile: []byte(`{"_current-profile":"cDE="}`), "tka-profiles/p1/chonk": []byte("lock")}
 	cfg := []byte(`{"endpoints":[{"type":"tailscale","tag":"TAILNET"}]}`)
-	if err := f.StartWithTailnetState(context.Background(), cfg, core.TailnetState{Name: "tailnet", Generation: 3, Files: id}); err != nil {
+	if _, err := f.StartWithTailnetState(context.Background(), cfg, core.TailnetState{Name: "tailnet", Generation: 3, Files: id}, false); err != nil {
 		t.Fatal(err)
 	}
 	if f.tailnet != "tailnet" {
@@ -151,14 +151,14 @@ func TestHelperTailnetStateHandOver(t *testing.T) {
 	}
 	// Names are folder names: nothing else reaches the file system.
 	for _, bad := range []string{"", "../x", "Tailnet", "a/b", "x y"} {
-		if err := f.StartWithTailnetState(context.Background(), cfg, core.TailnetState{Name: bad, Generation: 1}); err == nil {
+		if _, err := f.StartWithTailnetState(context.Background(), cfg, core.TailnetState{Name: bad, Generation: 1}, false); err == nil {
 			t.Errorf("import %q accepted", bad)
 		}
 		if _, err := f.ExportTailnetState(bad); err == nil {
 			t.Errorf("export %q accepted", bad)
 		}
 	}
-	if err := f.StartWithTailnetState(context.Background(), cfg, core.TailnetState{Name: "tailnet", Generation: 4, Files: map[string][]byte{"../../etc/x": nil}}); err == nil {
+	if _, err := f.StartWithTailnetState(context.Background(), cfg, core.TailnetState{Name: "tailnet", Generation: 4, Files: map[string][]byte{"../../etc/x": nil}}, false); err == nil {
 		t.Fatal("a file outside the state folder was accepted")
 	}
 	if fc.started != nil {
@@ -166,7 +166,7 @@ func TestHelperTailnetStateHandOver(t *testing.T) {
 	}
 	// A config the helper refuses: nothing is written either.
 	f.beforeConfig = func([]byte) error { return errors.New("refused") }
-	if err := f.StartWithTailnetState(context.Background(), cfg, core.TailnetState{Name: "tailnet", Generation: 5}); err == nil {
+	if _, err := f.StartWithTailnetState(context.Background(), cfg, core.TailnetState{Name: "tailnet", Generation: 5}, false); err == nil {
 		t.Fatal("refused config started")
 	}
 	f.beforeConfig = nil
@@ -178,7 +178,7 @@ func TestHelperTailnetStateHandOver(t *testing.T) {
 	if err := f.StartContext(context.Background(), cfg); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.StartWithTailnetState(context.Background(), cfg, core.TailnetState{Name: "tailnet", Generation: 9}); err != nil {
+	if _, err := f.StartWithTailnetState(context.Background(), cfg, core.TailnetState{Name: "tailnet", Generation: 9}, false); err != nil {
 		t.Fatal(err)
 	}
 	if st, _ := f.ExportTailnetState("tailnet"); st.Generation != 3 || len(st.Files) != 2 {
@@ -188,7 +188,7 @@ func TestHelperTailnetStateHandOver(t *testing.T) {
 	if err := f.Stop(); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.StartWithTailnetState(context.Background(), cfg, core.TailnetState{Name: "tailnet", Generation: 10, Files: map[string][]byte{}}); err != nil {
+	if _, err := f.StartWithTailnetState(context.Background(), cfg, core.TailnetState{Name: "tailnet", Generation: 10, Files: map[string][]byte{}}, false); err != nil {
 		t.Fatal(err)
 	}
 	if st, _ := f.ExportTailnetState("tailnet"); st.Generation != 10 || len(st.Files) != 0 {

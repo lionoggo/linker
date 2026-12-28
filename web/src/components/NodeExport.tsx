@@ -4,6 +4,7 @@ import { QRCodeSVG } from "qrcode.react";
 import { api, LinkerError, type NodeExport, type NodeShare } from "../api";
 import { useT } from "../i18n";
 import { Modal, Segmented, Switch, useToast } from "./ui";
+import { useSaveFile } from "./useSaveFile";
 
 // SecretsSwitch turns secrets on only after a second, explicit step: the
 // switch opens a warning with its own confirm button.
@@ -144,16 +145,10 @@ export function ExportDialog({ onClose }: { onClose: () => void }) {
     setRes(undefined);
     api.exportNodes(format, secrets).then(setRes, toast.fail);
   }, [format, secrets]); // eslint-disable-line react-hooks/exhaustive-deps
+  const saveFile = useSaveFile();
   const download = () => {
     if (!res) return;
-    const url = URL.createObjectURL(new Blob([res.content], { type: format === "singbox" ? "application/json" : "text/plain" }));
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = res.filename;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    saveFile(res.filename, new Blob([res.content], { type: format === "singbox" ? "application/json" : "text/plain" })).catch(toast.fail);
   };
   const subs = res?.from_subscription ?? [];
   return (

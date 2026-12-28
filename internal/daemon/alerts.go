@@ -15,6 +15,7 @@ const alertEvery = 15 * time.Second
 type alertWatch struct {
 	helperSeen bool              // the helper was checked while enhanced mode was on
 	helperOK   bool              // and it answered
+	staleNoted bool              // the event about an outdated Helper was written
 	now        map[string]string // url-test group -> its member
 }
 
@@ -35,14 +36,26 @@ func (s *Service) WatchAlerts(ctx context.Context) {
 }
 
 func (s *Service) checkAlerts() {
+	// Ask the core and Linker Helper before taking s.mu for long: each can
+	// be a call to the helper (see Status).
+	running := s.core.Running()
+	s.mu.Lock()
+	tun := s.prof.TUN
+	s.mu.Unlock()
+	var helper string
+	var update bool
+	if running && tun {
+		helper, update = s.helperStatus()
+	}
+	groups, groupsErr := s.liveGroups(running)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !s.core.Running() {
+	if !running {
 		s.alerts = alertWatch{}
 		return
 	}
-	if s.prof.TUN {
-		st := s.helperState()
+	if tun {
+		st := helper
 		ok := st == "ready" || st == "outdated"
 		switch {
 		case st == "":
@@ -53,11 +66,14 @@ func (s *Service) checkAlerts() {
 			s.event("start", "the Linker Helper answers again")
 		}
 		s.alerts.helperSeen, s.alerts.helperOK = st != "", ok
+		if helperStale(true, true, update) && !s.alerts.staleNoted {
+			s.alerts.staleNoted = true
+			s.event("start", "the Linker Helper's code differs from this Linker's (another Helper revision): this version's changes to it are not active until it is updated (the app's Update button, or `linker helper update`); Linker connects again by itself afterwards")
+		}
 	} else {
 		s.alerts.helperSeen = false
 	}
-	groups, err := s.core.Groups()
-	if err != nil {
+	if groupsErr != nil {
 		return
 	}
 	now := map[string]string{}

@@ -96,6 +96,7 @@ func TestUsageSeriesDevicesUseNames(t *testing.T) {
 func TestUsageLimitsAndFileSize(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "stats.json")
 	var u usageLog
+	u.noLocals = true // isolated bucket compatibility, independent of the host LAN IP
 	u.load(path)
 	now := time.Now()
 	// The worst case: every day of the retention full of long, distinct names.
@@ -150,7 +151,10 @@ func TestUsageOldFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	var u usageLog
+	u.noLocals = true // isolated bucket compatibility, independent of the host LAN IP
 	u.load(path)
+	// This fixture tests file compatibility, not physical host addresses.
+	u.noLocals = true
 	if s := u.series(time.Now(), "app", "7d", 10, nil); s.Down != 2 || len(s.Items) != 1 {
 		t.Fatalf("old file: %+v", s)
 	}

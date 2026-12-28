@@ -2,11 +2,13 @@ package daemon
 
 import (
 	"net"
+	"os"
 	"regexp"
 	"strconv"
 	"strings"
 
 	"github.com/chenhg5/linker/internal/api"
+	"github.com/chenhg5/linker/internal/portowner"
 	"github.com/chenhg5/linker/internal/profile"
 )
 
@@ -36,6 +38,36 @@ func portIssue(msg string, p *profile.Profile) *api.StartIssue {
 		return &api.StartIssue{Reason: "port_in_use", Listen: addr}
 	}
 	return &api.StartIssue{Reason: "port_in_use", Setting: setting, Listen: addr, FreeListen: freeNear(addr, p)}
+}
+
+// namePortHolder says which program listens on the busy address, where
+// the system tells.
+func (s *Service) namePortHolder(issue *api.StartIssue) {
+	_, p, err := net.SplitHostPort(issue.Listen)
+	if err != nil {
+		return
+	}
+	port, err := strconv.Atoi(p)
+	if err != nil {
+		return
+	}
+	o, ok := portowner.Listening(port)
+	if !ok {
+		return
+	}
+	issue.HolderPID, issue.HolderName = o.PID, o.Name()
+	self := s.appExe
+	if self == "" {
+		self, _ = os.Executable()
+	}
+	issue.HolderLinker = o.PID != os.Getpid() && o.Exe != "" && sameFile(o.Exe, self)
+}
+
+// sameFile: two paths name the same file.
+func sameFile(a, b string) bool {
+	fa, err1 := os.Stat(a)
+	fb, err2 := os.Stat(b)
+	return err1 == nil && err2 == nil && os.SameFile(fa, fb)
 }
 
 // freeNear returns the first address after addr (same host, up to 50 ports
@@ -68,6 +100,11 @@ func freeNear(addr string, p *profile.Profile) string {
 func linkerPort(p *profile.Profile, port string) bool {
 	for _, l := range listenSettings(p) {
 		if _, lp, err := net.SplitHostPort(l[1]); err == nil && lp == port {
+			return true
+		}
+	}
+	for _, l := range p.Listeners {
+		if _, lp, err := net.SplitHostPort(l.Listen); err == nil && lp == port {
 			return true
 		}
 	}

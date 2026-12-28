@@ -1,0 +1,23 @@
+{
+  "requests": [
+    {"id": "1", "host": "www.google.com", "app": "Google Chrome", "rule": "DOMAIN-SUFFIX,google.com", "chain": ["Proxy", "hk-01"]},
+    {"id": "2", "host": "api.github.com", "app": "Google Chrome", "rule": "MATCH", "chain": ["Proxy", "jp-01"]},
+    {"id": "3", "host": "github.com", "app": "Git", "rule": "MATCH", "chain": ["DIRECT"]},
+    {"id": "4", "host": "", "dest_ip": "1.1.1.1", "app": "curl", "rule": "IP-CIDR,1.1.1.0/24", "chain": ["DIRECT"]},
+    {"id": "5", "host": "ads.example", "app": "Safari", "rule": "RULE-SET,ads", "chain": ["REJECT"]}
+  ],
+  "cases": [
+    {"q": "", "want": ["1", "2", "3", "4", "5"]},
+    {"q": "github", "want": ["2", "3"]},
+    {"q": "GitHub chrome", "want": ["2"]},
+    {"q": "-google", "want": ["3", "4", "5"]},
+    {"q": "github -chrome", "want": ["3"]},
+    {"q": "\"google chrome\"", "want": ["1", "2"]},
+    {"q": "-\"google chrome\"", "want": ["3", "4", "5"]},
+    {"q": "1.1.1", "want": ["4"]},
+    {"q": "direct -git", "want": ["4"]},
+    {"q": "hk-01", "want": ["1"]},
+    {"q": "  -  \"\"  ", "want": ["1", "2", "3", "4", "5"]},
+    {"q": "\"unclosed phrase", "want": []}
+  ]
+}

@@ -1,0 +1,60 @@
+name: Linker issue watch
+
+on:
+  issues:
+    types: [opened, reopened]
+  issue_comment:
+    types: [created]
+  workflow_dispatch:
+    inputs:
+      test_notification:
+        description: Send one explicit test task to the Linker lead
+        type: boolean
+        default: false
+  pull_request:
+    paths:
+      - .github/workflows/issue-watch.yml
+      - scripts/issue-watch/**
+      - docs/issue-watch.md
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Test filtering, batching, receipts and credential handling
+        run: python3 -m unittest discover -s scripts/issue-watch -p 'test_*.py' -v
+
+  notify:
+    needs: test
+    if: >-
+      github.repository == 'chenhg5/linker' &&
+      (github.event_name == 'issues' || github.event_name == 'issue_comment' ||
+      (github.event_name == 'workflow_dispatch' && inputs.test_notification))
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      # Issue data is read from GITHUB_EVENT_PATH, never interpolated into shell code.
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - name: Notify only for qualifying activity
+        env:
+          LINKER_ISSUE_WEBHOOK_URL: ${{ secrets.LINKER_ISSUE_WEBHOOK_URL }}
+          LINKER_ISSUE_WEBHOOK_SECRET: ${{ secrets.LINKER_ISSUE_WEBHOOK_SECRET }}
+        # Until the owner adds both secrets (docs/issue-watch.md, Owner setup)
+        # there is nowhere to send to: say so as a warning instead of failing
+        # every issue run. Only whether they are empty is checked, never shown.
+        run: |
+          if [ -z "$LINKER_ISSUE_WEBHOOK_URL" ] || [ -z "$LINKER_ISSUE_WEBHOOK_SECRET" ]; then
+            echo "::warning title=Issue watch is not set up::The repository secrets LINKER_ISSUE_WEBHOOK_URL and LINKER_ISSUE_WEBHOOK_SECRET are not set, so no task was sent. See docs/issue-watch.md (Owner setup)."
+            exit 0
+          fi
+          python3 scripts/issue-watch/watch.py

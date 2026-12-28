@@ -138,6 +138,16 @@ func Export(items []Item, format string, secrets bool) (*Result, error) {
 		res.Filename = "linker-nodes.json"
 		outbounds, endpoints := []any{}, []any{}
 		for i, n := range nodes {
+			if n.Transport != nil && n.Transport.Type == "xhttp" {
+				res.Skipped = append(res.Skipped, Skipped{Name: n.Name, Reason: "sing-box has no xhttp transport", Code: SkipUnsupported})
+				continue
+			}
+			if n.WireGuard != nil && !n.WireGuard.Amnezia.Plain() {
+				// Linker's own endpoint type: no other sing-box reads it.
+				res.Skipped = append(res.Skipped, Skipped{Name: n.Name, Code: SkipUnsupported,
+					Reason: "sing-box has no AmneziaWG; export the line as Clash (mihomo) instead"})
+				continue
+			}
 			nc, err := compile.NodeConfig(n)
 			if err != nil {
 				res.Skipped = append(res.Skipped, Skipped{Name: n.Name, Reason: err.Error(), Code: SkipUnsupported})

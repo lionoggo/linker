@@ -6,8 +6,8 @@
 # LAN keeps DNS even when procd gives up restarting Linker.
 #
 # Environment (from the init script): LINKER_HOME_DIR, LINKER_LAN_DNS (0/1),
-# LINKER_DNS_SERVER (dnsmasq server= value), LINKER_WEB (lan, off or
-# host:port) and LINKER_WEB_PORT (for lan).
+# LINKER_DNS_SERVER (dnsmasq server= value), LINKER_WEB (lan, all, off,
+# address:port or interface:port) and LINKER_WEB_PORT (for lan and all).
 PROG=/usr/bin/linker
 HOME_DIR=${LINKER_HOME_DIR:-/etc/linker}
 DNS_CONF=linker.conf
@@ -31,17 +31,100 @@ dns_off() {
 	return 0
 }
 
-# web_addr: where the web page is served, or nothing. "lan" is the device
-# of OpenWrt's "lan" network (br-lan): the daemon listens on its address,
-# once it has one.
-web_addr() {
+# net_device: the device of OpenWrt network $1 (br-lan, eth1, eth0.2), or
+# nothing. While netifd has not brought it up (a boot, the network
+# restarting), from UCI: its device, or for an older config its bridge or
+# first ifname.
+net_device() {
 	local dev
+	network_get_device dev "$1"
+	[ -n "$dev" ] || dev=$(uci -q get "network.$1.device")
+	if [ -z "$dev" ] && [ "$(uci -q get "network.$1")" = interface ]; then
+		if [ "$(uci -q get "network.$1.type")" = bridge ]; then
+			dev=br-$1
+		else
+			set -- $(uci -q get "network.$1.ifname")
+			dev=$1
+		fi
+	fi
+	echo "$dev"
+}
+
+# zone_networks: the networks of firewall zone $1 (by its name).
+zone_networks() {
+	local want=$1 found=
+	zone_cb() {
+		local name net
+		config_get name "$1" name
+		[ "$name" = "$want" ] || return 0
+		config_get net "$1" network
+		found="$found $net"
+	}
+	config_load firewall
+	config_foreach zone_cb zone
+	echo $found
+}
+
+# private_device: a device with one of the router's own private IPv4
+# addresses that is not the WAN's (the zone "wan" networks, the default
+# route), nor a VPN or a container network: on a router whose LAN is
+# neither a "lan" network nor in a "lan" zone.
+private_device() {
+	local wan= n d dev a
+	for n in $(zone_networks wan) wan wan6; do
+		d=$(net_device "$n")
+		[ -n "$d" ] && wan="$wan $d"
+	done
+	wan="$wan $(ip -4 route show default 2> /dev/null | sed -n 's/.* dev \([^ ]*\).*/\1/p')"
+	ip -4 -o addr show 2> /dev/null | while read -r _ dev _ a _; do
+		case "$a" in 10.* | 192.168.* | 172.1[6-9].* | 172.2[0-9].* | 172.3[01].*) ;; *) continue ;; esac
+		case " $wan " in *" $dev "*) continue ;; esac
+		case "$dev" in docker* | veth* | br-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]) continue ;; esac
+		# Ethernet-like only (1): not WireGuard, a tun (65534) or loopback.
+		[ "$(cat "/sys/class/net/$dev/type" 2> /dev/null)" = 1 ] || continue
+		echo "$dev"
+		break
+	done
+}
+
+# lan_device: the LAN's device for "option web lan": the "lan" network's,
+# else the first of the "lan" firewall zone's networks that has one, else
+# a private address's (private_device). Says on stderr which it took when
+# not the "lan" network's. Nothing when none: no LAN to serve the page on.
+lan_device() {
+	local dev n
+	dev=$(net_device lan)
+	[ -n "$dev" ] && { echo "$dev"; return; }
+	for n in $(zone_networks lan); do
+		dev=$(net_device "$n")
+		[ -n "$dev" ] || continue
+		echo "linker: no \"lan\" network; web page on $dev (network $n, in firewall zone lan)" >&2
+		echo "$dev"
+		return
+	done
+	dev=$(private_device)
+	[ -n "$dev" ] && echo "linker: no \"lan\" network or firewall zone; web page on $dev (a private address, not the WAN's)" >&2
+	echo "$dev"
+}
+
+# web_addr: where the web page is served, or nothing. "lan" is the LAN's
+# device (lan_device: br-lan, or eth0 on a one-port x86 box): the daemon
+# listens on each of its addresses, follows them as they change, and waits
+# while it has none. "all" is every address of the router.
+web_addr() {
+	local dev port=${LINKER_WEB_PORT:-9099}
 	case "${LINKER_WEB:-lan}" in
 	off | 0 | "") return 0 ;;
+	all) echo ":$port" ;;
 	lan)
+		. /lib/functions.sh
 		. /lib/functions/network.sh
-		network_get_device dev lan
-		echo "${dev:-br-lan}:${LINKER_WEB_PORT:-9099}"
+		dev=$(lan_device)
+		if [ -n "$dev" ]; then
+			echo "$dev:$port"
+		else
+			echo "linker: web page off: no LAN found (no \"lan\" network or firewall zone). Serve it with: uci set linker.main.web='<interface>:$port' (or '<address>:$port', or 'all' for every address); uci commit linker; /etc/init.d/linker restart" >&2
+		fi
 		;;
 	*) echo "$LINKER_WEB" ;;
 	esac

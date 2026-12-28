@@ -10,7 +10,6 @@ import (
 
 	"github.com/chenhg5/linker/internal/api"
 	"github.com/chenhg5/linker/internal/daemon"
-	"github.com/chenhg5/linker/internal/i18n"
 	"github.com/chenhg5/linker/internal/notify"
 )
 
@@ -25,7 +24,6 @@ type notifier struct {
 	svc   *daemon.Service
 	ns    *notifications.NotificationService
 	front func() bool // the window shows and has the focus
-	lang  i18n.Lang
 
 	mu    sync.Mutex
 	since int64
@@ -36,7 +34,7 @@ type notifier struct {
 var appNotifier *notifier
 
 func newNotifier(ns *notifications.NotificationService, svc *daemon.Service, front func() bool, show func(page string)) *notifier {
-	n := &notifier{svc: svc, ns: ns, front: front, lang: systemLang()}
+	n := &notifier{svc: svc, ns: ns, front: front}
 	// Only what happens from now on.
 	for _, x := range svc.Notifications(0).Recent {
 		n.since = x.ID
@@ -79,7 +77,7 @@ func (n *notifier) send(x api.Notification) {
 	if !n.permitted(false) {
 		return
 	}
-	title, body := notify.Text(x, n.lang)
+	title, body := notify.Text(x, appLang())
 	_ = n.ns.SendNotification(notifications.NotificationOptions{
 		ID:       fmt.Sprintf("linker-%d", x.ID),
 		Title:    title,

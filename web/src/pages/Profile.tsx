@@ -1,15 +1,26 @@
-import { changeText } from "../errors";
+import { changeText, errorText } from "../errors";
 import { useEffect, useState } from "react";
-import { AlertTriangle, Check, Eye, EyeOff, RotateCcw, Save } from "lucide-react";
-import { api } from "../api";
+import { AlertTriangle, Check, CheckCircle2, Eye, EyeOff, RotateCcw, Save, X, XCircle } from "lucide-react";
+import { api, LinkerError } from "../api";
 import { useApp } from "../state";
 import { useT } from "../i18n";
-import { PageHeader, useToast, PageLoad } from "../components/ui";
+import { PageHeader, PageLoad, WarningGroups, errorMessage } from "../components/ui";
+
+// Result is what the last Check or Save said. It stays above the editor
+// until the next one (or until closed), with its warnings grouped by
+// kind, so many warnings cannot push it out of sight as toasts did (#293).
+interface Result {
+  ok: boolean;
+  dry: boolean;
+  text: string;
+  hint?: string;
+  warnings: string[];
+}
 
 export default function Profile() {
   const { refresh } = useApp();
-  const toast = useToast();
   const { t } = useT();
+  const [result, setResult] = useState<Result>();
   const [yaml, setYAML] = useState("");
   const [orig, setOrig] = useState("");
   const [rev, setRev] = useState("");
@@ -36,20 +47,22 @@ export default function Profile() {
   }, []);
   const dirty = yaml !== orig;
   const save = async (dry: boolean) => {
+    setResult(undefined);
     try {
       const ch = await api.putProfile(yaml, rev, dry);
-      toast.ok(
-        dry
-          ? t("prof.valid")
-          : changeText(ch, t) + (ch.reloaded ? ` · ${t("prof.reloaded")}` : ""),
-      );
-      ch.warnings?.forEach((w) => toast.fail(w));
+      setResult({
+        ok: true,
+        dry,
+        text: dry ? t("prof.valid") : changeText(ch, t) + (ch.reloaded ? ` · ${t("prof.reloaded")}` : ""),
+        warnings: ch.warnings ?? [],
+      });
       if (!dry) {
         await load();
         refresh();
       }
     } catch (e) {
-      toast.fail(e);
+      const h = e instanceof LinkerError ? errorText(e.body, t) : undefined;
+      setResult({ ok: false, dry, text: h?.text ?? errorMessage(e, t), hint: h?.hint, warnings: [] });
     }
   };
   return (
@@ -113,8 +126,9 @@ export default function Profile() {
           </div>
         )}
         {rev && !secrets && <p className="text-[12px] text-muted">{t("prof.secretsHidden")}</p>}
+        {result && <ResultBar result={result} onClose={() => setResult(undefined)} />}
         {!rev ? (
-          <PageLoad error={loadError} onRetry={() => load()} />
+          <PageLoad shape="rows" error={loadError} onRetry={() => load()} />
         ) : (
           <textarea
             spellCheck={false}
@@ -126,5 +140,32 @@ export default function Profile() {
         )}
       </div>
     </>
+  );
+}
+
+function ResultBar({ result, onClose }: { result: Result; onClose: () => void }) {
+  const { t } = useT();
+  const title = result.ok ? (result.dry ? t("prof.resultValid") : t("prof.resultSaved")) : result.dry ? t("prof.resultInvalid") : t("prof.resultFailed");
+  return (
+    <div
+      role={result.ok ? "status" : "alert"}
+      aria-label={title}
+      data-result={result.ok ? "ok" : "error"}
+      className={`rounded-lg border p-3 text-[12px] ${result.ok ? "border-good/40 bg-good/10" : "border-bad/40 bg-bad/10"}`}
+    >
+      <div className="flex items-start gap-2">
+        {result.ok ? <CheckCircle2 size={15} className="mt-0.5 shrink-0 text-good" /> : <XCircle size={15} className="mt-0.5 shrink-0 text-bad" />}
+        <div className="min-w-0 flex-1 space-y-1">
+          <p className="break-words">
+            <span className={`font-medium ${result.ok ? "" : "text-bad"}`}>{title}</span> · {result.text}
+          </p>
+          {result.hint && <p className="text-muted">{result.hint}</p>}
+          {result.warnings.length > 0 && <WarningGroups warnings={result.warnings} />}
+        </div>
+        <button className="-me-1 shrink-0 rounded p-0.5 text-muted hover:bg-fg/10" aria-label={t("toast.close")} onClick={onClose}>
+          <X size={13} />
+        </button>
+      </div>
+    </div>
   );
 }

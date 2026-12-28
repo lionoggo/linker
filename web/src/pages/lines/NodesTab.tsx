@@ -1,25 +1,31 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ClipboardPaste, Crosshair, Download, Layers, Link2, Loader2, Pencil, Plus, RefreshCw, Rss, Server, Share2, SlidersHorizontal, Trash2 } from "lucide-react";
-import { api, type NodeInfo, type Subscription, type SubscriptionUsage } from "../../api";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { ClipboardPaste, Crosshair, Download, Layers, Link2, Loader2, Pencil, Plus, QrCode, RefreshCw, Rss, Server, Share2, SlidersHorizontal, Sparkles, Trash2 } from "lucide-react";
+import { api, type Change, type Subscription, type SubscriptionUsage } from "../../api";
 import { useApp } from "../../state";
 import { useT, type T } from "../../i18n";
 import { changeText, delayFailure, reasonText } from "../../errors";
 import { countryName, placeOf } from "../../region";
-import { autoMember, exitPath, mainGroup } from "../../simple";
-import { ago, Modal, PageHeader, Segmented, Switch, usePoll, useToast } from "../../components/ui";
-import { ActiveFilters, count, currentBar, currentTint, CurrentTag, DelayCell, FilterChips, FilterPopover, FilterSection, FilterSummary, popoverClass, SearchToggle, useDebounced, usePopover, useStored } from "../../components/filters";
+import { autoMember, exitPath, lostMainGroup, mainGroup } from "../../simple";
+import { ago, delayStale, Modal, PageHeader, ReasonButton, Segmented, Switch, usePoll, useToast } from "../../components/ui";
+import { subsChanged } from "../../subs";
+import { ActiveFilters, count, currentBar, currentTint, CurrentTag, DelayCell, DismissButton, FilterChips, FilterPopover, FilterSection, FilterSummary, popoverClass, SearchToggle, useDebounced, useDismissed, usePopover, useStored } from "../../components/filters";
 import { Flag } from "../../components/Flag";
+import { MiddleCut } from "../../components/MiddleCut";
 import { AddSubscriptionDialog, ImportDialog } from "../../components/dialogs";
 import { alertText, PlanBar, planText } from "../../components/SubPlan";
 import { bytes } from "../../format";
 import { SubscriptionEditor } from "../../components/SubscriptionEditor";
-import { EditOverride, nodeMarks, OverrideMark, OverridesDialog, OverridesLink, SCOPE_ALL, subScope } from "../../components/Overrides";
+import { EditOverride, nodeMarks, OverrideMark, OverridesDialog, OverridesLink, SCOPE_ALL, subScope, useUndoToast } from "../../components/Overrides";
 import { ExportDialog, ShareDialog } from "../../components/NodeExport";
 import { CheckButton, ServiceTags, UnlockNotes, useUnlock, works } from "../../components/Unlock";
+import { SubscriptionQR } from "../../components/SubscriptionQR";
+import { copyText } from "../../clipboard";
 import { MenuButton, MenuItem, menuSep } from "./Menu";
+import { duplicateCopies, hiddenCopies, MANUAL, offersAuto, offReturns } from "./nodes";
+import { DedupeLines, DeleteLines, DeleteSubscription } from "./RemoveDialogs";
+import { ViaDialog } from "./ViaDialog";
 
 const ALL = "all";
-const MANUAL = "profile";
 const UNKNOWN = "?";
 
 type Row = {
@@ -35,6 +41,7 @@ type Row = {
   sourceLabel: string;
   off: boolean; // its source is not in use
   outside: boolean; // not a choice of the main group
+  own: boolean; // added by hand, so it can be deleted here
   text: string;
 };
 
@@ -59,7 +66,7 @@ export default function NodesTab({ tabs }: { tabs: ReactNode }) {
   const ovr = usePoll(api.overrides, 30000);
   const nodes = nodesPoll.data?.nodes;
   const subs = subsPoll.data;
-  const reloadAll = () => (nodesPoll.reload(), subsPoll.reload(), refresh());
+  const reloadAll = () => (nodesPoll.reload(), subsPoll.reload(), refresh(), subsChanged());
 
   const [dialog, setDialog] = useState<"import" | "sub" | "export">();
   const [subURL, setSubURL] = useState("");
@@ -70,6 +77,12 @@ export default function NodesTab({ tabs }: { tabs: ReactNode }) {
   const [viaFor, setViaFor] = useState<string>();
   const [renaming, setRenaming] = useState<string>();
   const [updating, setUpdating] = useState<string>();
+  const [qr, setQR] = useState<string>();
+  const [removing, setRemoving] = useState<Subscription>();
+  const [deleting, setDeleting] = useState<string[]>();
+  const [deduping, setDeduping] = useState(false);
+  const undoLines = useUndoToast(reloadAll);
+  const undoSub = useUndoToast(reloadAll, { hint: t("subdel.undoHint"), failed: t("subdel.undoFailed") });
   // The source being turned on or off and the state asked for. Turning
   // one restarts the core, which can take seconds (enhanced mode): the
   // switch shows the new state with a spinner meanwhile, and every source
@@ -104,12 +117,24 @@ export default function NodesTab({ tabs }: { tabs: ReactNode }) {
   // (left out of the main group, still shown so they can come back).
   const groupNames = useMemo(() => new Set((status?.groups ?? []).map((g) => g.name)), [status?.groups]);
   const inMain = useMemo(() => new Set((group?.members ?? []).filter((m) => !groupNames.has(m))), [group?.members, groupNames]);
+  // What the main group uses: the line picked, or the one Automatic or a
+  // nested group goes out from.
+  const { exit } = exitPath(status);
+  const selected = group?.selected;
+  const current = exit && exit !== "DIRECT" && exit !== "REJECT" ? exit : undefined;
+  // Lines added by hand that a subscription also serves: listed once,
+  // under the subscription. Not while either source is turned off.
+  const onKey = JSON.stringify([...onIds]);
+  const copies = useMemo(() => duplicateCopies(nodes ?? [], (src) => onIds.size === 0 || onIds.has(src)), [nodes, onKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  const hidden = useMemo(() => hiddenCopies(copies, inMain, [selected, current]), [copies, inMain, selected, current]);
   const all = useMemo<Row[]>(
     () =>
       (nodes ?? [])
+        .filter((n) => !hidden.has(n.name))
         .map((n) => {
           const p = placeOf(n.name, lang, regions[n.name]?.country, regions[n.name]?.city);
-          const src = n.source.startsWith("subscription:") ? n.source : MANUAL;
+          const folded = !!n.same_as && hidden.has(n.same_as);
+          const src = folded ? subScope(n.same_as_subscription!) : n.source.startsWith("subscription:") ? n.source : MANUAL;
           const nick = nicks[n.name];
           return {
             name: n.name,
@@ -123,12 +148,13 @@ export default function NodesTab({ tabs }: { tabs: ReactNode }) {
             // Neither in the main group nor of a source turned off: used by
             // other groups only (shown so it can be shared, chained or fixed).
             outside: !inMain.has(n.name) && !(!onIds.has(src) && onIds.size > 0),
+            own: n.source === MANUAL && !n.added_by && !folded,
             text: `${n.name} ${nick ?? ""} ${p.place} ${p.label} ${regions[n.name]?.ip ?? ""}`.toLowerCase(),
           };
         }),
     // nicks and the sets are new objects each poll; their content is what matters.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [nodes, inMain, lang, regions, JSON.stringify(nicks), JSON.stringify([...onIds]), t],
+    [nodes, hidden, inMain, lang, regions, JSON.stringify(nicks), onKey, t],
   );
   const nodeMap = useMemo(() => new Map((nodes ?? []).map((n) => [n.name, n])), [nodes]);
 
@@ -189,26 +215,74 @@ export default function NodesTab({ tabs }: { tabs: ReactNode }) {
     }
     return [...m.entries()].sort((a, b) => (a[0] === UNKNOWN ? 1 : 0) - (b[0] === UNKNOWN ? 1 : 0) || b[1].rows.length - a[1].rows.length);
   }, [rows]);
-  // What the main group uses: the line picked, or the one Automatic or a
-  // nested group goes out from.
   // Groups in the main group other than Automatic (a region group, say, in
   // a Clash configuration): choices of their own, above the lines.
   const subGroups = (group?.members ?? []).filter((m) => m !== auto && groupNames.has(m));
-  const { exit } = exitPath(status);
-  const selected = group?.selected;
-  const current = exit && exit !== "DIRECT" && exit !== "REJECT" ? exit : undefined;
   const tagFor = (name: string) => (name !== current ? undefined : selected === name ? t("loc.current") : selected === auto ? t("loc.autoUsing") : t("loc.exitNow"));
 
-  const choose = async (r: Row) => {
+  // The latest status, for what runs after a click (Undo, a toast's button).
+  const latest = useRef(status);
+  latest.current = status;
+  const placeName = (x: string) => {
+    if (x === "DIRECT") return t("pol.viaDirect");
+    if (x === autoMember(latest.current)) return t("home.auto");
+    if (latest.current?.groups?.some((g) => g.name === x)) return x;
+    const p = placeOf(x, lang, regions[x]?.country, regions[x]?.city);
+    return `${p.place} · ${latest.current?.nicknames?.[x] || p.label}`;
+  };
+  const pick = async (m: string) => {
+    const g = mainGroup(latest.current);
+    if (!g || g.selected === m) return;
+    const { name, selected: before, members: had } = g;
+    // Undo goes back to the choice before, unless the group has moved on
+    // since (here, in the menu bar, by another client): then that stands.
+    const undo = async () => {
+      try {
+        const now = (await api.status()).groups?.find((x) => x.name === name)?.selected;
+        if (now !== m) return toast.info(t("loc.undoStale"));
+        await api.select(name, before);
+        toast.ok(t("loc.undone", { place: placeName(before) }), { about: "line" });
+      } catch (e) {
+        toast.fail(e);
+      } finally {
+        refresh();
+      }
+    };
+    try {
+      await api.select(name, m);
+      refresh();
+      toast.ok(t("loc.switched", { place: placeName(m) }), {
+        about: "line",
+        action: before && had.includes(before) ? { label: t("ovr.undo"), run: undo } : undefined,
+      });
+    } catch (e) {
+      toast.fail(e);
+    }
+  };
+  const choose = (r: Row) => {
     if (!group || group.selected === r.name) return;
     if (r.off) return toast.fail(t("ln.offPick", { name: r.sourceLabel }));
     if (r.outside) return toast.fail(t("ln.outsidePick"));
+    void pick(r.name);
+  };
+  // A main group without an automatic member can get one. So does a
+  // profile whose main group was made automatic itself, which left no line
+  // to choose here: the same request brings the choices back.
+  const lost = lostMainGroup(status);
+  const offerAuto = offersAuto(group, status?.groups ?? []);
+  const [autoClosed, closeAuto] = useDismissed("linker.loc.autoClosed", offerAuto && group ? [group.name] : []);
+  const [addingAuto, setAddingAuto] = useState(false);
+  const addAuto = async () => {
+    setAddingAuto(true);
     try {
-      await api.select(group.name, r.name);
+      const ch = await api.addAutoGroup(t("loc.autoName"));
       refresh();
-      toast.ok(t("loc.switched", { place: `${r.place} · ${r.nick || r.label}` }));
+      const name = ch.summary_args?.name;
+      toast.ok(changeText(ch, t), lost || !name ? undefined : { hint: t("ln.autoAddedHint"), about: "line", action: { label: t("ln.autoUse"), run: () => void pick(name) } });
     } catch (e) {
       toast.fail(e);
+    } finally {
+      setAddingAuto(false);
     }
   };
   const setOn = async (id: string, on: boolean) => {
@@ -236,19 +310,27 @@ export default function NodesTab({ tabs }: { tabs: ReactNode }) {
       reloadAll();
     }
   };
-  const removeSub = async (name: string) => {
-    try {
-      toast.ok(changeText(await api.removeSubscription(name), t));
-      if (browsing === subScope(name)) browse(ALL);
-      reloadAll();
-    } catch (e) {
-      toast.fail(e);
-    }
+  // Every removal asked first (RemoveDialogs); this says what it did,
+  // with Undo.
+  const removedSub = (name: string, ch: Change) => {
+    setRemoving(undefined);
+    if (browsing === subScope(name)) browse(ALL);
+    reloadAll();
+    void undoSub(ch);
   };
-  const removeLine = async (name: string) => {
+  const removedLines = (ch: Change) => {
+    setDeleting(undefined);
+    setDeduping(false);
+    reloadAll();
+    void undoLines(ch);
+  };
+  // The address holds an access token: it is read on the click, straight
+  // onto the clipboard. copyText takes the request itself, as WebKit
+  // refuses a clipboard write after an await.
+  const copyLink = async (name: string) => {
     try {
-      toast.ok(changeText(await api.removeNodes([name]), t));
-      reloadAll();
+      if (!(await copyText(api.subscriptionURL(name)))) throw new Error(t("sub.copyFailed"));
+      toast.ok(t("sub.linkCopied"));
     } catch (e) {
       toast.fail(e);
     }
@@ -256,6 +338,28 @@ export default function NodesTab({ tabs }: { tabs: ReactNode }) {
 
   // Show the current line: clear what hides it, unfold, scroll, flash.
   const listRef = useRef<HTMLDivElement>(null);
+  // The filter row stays at the top while the lines scroll under it;
+  // stuck draws the line that sets it apart from them.
+  const barRef = useRef<HTMLDivElement>(null);
+  const [stuck, setStuck] = useState(false);
+  const onListScroll = () => {
+    const list = listRef.current;
+    const bar = barRef.current;
+    setStuck(!!list && !!bar && list.scrollTop > 0 && bar.getBoundingClientRect().top <= list.getBoundingClientRect().top + 1);
+  };
+  // Filtering or reordering from the pinned row shows the new list from its
+  // start, not from the middle.
+  const listed = [regionOn, browsing, worksOn, needle, sort].join("\n");
+  const listedBefore = useRef(listed);
+  useLayoutEffect(() => {
+    if (listedBefore.current === listed) return;
+    listedBefore.current = listed;
+    const list = listRef.current;
+    const above = barRef.current?.previousElementSibling;
+    if (!stuck || !list || !above) return;
+    // 12px: the row's own margin, so it stops right at the top.
+    list.scrollTop += above.getBoundingClientRect().bottom - list.getBoundingClientRect().top + 12;
+  }, [listed]); // eslint-disable-line react-hooks/exhaustive-deps
   const [flash, setFlash] = useState<string>();
   const locate = (first = false) => {
     if (!current) return;
@@ -305,6 +409,19 @@ export default function NodesTab({ tabs }: { tabs: ReactNode }) {
   const unlockShown = !!unlockResults && Object.keys(unlockResults).length > 0;
   const testNames = rows.filter((r) => !r.off).map((r) => r.name);
   const inUse = (r: Row) => !r.off && !r.outside;
+  // Hand-added lines that failed their last test. Those of a source turned
+  // off are not in use, so not counted; copies have their own notice.
+  const copyNames = new Set(copies.map((n) => n.name));
+  const failedIn = (list: Row[]) =>
+    list.filter((r) => r.own && inUse(r) && !copyNames.has(r.name) && !testing.has(r.name) && delays[r.name]?.error && !delayStale(delays[r.name]?.at)).map((r) => r.name);
+  const failed = failedIn(rows);
+  // Both notices can be closed, until there is a line they did not name.
+  const [copiesClosed, closeCopies] = useDismissed("linker.loc.dupesClosed", copies.map((n) => n.name));
+  const [failedClosed, closeFailed] = useDismissed("linker.loc.failedClosed", failed, () => failedIn(all));
+  const labelOf = (name: string) => nicks[name] || name;
+  // Why nothing can be tested: Linker is off, or so is these lines' source.
+  const coreOff = !!status && !status.running;
+  const testOff = rows.length === 0 ? undefined : testNames.length === 0 ? t("ln.testOffSource") : coreOff ? t("loc.testOff") : undefined;
   const filtered = rows.length !== all.length;
   const cur = current ? all.find((r) => r.name === current) : undefined;
   const onLines = all.filter(inUse).length;
@@ -377,10 +494,10 @@ export default function NodesTab({ tabs }: { tabs: ReactNode }) {
                 <MenuItem icon={<Share2 size={13} />} onClick={() => (close(), setSharing(r.name))}>
                   {t("share.action", { name: r.nick || r.label })}
                 </MenuItem>
-                {n?.source === MANUAL && !n.added_by && (
+                {r.own && (
                   <>
                     {menuSep}
-                    <MenuItem danger icon={<Trash2 size={13} />} onClick={() => (close(), removeLine(r.name))}>
+                    <MenuItem danger icon={<Trash2 size={13} />} onClick={() => (close(), setDeleting([r.name]))}>
                       {t("ln.remove")}
                     </MenuItem>
                   </>
@@ -465,13 +582,19 @@ export default function NodesTab({ tabs }: { tabs: ReactNode }) {
                   <MenuItem icon={<SlidersHorizontal size={13} />} onClick={() => (close(), setEditing(sb))}>
                     {t("ln.editSub")}
                   </MenuItem>
+                  <MenuItem icon={<Link2 size={13} />} onClick={() => (close(), void copyLink(sb.name))}>
+                    {t("ln.copyLink")}
+                  </MenuItem>
+                  <MenuItem icon={<QrCode size={13} />} onClick={() => (close(), setQR(sb.name))}>
+                    {t("sub.qrShow")}
+                  </MenuItem>
                   {ovr.data && (
                     <MenuItem icon={<Layers size={13} />} onClick={() => (close(), setScope(s.id))}>
                       {t("ln.overrides")}
                     </MenuItem>
                   )}
                   {menuSep}
-                  <MenuItem danger icon={<Trash2 size={13} />} onClick={() => (close(), removeSub(sb.name))}>
+                  <MenuItem danger icon={<Trash2 size={13} />} onClick={() => (close(), setRemoving(sb))}>
                     {t("ln.removeSource")}
                   </MenuItem>
                 </>
@@ -495,10 +618,10 @@ export default function NodesTab({ tabs }: { tabs: ReactNode }) {
   return (
     <>
       <PageHeader full title={t("loc.title")} subtitle={t("ln.subtitle")}>
-        <button className="btn-ghost" disabled={!status?.running || testNames.length === 0} onClick={() => runTest(testNames).catch(toast.fail)}>
+        <ReasonButton className="btn-ghost" off={testOff} disabled={!status || rows.length === 0} onClick={() => runTest(testNames).catch(toast.fail)} data-test-lines>
           <RefreshCw size={13} /> {filtered ? t("loc.testN", { n: testNames.length }) : t("loc.test")}
-        </button>
-        {unlockOn && <CheckButton u={unl} lines={testNames} disabled={!status?.running} />}
+        </ReasonButton>
+        {unlockOn && <CheckButton u={unl} lines={testNames} disabled={!status} off={coreOff} />}
         <MenuButton label={t("ln.more")} className="btn-ghost h-8 w-8 justify-center px-0">
           {(close) => (
             <>
@@ -514,7 +637,7 @@ export default function NodesTab({ tabs }: { tabs: ReactNode }) {
           )}
         </MenuButton>
       </PageHeader>
-      <div ref={listRef} className="flex-1 space-y-4 overflow-y-auto overflow-x-hidden px-10 pb-10">
+      <div ref={listRef} onScroll={onListScroll} className="flex-1 scroll-pt-14 space-y-4 overflow-y-auto overflow-x-hidden px-10 pb-10">
         {tabs}
         <div className="card divide-y divide-line/60" data-sources>
           <div
@@ -558,7 +681,55 @@ export default function NodesTab({ tabs }: { tabs: ReactNode }) {
               </button>
             </div>
           ))}
+        {lost && (
+          <div className="card flex items-center gap-3 border-l-[3px] border-l-warn p-4 text-[13px]" role="status" data-lines-lost>
+            <div className="min-w-0 flex-1">
+              <div className="font-medium">{t("loc.lostTitle")}</div>
+              <div className="mt-0.5 text-[12px] text-muted">{t("loc.lostBody")}</div>
+            </div>
+            <button className="btn-primary shrink-0" disabled={addingAuto} onClick={addAuto}>
+              {t("loc.lostAction")}
+            </button>
+          </div>
+        )}
+        {offerAuto && !autoClosed && (
+          <div className="card flex items-center gap-3 p-3.5 text-[13px]" data-auto-add>
+            <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-fg/[0.06] text-muted">
+              <Sparkles size={14} />
+            </span>
+            <div className="min-w-0 flex-1">
+              <div className="font-medium">{t("home.auto")}</div>
+              <div className="mt-0.5 text-[12px] text-muted">{t("loc.autoBody")}</div>
+            </div>
+            <button className="btn-ghost shrink-0" aria-label={t("loc.autoAddLabel")} disabled={addingAuto} onClick={addAuto}>
+              {t("loc.autoAdd")}
+            </button>
+            <DismissButton onClick={closeAuto} className="-ml-1.5 -mr-1.5" />
+          </div>
+        )}
+        {!copiesClosed && (
+          <div className="card flex items-center gap-3 border-l-[3px] border-l-accent p-3.5 text-[13px]" role="status" data-dup-lines={copies.length}>
+            <div className="min-w-0 flex-1">
+              <div className="font-medium">{t("loc.dup.title", { n: copies.length })}</div>
+              <div className="mt-0.5 text-[12px] text-muted">{t("loc.dup.hint")}</div>
+            </div>
+            <button className="btn-ghost shrink-0" onClick={() => setDeduping(true)} data-dedupe>
+              {t("loc.dup.action")}
+            </button>
+            <DismissButton onClick={closeCopies} className="-ml-1.5 -mr-1.5" />
+          </div>
+        )}
         {unlockOn && <UnlockNotes u={unl} />}
+        {!failedClosed && (
+          <div className="flex items-center gap-2 px-1 text-[12px] text-muted" role="status" data-failed-lines={failed.length}>
+            <span>{t("loc.del.failed", { n: failed.length })}</span>
+            <button className="shrink-0 font-medium text-accent hover:underline" onClick={() => setDeleting(failed)}>
+              {t("loc.del.failedAction")}
+            </button>
+            {/* As tall as the text beside it, so the line keeps its height. */}
+            <DismissButton onClick={closeFailed} className="-my-1 -ml-1 !h-6 !w-6" />
+          </div>
+        )}
         {selected === "DIRECT" && all.length > 0 && (
           <div className="card flex items-center gap-3 border-l-[3px] border-l-accent p-4 text-[13px]" role="status">
             <div className="min-w-0 flex-1">
@@ -577,7 +748,7 @@ export default function NodesTab({ tabs }: { tabs: ReactNode }) {
                 <button
                   key={name}
                   data-group-choice={name}
-                  onClick={() => group && api.select(group.name, name).then(refresh, toast.fail)}
+                  onClick={() => void pick(name)}
                   className={`card flex min-w-0 items-center gap-3 px-3.5 py-3 text-left transition-all ${on ? "bg-accent/[0.08] shadow-[0_0_0_1.5px_rgb(var(--accent))]" : "hover:shadow-[0_0_0_1px_rgb(var(--accent2)/0.4)]"}`}
                 >
                   <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-fg/[0.06] text-muted">
@@ -585,7 +756,7 @@ export default function NodesTab({ tabs }: { tabs: ReactNode }) {
                   </span>
                   <span className="min-w-0 flex-1">
                     <span className="block truncate text-[13px] font-medium">{name}</span>
-                    <span className="block truncate text-[11px] text-muted">{using ? t("pol.using", { name: nicks[using] || using }) : t("pol.group")}</span>
+                    <MiddleCut lazy text={using ? t("pol.using", { name: nicks[using] || using }) : t("pol.group")} className="block text-[11px] text-muted" />
                   </span>
                   {on && <CurrentTag>{t("loc.current")}</CurrentTag>}
                 </button>
@@ -594,7 +765,9 @@ export default function NodesTab({ tabs }: { tabs: ReactNode }) {
           </div>
         )}
         {all.length > 0 && (
-          <div className="space-y-2" data-filters>
+          // As wide as the list, so nothing shows beside it, and 8px taller
+          // above and below; the margins give those back.
+          <div ref={barRef} className={`sticky top-0 z-20 -mx-10 !-mb-2 !mt-3 border-b bg-bg px-10 py-2 ${stuck ? "border-line" : "border-transparent"}`} data-filters data-stuck={stuck || undefined}>
             <div className="flex items-center gap-2">
               {regionOptions.length > 1 ? (
                 <FilterChips
@@ -657,6 +830,10 @@ export default function NodesTab({ tabs }: { tabs: ReactNode }) {
                 </button>
               )}
             </div>
+          </div>
+        )}
+        {all.length > 0 && (filtered || worksOn !== ALL) && (
+          <div className="space-y-2">
             <ActiveFilters
               items={worksOn !== ALL ? [{ key: "works", label: t("unl.worksWithName", { name: worksOptions.find(([k]) => k === worksOn)?.[1] ?? worksOn }), clear: () => pickWorks(ALL) }] : []}
             />
@@ -685,7 +862,7 @@ export default function NodesTab({ tabs }: { tabs: ReactNode }) {
             </div>
           </section>
         ))}
-        {nodes && all.length === 0 && subGroups.length === 0 && (
+        {nodes && all.length === 0 && subGroups.length === 0 && !lost && (
           <div className="card flex flex-col items-center gap-3 p-10 text-center">
             <p className="text-muted">{t("home.welcomeBody")}</p>
             <div className="flex gap-2">
@@ -704,7 +881,7 @@ export default function NodesTab({ tabs }: { tabs: ReactNode }) {
         <AddSubscriptionDialog initialURL={subURL} onClose={() => (setDialog(undefined), setSubURL(""))} onDone={() => (setDialog(undefined), setSubURL(""), reloadAll())} />
       )}
       {dialog === "export" && <ExportDialog onClose={() => setDialog(undefined)} />}
-      {editing && <SubscriptionEditor sub={editing} onClose={() => setEditing(undefined)} onDone={() => (setEditing(undefined), reloadAll())} />}
+      {editing && <SubscriptionEditor sub={editing} onClose={() => setEditing(undefined)} onDone={(again) => (setEditing(undefined), again ? update(again) : reloadAll())} />}
       {scope && ovr.data && (
         <OverridesDialog
           scope={scope}
@@ -719,6 +896,19 @@ export default function NodesTab({ tabs }: { tabs: ReactNode }) {
       {override && <EditOverride name={override} onClose={() => setOverride(undefined)} onSaved={() => (nodesPoll.reload(), refresh())} />}
       {sharing && <ShareDialog name={sharing} onClose={() => setSharing(undefined)} />}
       {viaFor && <ViaDialog name={viaFor} nodes={nodes ?? []} onClose={() => setViaFor(undefined)} onDone={() => (setViaFor(undefined), reloadAll())} />}
+      {qr && <SubscriptionQR name={qr} onClose={() => setQR(undefined)} />}
+      {removing && <DeleteSubscription sub={removing} offBack={offReturns(sources, subScope(removing.name))} onClose={() => setRemoving(undefined)} onDone={(ch) => removedSub(removing.name, ch)} />}
+      {deleting && (
+        <DeleteLines
+          names={deleting}
+          label={labelOf}
+          all={[...inMain].every((m) => m === "DIRECT" || m === "REJECT" || deleting.includes(m))}
+          offBack={offReturns(sources, MANUAL, deleting.length)}
+          onClose={() => setDeleting(undefined)}
+          onDone={removedLines}
+        />
+      )}
+      {deduping && <DedupeLines lines={copies} onClose={() => setDeduping(false)} onDone={removedLines} />}
       {renaming && <RenameDialog name={renaming} onClose={() => setRenaming(undefined)} />}
     </>
   );
@@ -790,69 +980,6 @@ function SourcePlan({ name, usage }: { name: string; usage: SubscriptionUsage })
   );
 }
 
-// ViaDialog sets a line's proxy chain: the node or group it connects
-// through. Choices that would lead back to it are left out (the daemon
-// refuses loops too).
-function ViaDialog({ name, nodes, onClose, onDone }: { name: string; nodes: NodeInfo[]; onClose: () => void; onDone: () => void }) {
-  const { status } = useApp();
-  const { t } = useT();
-  const toast = useToast();
-  const [q, setQ] = useState("");
-  const via = status?.via ?? {};
-  const nicks = status?.nicknames ?? {};
-  const groups = status?.groups ?? [];
-  const next = new Map<string, string[]>(groups.map((g) => [g.name, g.members]));
-  const leadsTo = (from: string) => {
-    const seen = new Set<string>();
-    const stack = [from];
-    while (stack.length) {
-      const x = stack.pop()!;
-      if (x === name) return true;
-      if (seen.has(x)) continue;
-      seen.add(x);
-      stack.push(...(next.get(x) ?? []));
-      if (via[x]) stack.push(via[x]);
-    }
-    return false;
-  };
-  const cur = via[name] ?? "";
-  const needle = q.trim().toLowerCase();
-  const choices = [...nodes.map((n) => n.name), ...groups.map((g) => g.name)].filter(
-    (v) => v !== name && !leadsTo(v) && (!needle || `${v} ${nicks[v] ?? ""}`.toLowerCase().includes(needle)),
-  );
-  const set = async (v: string) => {
-    try {
-      await api.setVia(name, v);
-      toast.ok(v ? t("pol.viaSet", { name: nicks[name] || name, via: nicks[v] || v }) : t("pol.viaCleared", { name: nicks[name] || name }));
-      onDone();
-    } catch (e) {
-      toast.fail(e);
-    }
-  };
-  const item = (v: string, label: string) => (
-    <button
-      key={v || "direct"}
-      role="radio"
-      aria-checked={cur === v}
-      onClick={() => set(v)}
-      className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[13px] hover:bg-fg/[0.05] ${cur === v ? "font-medium" : ""}`}
-    >
-      <span className="min-w-0 flex-1 truncate">{label}</span>
-      {cur === v && <span className="text-[11px] text-accent">{t("loc.current")}</span>}
-    </button>
-  );
-  return (
-    <Modal title={t("ln.viaTitle", { name: nicks[name] || name })} onClose={onClose}>
-      <p className="mb-3 text-[12px] text-muted">{t("pol.viaHint")}</p>
-      <input className="field mb-2 h-8 w-full px-2.5 text-[13px]" value={q} onChange={(e) => setQ(e.target.value)} placeholder={t("ln.viaSearch")} aria-label={t("ln.viaSearch")} />
-      <div className="max-h-[50vh] space-y-0.5 overflow-y-auto" role="radiogroup" aria-label={t("pol.via")}>
-        {!needle && item("", t("pol.viaDirect"))}
-        {choices.map((v) => item(v, groups.some((g) => g.name === v) ? `${v} · ${t("pol.group")}` : nicks[v] || v))}
-      </div>
-    </Modal>
-  );
-}
-
 // RenameDialog gives a line a display name (empty: its own name again).
 function RenameDialog({ name, onClose }: { name: string; onClose: () => void }) {
   const { status, refresh } = useApp();
@@ -894,9 +1021,7 @@ function RenameDialog({ name, onClose }: { name: string; onClose: () => void }) 
         onChange={(e) => setDraft(e.target.value)}
         onKeyDown={(e) => e.key === "Enter" && save()}
       />
-      <p className="mt-2 truncate text-[12px] text-muted" title={name}>
-        {name}
-      </p>
+      <MiddleCut text={name} className="mt-2 block text-[12px] text-muted" />
     </Modal>
   );
 }

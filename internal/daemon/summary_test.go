@@ -23,6 +23,9 @@ import (
 func TestSummaryCallsMatchCodes(t *testing.T) {
 	consts := apiConsts(t)
 	files, _ := filepath.Glob("*.go")
+	// The assistant's reason codes are set in its own package.
+	more, _ := filepath.Glob(filepath.Join("..", "assistant", "*.go"))
+	files = append(files, more...)
 	fset := token.NewFileSet()
 	used := map[string]bool{}
 	verb := regexp.MustCompile(`%[-+# 0-9.]*[a-zA-Z]`)

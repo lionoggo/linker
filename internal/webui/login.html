@@ -38,7 +38,7 @@
   </form>
   <div id="none" class="hidden">
     <p data-t="none">No password is set yet. On the router's console (SSH), run:</p>
-    <p><code>linker web password</code></p>
+    <p><code id="cmd">linker web password</code></p>
     <p data-t="then">Then reload this page.</p>
   </div>
   <div id="msg" role="alert"></div>
@@ -55,7 +55,8 @@
     then: ["Then reload this page.", "然后刷新本页。", "然後重新整理本頁。"],
     wrong: ["Wrong password.", "密码不对。", "密碼不正確。"],
     wait: ["Too many wrong passwords. Try again in {s} s.", "密码错误次数太多，请 {s} 秒后再试。", "密碼錯誤次數太多，請 {s} 秒後再試。"],
-    fail: ["Linker did not answer. Is it running?", "Linker 没有响应，它在运行吗？", "Linker 沒有回應，它在執行嗎？"]
+    fail: ["Linker did not answer. Is it running?", "Linker 没有响应，它在运行吗？", "Linker 沒有回應，它在執行嗎？"],
+    link: ["This sign-in link has expired or was already used. Open Linker from the router's menu again.", "这个登录链接已过期或已用过，请从路由器的菜单再打开一次 Linker。", "這個登入連結已過期或已用過，請從路由器的選單再開啟一次 Linker。"]
   };
   var i = tw ? 2 : zh ? 1 : 0;
   function t(k) { return T[k][i]; }
@@ -63,21 +64,55 @@
   try { var th = localStorage.getItem("linker.theme"); if (th === "light" || th === "dark") document.documentElement.dataset.theme = th; } catch (e) {}
   Array.prototype.forEach.call(document.querySelectorAll("[data-t]"), function (el) { el.textContent = t(el.getAttribute("data-t")); });
   var form = document.getElementById("form"), msg = document.getElementById("msg"), go = document.getElementById("go");
+  // Behind a proxy that drops cookies (a myco page), the session id goes
+  // in a header instead, kept for this tab only.
+  var KEY = "linker.session";
+  function stored() { try { return sessionStorage.getItem(KEY) || ""; } catch (e) { return ""; } }
+  function home() { location.replace(stored() ? "/?session=header" : "/"); }
+  function headers() { var s = stored(); return s ? { "X-Linker-Session": s } : {}; }
   function show(state) {
-    if (state.signed_in) { location.replace("/"); return; }
+    if (state.signed_in) { home(); return; }
+    try { sessionStorage.removeItem(KEY); } catch (e) {}
     if (state.password_set) { form.classList.remove("hidden"); document.getElementById("pw").focus(); }
-    else { document.getElementById("none").classList.remove("hidden"); document.getElementById("sub").classList.add("hidden"); }
+    else {
+      if (state.password_command) document.getElementById("cmd").textContent = state.password_command;
+      document.getElementById("none").classList.remove("hidden"); document.getElementById("sub").classList.add("hidden");
+    }
   }
-  fetch("/v1/web/state").then(function (r) { return r.json(); }).then(show, function () { msg.textContent = t("fail"); });
+  function state() { fetch("/v1/web/state", { headers: headers() }).then(function (r) { return r.json(); }).then(show, function () { msg.textContent = t("fail"); }); }
+  function post(body) {
+    return fetch("/v1/web/login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
+      .then(function (r) { return r.json().then(function (b) { return { ok: r.ok, b: b }; }); });
+  }
+  // Signed in: did the cookie get through? If not, keep the session id.
+  function signedIn(id) {
+    fetch("/v1/web/state").then(function (r) { return r.json(); }).then(function (st) {
+      if (!st.signed_in && id) { try { sessionStorage.setItem(KEY, id); } catch (e) {} }
+      home();
+    }, home);
+  }
+  // A one-time sign-in link (the router's menu, `linker web login-link`):
+  // /login#code=..., the code in the fragment so no server sees it in a
+  // URL. Take it out of the address bar and history, then trade it once.
+  var link = /(?:^#|&)code=([0-9a-f]+)/.exec(location.hash);
+  if (link) {
+    try { history.replaceState(null, "", "/login"); } catch (e) {}
+    post({ code: link[1] }).then(function (res) {
+      if (res.ok) { signedIn(res.b.session); return; }
+      msg.textContent = t("link");
+      state();
+    }, function () { msg.textContent = t("fail"); });
+  } else {
+    state();
+  }
   form.addEventListener("submit", function (ev) {
     ev.preventDefault();
     msg.textContent = "";
     go.disabled = true;
-    fetch("/v1/web/login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ password: document.getElementById("pw").value }) })
-      .then(function (r) { return r.json().then(function (b) { return { ok: r.ok, b: b }; }); })
+    post({ password: document.getElementById("pw").value })
       .then(function (res) {
         go.disabled = false;
-        if (res.ok) { location.replace("/"); return; }
+        if (res.ok) { signedIn(res.b.session); return; }
         var code = res.b && res.b.reason_code;
         if (code === "web.wait") msg.textContent = t("wait").replace("{s}", res.b.reason_args.seconds);
         else if (code === "web.no_password") { form.classList.add("hidden"); show({ password_set: false }); }

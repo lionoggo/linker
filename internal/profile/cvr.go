@@ -48,6 +48,9 @@ type CVRImport struct {
 	Override Override        `json:"override"`
 	RuleSets []RuleSet       `json:"rule_sets,omitempty"`
 	Skipped  []ImportWarning `json:"skipped,omitempty"`
+	// UserAgent is a Merge file's global-ua: the User-Agent of the
+	// subscriptions in its scope that have none of their own.
+	UserAgent string `json:"user_agent,omitempty"`
 }
 
 // cvrMergeLists are the Merge keys older CVR files use to add to lists,
@@ -131,7 +134,7 @@ func CVRToOverride(body []byte, opt CVROptions) (*CVRImport, error) {
 		c.merge(top)
 	}
 	c.finish()
-	return &CVRImport{Override: c.ov, RuleSets: c.sets, Skipped: c.skipped}, nil
+	return &CVRImport{Override: c.ov, RuleSets: c.sets, Skipped: c.skipped, UserAgent: c.ua}, nil
 }
 
 // looksLikeScript says whether body is a CVR Script (JavaScript) rather
@@ -194,6 +197,7 @@ type cvrConv struct {
 	sets     []RuleSet
 	pending  map[string]map[string]any // rule-providers of a Merge file, by name
 	skipped  []ImportWarning
+	ua       string      // a Merge file's global-ua
 	rules    [3][]any    // prepend, append, delete: checked once every name is known
 	dialers  [][2]string // added node, dialer-proxy: checked once every name is known
 }
@@ -375,8 +379,17 @@ func (c *cvrConv) groups(items []any, first bool) {
 func (c *cvrConv) merge(top map[string]any) {
 	var other []string
 	for k := range top {
-		if _, ok := cvrMergeLists[k]; !ok && k != "rule-providers" {
+		if _, ok := cvrMergeLists[k]; !ok && k != "rule-providers" && k != "global-ua" {
 			other = append(other, k)
+		}
+	}
+	if v, ok := top["global-ua"]; ok {
+		ua, _ := v.(string)
+		ua = strings.TrimSpace(ua)
+		if err := CheckUserAgent(ua); err != nil || ua == "" {
+			c.skip("global-ua", "not a User-Agent (one line of text)")
+		} else {
+			c.ua = ua
 		}
 	}
 	slices.Sort(other)

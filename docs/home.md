@@ -41,7 +41,7 @@ default changes.
 | Today: data used and the top three apps | `today` | third, full | third |
 | Plan usage, up to three subscriptions | `plan` | full, two thirds, third | third |
 | Network check | `netcheck` | third, two thirds, full | |
-| At a glance: subscriptions, lines, countries, requests | `overview` | full, two thirds, third | |
+| At a glance: subscriptions, lines, countries, requests, and the settings that change how traffic flows (system proxy, DNS, IPv6, LAN access) | `overview` | full, two thirds, third | |
 | Countries | `countries` | full, two thirds, third | |
 | Fastest lines (fills the height left) | `fastest` | full, two thirds, third | |
 | Performance: memory and CPU of Linker's processes, memory over the last hour, core restarts | `performance` | third, two thirds, full | |
@@ -51,14 +51,18 @@ default changes.
 The Connection card's headline and the status at the foot of the sidebar come
 from one function (`web/src/home/health.ts`), so they always agree. When
 several apply, the first of these wins: no lines yet, off, direct mode, no
-internet, line not reachable, browsers skip Linker (system proxy and enhanced
-mode both off), local network unsteady, line unsteady, line slow, connected.
+internet, line not reachable, browsers skip Linker (enhanced mode off, and the
+system proxy off or set to another program), local network unsteady, line unsteady, line slow, connected.
 
 The network check behind it runs while the Connection card or the Network
 check card is shown, every 90 seconds, once however many ask, and again when
 the line changes. Clicking the headline shows its numbers. **Don't remind me**
 beside the system proxy button is remembered by this app window or browser,
 until the system proxy is on again. A server's web page never warns about it.
+
+When Linker cannot start because its port is taken, the card names the program
+that holds it and offers a free port. The details of the line in use (click its
+name) include its exit IP, which can be hidden for screenshots.
 
 The performance card adds up the memory the system counts for Linker's own
 processes: the app (or the daemon) and, while enhanced mode runs the core

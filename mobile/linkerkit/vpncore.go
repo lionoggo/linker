@@ -31,6 +31,15 @@ type Host interface {
 	// "en0", "type": "wifi", "ssid": "Home", "addrs": ["192.168.1.5/24"],
 	// "gateway": "192.168.1.1"}. "" when unknown.
 	NetworkJSON() string
+	// SecretGet, SecretSet and SecretDelete keep small secrets (an AI
+	// assistant's API key, a WebDAV password) in the phone's own store: the
+	// Keychain on iOS, values encrypted with an Android Keystore key on
+	// Android. SecretGet returns "" for a secret that is not set (or cannot
+	// be read). Names are
+	// a-z, 0-9 and -; values are at most 1024 bytes.
+	SecretGet(name string) string
+	SecretSet(name, value string) error
+	SecretDelete(name string) error
 }
 
 // startWait is how long Start waits for a tunnel it asked for to answer.

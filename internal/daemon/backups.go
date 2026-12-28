@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/chenhg5/linker/internal/api"
 	"github.com/chenhg5/linker/internal/backup"
@@ -83,11 +84,15 @@ func (s *Service) backupBaseLocked() string {
 	return hex.EncodeToString(h[:])
 }
 func (s *Service) saveBackupLocked(reason string) (backup.Info, error) {
+	return s.saveBackupBeforeLocked(reason, backup.Change{})
+}
+
+func (s *Service) saveBackupBeforeLocked(reason string, change backup.Change) (backup.Info, error) {
 	d, err := backup.Export(s.prof, s.personalSelectionsLocked(), s.backupModulesLocked(), true)
 	if err != nil {
 		return backup.Info{}, errorf(api.CodeInvalid, "check the current profile", "cannot snapshot current configuration")
 	}
-	info, err := s.backupStore().Save(d, reason)
+	info, err := s.backupStore().SaveBefore(d, reason, change)
 	if errors.Is(err, backup.ErrNotPruned) {
 		// Saved: the change may go ahead; the folder just grows.
 		s.event("backup", "%v", err)
@@ -106,12 +111,41 @@ func (s *Service) Checkpoint(req api.Checkpoint) (backup.Info, error) {
 	if reason == "" {
 		reason = "saved on request"
 	}
-	if len(reason) > 200 {
-		reason = reason[:200]
-	}
+	reason = cutText(reason, 200)
+	change := nextChange(req.ChangeCode, req.ChangeArgs)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.saveBackupLocked(reason)
+	return s.saveBackupBeforeLocked(reason, change)
+}
+
+// nextChange is the change a recovery point is saved before: only a code
+// the apps know, with the values it has.
+func nextChange(code string, args map[string]string) backup.Change {
+	names, ok := api.Summaries[code]
+	if !ok {
+		return backup.Change{}
+	}
+	change := backup.Change{ChangeCode: code}
+	for _, n := range slices.Concat(names, []string{api.SumArgNewGroup, api.SumArgUntil}) {
+		if v, ok := args[n]; ok {
+			if change.ChangeArgs == nil {
+				change.ChangeArgs = map[string]string{}
+			}
+			change.ChangeArgs[n] = cutText(v, 200)
+		}
+	}
+	return change
+}
+
+// cutText is at most n bytes of s, never half a character.
+func cutText(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
 }
 
 // ChangeProfileWithBackup is the common transaction boundary for bulk editors
@@ -131,6 +165,54 @@ func bulkRulesChanged(before, after []string) bool {
 	return backup.BulkRuleEdit(before, after)
 }
 func (s *Service) ExportBackup(req api.BackupExportRequest) (api.BackupExport, error) {
+	// The passphrase first, outside s.mu: the saved one comes from the
+	// secret store, and encrypting (scrypt) takes a moment.
+	pass, err := s.exportPassphrase(req)
+	if err != nil {
+		return api.BackupExport{}, err
+	}
+	out, err := s.exportBackup(req)
+	if err != nil || pass == "" {
+		return out, err
+	}
+	enc, err := backup.Encrypt([]byte(out.Data), pass)
+	if err != nil {
+		return api.BackupExport{}, errorf(api.CodeInternal, "try again", "cannot encrypt the backup")
+	}
+	out.Data, out.Encrypted = string(enc), true
+	out.Filename = strings.TrimSuffix(out.Filename, ".json") + ".enc"
+	return out, nil
+}
+
+// exportPassphrase is the passphrase an export is encrypted with: the one
+// given, the saved one, or none.
+func (s *Service) exportPassphrase(req api.BackupExportRequest) (string, error) {
+	switch {
+	case req.Passphrase != "" && req.UseSavedPassphrase:
+		return "", errorf(api.CodeBadRequest, "give a passphrase or use the saved one, not both", "two passphrases")
+	case req.Passphrase != "":
+		s.rememberSecret(req.Passphrase)
+		if backup.ShortPassphrase(req.Passphrase) {
+			return "", reason(errorf(api.CodeBadRequest, "use at least 8 characters", "the passphrase is too short"), api.ReasonBackupPassphraseShort, "min", backup.MinPassphrase)
+		}
+		return req.Passphrase, nil
+	case req.UseSavedPassphrase:
+		s.mu.Lock()
+		set := s.st.WebDAV.PassphraseSet
+		s.mu.Unlock()
+		if !set {
+			return "", reason(errorf(api.CodeBadRequest, "linker webdav set --passphrase-file …, or give a passphrase", "no backup passphrase is saved"), api.ReasonBackupNoPassphrase)
+		}
+		pass, err := s.readSecret(secretPassphrase, "passphrase")
+		if err != nil {
+			return "", err
+		}
+		return pass, nil
+	}
+	return "", nil
+}
+
+func (s *Service) exportBackup(req api.BackupExportRequest) (api.BackupExport, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	p, selected, mods := s.prof, s.personalSelectionsLocked(), s.backupModulesLocked()
@@ -151,6 +233,46 @@ func (s *Service) ExportBackup(req api.BackupExportRequest) (api.BackupExport, e
 	}
 	return api.BackupExport{Data: string(b), Filename: "linker-" + d.CreatedAt.Format("20060102-150405") + ".linker-backup.json", IncludesSecrets: req.IncludeSecrets}, nil
 }
+
+// openBackup returns a backup file's document bytes: a plain backup as
+// it is, an encrypted one opened with passphrase or, when none is given,
+// the saved one. Errors: no passphrase (unauthorized, backup.encrypted),
+// a wrong one (unauthorized, backup.passphrase), a damaged file
+// (invalid, backup.damaged). Callers do not hold s.mu.
+func (s *Service) openBackup(b []byte, passphrase string) ([]byte, error) {
+	if !backup.IsEncrypted(b) {
+		return b, nil
+	}
+	const hint = "give the passphrase the backup was encrypted with"
+	if passphrase != "" {
+		s.rememberSecret(passphrase)
+	} else {
+		s.mu.Lock()
+		set := s.st.WebDAV.PassphraseSet
+		s.mu.Unlock()
+		if set {
+			// The saved one; when it can't be read, ask for it.
+			passphrase, _ = s.readSecret(secretPassphrase, "passphrase")
+		}
+	}
+	if passphrase == "" {
+		return nil, reason(errorf(api.CodeUnauthorized, hint, "this backup is encrypted"), api.ReasonBackupEncrypted)
+	}
+	plain, err := backup.Decrypt(b, passphrase)
+	switch {
+	case errors.Is(err, backup.ErrPassphrase):
+		return nil, reason(errorf(api.CodeUnauthorized, hint, "wrong backup passphrase"), api.ReasonBackupPassphrase)
+	case err != nil:
+		return nil, damagedBackup()
+	}
+	return plain, nil
+}
+
+// damagedBackup: a file that says it is an encrypted backup but is not
+// an intact one.
+func damagedBackup() error {
+	return reason(errorf(api.CodeInvalid, "choose another backup", "the encrypted backup is damaged"), api.ReasonBackupDamaged)
+}
 func (s *Service) ListBackups() (api.BackupList, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -163,6 +285,7 @@ func (s *Service) ListBackups() (api.BackupList, error) {
 
 // checkRestoreLocked validates against current resources without changing
 // selections, network overlays, modules, or the core's desired selections.
+// It drops from selected the choices of groups that no longer exist.
 func (s *Service) checkRestoreLocked(p *profile.Profile, selected map[string]string, mods []backup.Module) error {
 	prevSel, prevOv, prevWant, prevFiles := s.st.Selected, s.netOv, s.wantSel, s.compiledFiles
 	if mods != nil {
@@ -190,7 +313,13 @@ func (s *Service) checkRestoreLocked(p *profile.Profile, selected map[string]str
 	}
 	for name, member := range selected {
 		g, ok := r.Group(name)
-		if !ok || g.Type != profile.GroupSelect || !slices.Contains(g.Members, member) {
+		if !ok {
+			// A choice left behind by a group deleted before the backup
+			// was made: nothing to restore, and no reason to refuse.
+			delete(selected, name)
+			continue
+		}
+		if g.Type != profile.GroupSelect || !slices.Contains(g.Members, member) {
 			return errorf(api.CodeInvalid, "refresh the required subscriptions before previewing again", "unavailable saved selection in group %q", name)
 		}
 	}
@@ -220,6 +349,13 @@ func (s *Service) PreviewRestoreContext(ctx context.Context, req api.RestorePrev
 		out.IssueDetails = backupMessages(out.Issues)
 		out.WarningDetails = backupMessages(out.Warnings)
 	}()
+	if req.Data != "" && backup.IsEncrypted([]byte(req.Data)) {
+		data, err := s.openBackup([]byte(req.Data), req.Passphrase)
+		if err != nil {
+			return api.RestorePreview{}, err
+		}
+		req.Data = string(data)
+	}
 	if (req.Data == "") == (req.BackupID == "") {
 		return api.RestorePreview{}, errorf(api.CodeBadRequest, "provide data or backup_id, not both", "one backup source is required")
 	}
@@ -471,6 +607,7 @@ func (s *Service) RestoreBackup(req api.RestoreRequest) (result api.RestoreResul
 		s.mu.Lock()
 		if err != nil {
 			result.Warnings = append(result.Warnings, "The enabled system proxy could not be updated to the restored listener.")
+			result.SystemProxyReason = proxyReason(err)
 		}
 	}
 	if applyErr != nil {
@@ -503,8 +640,8 @@ func (s *Service) fetchPreviewSubscriptionsLocked(ctx context.Context, p *profil
 		ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 		defer cancel()
 		for _, sub := range todo {
-			// download reads only its explicit arguments and the fixed User-Agent.
-			body, err := s.download(ctx, sub.URL, client)
+			// downloadHeader reads only its explicit arguments.
+			body, _, err := s.downloadHeader(ctx, sub.URL, subUA(sub), client)
 			if err != nil {
 				issues = append(issues, "subscription unavailable: "+sub.Name)
 				continue

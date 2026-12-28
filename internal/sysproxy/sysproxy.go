@@ -7,6 +7,11 @@ import "errors"
 // ErrUnsupported is returned on platforms without an implementation.
 var ErrUnsupported = errors.New("system proxy is not supported on this platform")
 
+// ErrAdminRequired is returned when macOS lets only an administrator
+// change the network settings: the account is a standard one, or System
+// Settings asks for an administrator to access system-wide settings.
+var ErrAdminRequired = errors.New("macOS asks for an administrator")
+
 // Bypass lists hosts that never go through the system proxy.
 var Bypass = []string{"localhost", "127.0.0.1", "::1", "*.local", "10.*", "172.16.*", "192.168.*", "<local>"}
 

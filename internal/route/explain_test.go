@@ -193,3 +193,19 @@ func TestExplainTailnet(t *testing.T) {
 		}
 	}
 }
+
+// route explain agrees with the compiled config in global mode (#415).
+func TestExplainGlobalUsesHomeGroup(t *testing.T) {
+	r := resolved(t, `mode: global
+proxies:
+  - uri: "trojan://pw@hk.example.com:443#HK"
+groups:
+  - {name: Auto, type: smart, proxies: [HK]}
+  - {name: Proxy, type: select, proxies: [Auto, HK]}
+rules: ["MATCH,Proxy"]
+`)
+	ex, _ := Explain(r, Request{Host: "a.com"}, nil, false)
+	if ex.Policy != "Proxy" {
+		t.Fatalf("global: %+v", ex)
+	}
+}

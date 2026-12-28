@@ -27,8 +27,27 @@ final class AppModel: ObservableObject {
     /// The overrides, read only (edited in Linker on a computer).
     @Published private(set) var overrides: [OverrideInfo]?
     @Published private(set) var modules: [ModuleInfo]?
+    /// Routing by site and service (Sites & services).
+    @Published private(set) var sites: SitesInfo?
+    /// Data usage: per day and month, and the series of the chosen range.
+    @Published private(set) var usage: UsageInfo?
+    @Published private(set) var usageSeries: UsageSeries?
     /// A short confirmation, shown for a moment (ContentView).
-    @Published var notice: String?
+    @Published var notice: String? {
+        // A new text drops the button of the one before.
+        didSet { if noticeAction?.text != notice { noticeAction = nil } }
+    }
+    /// The notice's button (Undo), while that notice shows.
+    @Published private(set) var noticeAction: NoticeAction?
+    /// Why a page's data did not load, by page (sites, subscriptions,
+    /// rules, modules): the page shows it with Try again (PageLoad).
+    @Published private(set) var loadErrors: [String: String] = [:]
+    /// The tab on screen (Home's line card opens Lines).
+    @Published var tab: AppTab = .home
+    /// An accent colour chosen here, shown while it is saved and until the
+    /// status says the same (the desktop's chooseAccent does the same).
+    @Published private var pendingAccent: AccentChoice?
+    private var savingAccent = false
 
     private var client: LinkerClient?
     private var timer: Timer?
@@ -36,12 +55,81 @@ final class AppModel: ObservableObject {
     private let pathMonitor = NWPathMonitor()
 
     /// The group a beginner's "line" choice controls: the first select
-    /// group (web/src/simple.ts does the same).
-    var mainGroup: GroupState? {
-        status?.groups?.first { $0.type == "select" }
+    /// group that is not an app's own (web/src/simple.ts mainGroup).
+    var mainGroup: GroupState? { Self.mainGroup(in: status) }
+
+    nonisolated static func mainGroup(in status: Status?) -> GroupState? {
+        status?.groups?.first { $0.type == "select" && !$0.name.hasPrefix("App: ") }
+    }
+
+    /// A group that picks its line by itself: url-test, or smart (Linker's
+    /// "Auto" that picks per destination). simple.ts isAutoGroup.
+    nonisolated static func isAutoGroup(_ name: String, in status: Status?) -> Bool {
+        guard let g = status?.groups?.first(where: { $0.name == name }) else { return false }
+        return g.type == "url-test" || g.type == "smart"
+    }
+
+    /// The main group's automatic member ("Auto"), if it has one.
+    var autoMember: String? {
+        guard let g = mainGroup else { return nil }
+        return g.members.first { Self.isAutoGroup($0, in: status) }
+    }
+
+    /// There are groups, but none to choose a line in: the main group was
+    /// made automatic. Adding an automatic group brings it back
+    /// (simple.ts lostMainGroup).
+    var lostMainGroup: Bool {
+        guard mainGroup == nil, let groups = status?.groups else { return false }
+        return groups.contains { g in
+            !g.name.hasPrefix("App: ") && g.members.contains { $0 != "DIRECT" && $0 != "REJECT" }
+        }
+    }
+
+    /// Subscriptions that need a look, as the desktop's dot in the sidebar
+    /// (web/src/subs.ts): a plan alert, or updates that keep failing.
+    var subscriptionTroubles: Int {
+        (subscriptions ?? []).filter(Self.needsLook).count
+    }
+
+    nonisolated static func needsLook(_ s: SubscriptionInfo) -> Bool {
+        let alerts: Set<String> = ["expired", "exhausted", "expiring", "low"]
+        if let a = s.usage?.alert, alerts.contains(a) { return true }
+        let failing = (s.failures ?? 0) >= 3
+        return failing && !(s.lastError ?? "").isEmpty
     }
 
     var running: Bool { status?.running ?? false }
+
+    /// UserDefaults key: the last accent Linker reported, only to paint
+    /// the right colour before the first status arrives.
+    static let accentKey = "linker.accent"
+
+    /// The accent colour: Linker's setting (status.accent), shared with
+    /// the desktop app; until the first status, the one seen last time.
+    var accent: AccentChoice {
+        if let pendingAccent { return pendingAccent }
+        if let a = status?.accent, let choice = AccentChoice(rawValue: a) { return choice }
+        return AccentChoice(rawValue: UserDefaults.standard.string(forKey: Self.accentKey) ?? "") ?? .mist
+    }
+
+    /// Paints the accent at once and saves it in Linker's settings; on
+    /// failure the colour Linker has comes back.
+    func setAccent(_ choice: AccentChoice) {
+        guard let client, choice != accent else { return }
+        pendingAccent = choice
+        savingAccent = true
+        Task {
+            do {
+                _ = try await Task.detached { try client.patch("/v1/settings", AccentPatch(accent: choice.rawValue)) }.value
+                UserDefaults.standard.set(choice.rawValue, forKey: Self.accentKey)
+            } catch {
+                pendingAccent = nil
+                errorMessage = error.localizedDescription
+            }
+            savingAccent = false
+            refresh()
+        }
+    }
 
     func open() {
         guard client == nil else { return }
@@ -52,6 +140,8 @@ final class AppModel: ObservableObject {
                 pathMonitor.pathUpdateHandler = { _ in opened.networkChanged() }
                 pathMonitor.start(queue: DispatchQueue(label: "dev.linker.ios.path"))
                 refresh()
+                // For the Settings tab's badge (subscriptionTroubles).
+                loadSubscriptions()
             } catch {
                 errorMessage = error.localizedDescription
             }
@@ -64,6 +154,8 @@ final class AppModel: ObservableObject {
         timer = nil
         guard active else { return }
         open()
+        // Coming back: plans and failed updates may have changed meanwhile.
+        if client != nil { loadSubscriptions() }
         timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.refresh() }
         }
@@ -78,6 +170,10 @@ final class AppModel: ObservableObject {
             if let result {
                 status = result.0
                 traffic = result.1
+                if let a = result.0.accent, AccentChoice(rawValue: a) != nil {
+                    if !savingAccent, pendingAccent?.rawValue == a { pendingAccent = nil }
+                    if pendingAccent == nil { UserDefaults.standard.set(a, forKey: Self.accentKey) }
+                }
                 publishWidgetState()
             }
         }
@@ -109,12 +205,9 @@ final class AppModel: ObservableObject {
 
     /// Read-only views of the rules and modules (edited on the desktop).
     func loadRules() {
-        guard let client else { return }
-        Task {
-            if let list: RuleList = await background({ try client.get("/v1/rules", as: RuleList.self) }) {
-                rules = list.rules
-                ruleOverrides = list.overrides ?? []
-            }
+        load("rules", "/v1/rules", as: RuleList.self) { model, list in
+            model.rules = list.rules
+            model.ruleOverrides = list.overrides ?? []
         }
     }
 
@@ -129,12 +222,7 @@ final class AppModel: ObservableObject {
     }
 
     func loadModules() {
-        guard let client else { return }
-        Task {
-            if let list: ModuleList = await background({ try client.get("/v1/modules", as: ModuleList.self) }) {
-                modules = list.modules
-            }
-        }
+        load("modules", "/v1/modules", as: ModuleList.self) { model, list in model.modules = list.modules }
     }
 
     func closeConnection(_ id: String) {
@@ -225,16 +313,71 @@ final class AppModel: ObservableObject {
         }
     }
 
-    /// Chooses a line in the main group: "Now using Japan".
+    /// Chooses a line in the main group: "Now using Japan", with Undo
+    /// back to the line before (the desktop's Lines page does the same).
     func choose(_ member: String) {
         guard let group = mainGroup, group.selected != member else { return }
-        let auto = Words.ui("home.auto")
-        let place = status?.groups?.contains(where: { $0.name == member && $0.type == "url-test" }) == true
-            ? auto
-            : placeOf(member, country: regions[member]?.country, city: regions[member]?.city).place
+        let name = group.name
+        let before = group.selected
+        let canUndo = !before.isEmpty && group.members.contains(before)
+        let text = Words.ui("loc.switched", ["place": placeName(member)])
         perform { client in
-            try client.post("/v1/groups/select", SelectRequest(group: group.name, member: member))
-            return { model in model.notice = Words.ui("loc.switched", ["place": place]) }
+            try client.post("/v1/groups/select", SelectRequest(group: name, member: member))
+            return { model in
+                guard canUndo else {
+                    model.notice = text
+                    return
+                }
+                model.announce(text, action: Words.ui("ovr.undo")) { [weak model] in
+                    model?.undoChoice(group: name, chosen: member, before: before)
+                }
+            }
+        }
+    }
+
+    /// Back to the line chosen before, unless the group has moved on since
+    /// (another choice here, a widget, Shortcuts): then that one stands.
+    private func undoChoice(group: String, chosen: String, before: String) {
+        let back = Words.ui("loc.undone", ["place": placeName(before)])
+        let stale = Words.ui("loc.undoStale")
+        perform { client in
+            let now = try client.get("/v1/status", as: Status.self)
+            let selected = now.groups?.first { $0.name == group }?.selected
+            if selected != chosen {
+                return { model in model.notice = stale }
+            }
+            try client.post("/v1/groups/select", SelectRequest(group: group, member: before))
+            return { model in model.notice = back }
+        }
+    }
+
+    /// A member as a place: Auto, or where the line is ("Japan").
+    private func placeName(_ member: String) -> String {
+        if Self.isAutoGroup(member, in: status) { return Words.ui("home.auto") }
+        let r = regions[member]
+        return placeOf(member, country: r?.country, city: r?.city).place
+    }
+
+    /// Which rule and line a site would use, worked out from the rules as
+    /// they are now (the desktop's "Where does it go?").
+    func explain(_ host: String, then show: @escaping @MainActor (Explanation) -> Void) {
+        let request = ExplainRequest(host: host)
+        perform { client in
+            let ex = try client.post("/v1/route/explain", request, as: Explanation.self)
+            return { _ in show(ex) }
+        }
+    }
+
+    /// Adds an automatic group (fastest line) to the main group; when the
+    /// main group was made automatic itself, this brings it and the lines
+    /// back (POST /v1/groups/add-auto, as the desktop's Lines page).
+    func addAutoGroup() {
+        let lost = lostMainGroup
+        let request = AddAutoRequest(name: Words.ui("loc.autoName"))
+        let added = Words.ui("phone.autoAdded")
+        perform { client in
+            let ch = try client.post("/v1/groups/add-auto", request)
+            return { model in model.notice = lost ? ch.text : added }
         }
     }
 
@@ -269,33 +412,107 @@ final class AppModel: ObservableObject {
     func addFromClipboard(_ text: String) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty {
-            errorMessage = String(localized: "The clipboard has no text.")
-        } else if let url = Self.subscriptionURL(trimmed) {
-            addSubscription(name: "", url: url) {}
+            errorMessage = Words.ui("phone.clipboardEmpty")
         } else {
-            importText(trimmed)
+            addText(trimmed)
         }
     }
 
-    /// A member as a beginner reads it: a url-test group is "Auto".
+    /// Copied or scanned text (ScanQRView): a subscription address becomes
+    /// a subscription, anything else is imported as lines. done runs once
+    /// it worked.
+    func addText(_ text: String, name: String = "", done: @escaping @MainActor () -> Void = {}) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let url = Self.subscriptionURL(trimmed) {
+            addSubscription(name: name, url: url, done: done)
+        } else {
+            importText(trimmed, done: done)
+        }
+    }
+
+    /// A member as a beginner reads it: an automatic group is "Auto".
     func lineName(_ member: String) -> String {
         Self.lineName(member, in: status)
     }
 
     nonisolated static func lineName(_ member: String, in status: Status?) -> String {
-        if status?.groups?.contains(where: { $0.name == member && $0.type == "url-test" }) == true {
-            return Words.ui("home.auto")
+        isAutoGroup(member, in: status) ? Words.ui("home.auto") : member
+    }
+
+    // MARK: Data usage (web/src/pages/Stats.tsx)
+
+    /// The days (for the totals) and months; the series of range (today,
+    /// 7d, 30d) by line. iOS does not say which app made a connection, so a
+    /// phone shows lines only.
+    func loadUsage(range: String) {
+        load("usage", "/v1/stats?days=31", as: UsageInfo.self) { model, u in model.usage = u }
+        load("usageSeries", "/v1/stats/series?by=line&range=\(range)&top=10", as: UsageSeries.self) { model, s in model.usageSeries = s }
+    }
+
+    // MARK: Sites & services (web/src/pages/Sites.tsx)
+
+    func loadSites() {
+        load("sites", "/v1/sites", as: SitesInfo.self) { model, s in model.sites = s }
+    }
+
+    /// Routes a kind of site, a site, a rule list or everything else; says
+    /// what changed ("AI tools: Fastest"), or done is the message.
+    func routeSite(_ request: SiteRouteRequest, notice: String) {
+        perform { client in
+            try client.post("/v1/sites/route", request)
+            let s = try client.get("/v1/sites", as: SitesInfo.self)
+            return { model in
+                model.sites = s
+                model.notice = notice
+            }
         }
-        return member
+    }
+
+    /// Subscribes to a rule list (Surge, Clash or sing-box); it goes
+    /// through the Home choice until routed otherwise, as on the desktop.
+    func addRuleList(_ url: String, done: @escaping @MainActor () -> Void) {
+        let u = url.trimmingCharacters(in: .whitespacesAndNewlines)
+        perform { client in
+            try client.post("/v1/rulelists", RuleListAdd(url: u, via: "proxy"))
+            let s = try client.get("/v1/sites", as: SitesInfo.self)
+            return { model in
+                model.sites = s
+                model.notice = Words.ui("sites.listAdded")
+                done()
+            }
+        }
+    }
+
+    func updateRuleList(_ name: String) {
+        perform { client in
+            let results = try client.post("/v1/rulelists/update", NamesRequest(names: [name]), as: [RuleListUpdateResult].self)
+            let s = try client.get("/v1/sites", as: SitesInfo.self)
+            return { model in
+                model.sites = s
+                if let error = results.first?.error, !error.isEmpty {
+                    model.errorMessage = Words.ui("sites.listError", ["error": error])
+                } else {
+                    model.notice = Words.ui("sites.listUpdated", ["what": name])
+                }
+            }
+        }
+    }
+
+    func removeRuleList(_ name: String) {
+        perform { client in
+            try client.post("/v1/rulelists/remove", NamesRequest(names: [name]))
+            let s = try client.get("/v1/sites", as: SitesInfo.self)
+            return { model in
+                model.sites = s
+                model.notice = Words.ui("sites.removed", ["what": name])
+            }
+        }
     }
 
     // MARK: Subscriptions (web/src/pages/Subscriptions.tsx)
 
     func loadSubscriptions() {
-        perform { client in
-            let list = try client.get("/v1/subscriptions", as: [SubscriptionInfo].self)
-            return { model in model.subscriptions = list }
-        }
+        load("subscriptions", "/v1/subscriptions", as: [SubscriptionInfo].self) { model, list in model.subscriptions = list }
     }
 
     /// Adds and fetches a subscription. Its lines join the main group, it
@@ -346,15 +563,57 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// Deletes a subscription (asked first: SubscriptionsView), with Undo.
     func removeSubscription(_ name: String) {
         perform { client in
             let ch = try client.post("/v1/subscriptions/remove", NamesRequest(names: [name]))
             let list = try client.get("/v1/subscriptions", as: [SubscriptionInfo].self)
             return { model in
                 model.subscriptions = list
-                model.notice = ch.text
+                model.offerUndo(ch, back: Words.ui("phone.subBack", ["name": name]))
             }
         }
+    }
+
+    /// The change's text, with Undo when Linker saved a recovery point just
+    /// before it. Undo restores that point only while nothing changed since,
+    /// so it never also undoes a later change (the desktop's useUndoToast).
+    func offerUndo(_ ch: Change, back: String) {
+        guard let id = ch.backupId, !id.isEmpty else {
+            notice = ch.text
+            return
+        }
+        let revision = ch.revision
+        announce(ch.text, action: Words.ui("ovr.undo")) { [weak self] in
+            self?.restore(id, revision: revision, back: back)
+        }
+    }
+
+    private func restore(_ id: String, revision: String?, back: String) {
+        let changed = Words.ui("phone.undoChanged")
+        let failed = Words.ui("phone.subUndoFailed")
+        perform { client in
+            let source = RestoreSource(backupId: id, expectRevision: revision)
+            let preview: RestorePreview
+            do {
+                preview = try client.post("/v1/profile/restore/preview", source, as: RestorePreview.self)
+            } catch let e as APIError where e.error == "conflict" {
+                throw APIError(error: e.error, message: changed)
+            }
+            guard preview.canApply else { throw APIError(error: "invalid", message: failed) }
+            try client.post("/v1/profile/restore", RestoreApply(previewId: preview.previewId))
+            let list = try client.get("/v1/subscriptions", as: [SubscriptionInfo].self)
+            return { model in
+                model.subscriptions = list
+                model.notice = back
+            }
+        }
+    }
+
+    /// Shows text with a button (Undo) for a few seconds.
+    func announce(_ text: String, action label: String, run: @escaping @MainActor () -> Void) {
+        notice = text
+        noticeAction = NoticeAction(text: text, label: label, run: run)
     }
 
     /// text when it is one http(s) address without a password in it: a
@@ -395,16 +654,72 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// Reads a page's data without marking the app busy; a failure is kept
+    /// in loadErrors for the page to show, and cleared by the next success.
+    private func load<T: Decodable>(_ key: String, _ path: String, as type: T.Type, apply: @escaping @MainActor (AppModel, T) -> Void) {
+        guard let client else { return }
+        Task {
+            do {
+                let value = try await Task.detached { try client.get(path, as: T.self) }.value
+                loadErrors[key] = nil
+                apply(self, value)
+            } catch {
+                loadErrors[key] = error.localizedDescription
+            }
+        }
+    }
+
     private func background<T>(_ work: @escaping () throws -> T) async -> T? {
         try? await Task.detached { try work() }.value
     }
 }
 
+#if DEBUG
+extension AppModel {
+    /// For the screenshot tests (ios/Screenshots): shows fixture data as if
+    /// Linker had reported it. No Linker is opened, so the screens' loads
+    /// do nothing and the fixture stays.
+    func useFixture(status: Status?, traffic: Traffic? = nil, delays: [String: Delay] = [:], regions: [String: RegionInfo] = [:],
+                    nodes: [String: NodeBrief] = [:], subscriptions: [SubscriptionInfo]? = nil, requests: [RequestEntry] = [],
+                    sites: SitesInfo? = nil, rules: [RuleInfo]? = nil, modules: [ModuleInfo]? = nil,
+                    usage: UsageInfo? = nil, usageSeries: UsageSeries? = nil, tab: AppTab = .home) {
+        self.status = status
+        self.traffic = traffic
+        self.delays = delays
+        self.regions = regions
+        self.nodes = nodes
+        self.subscriptions = subscriptions
+        self.overrides = []
+        self.requests = requests
+        self.sites = sites
+        self.rules = rules
+        self.modules = modules
+        self.usage = usage
+        self.usageSeries = usageSeries
+        self.tab = tab
+        self.notice = nil
+        self.errorMessage = nil
+    }
+}
+#endif
+
+/// A toast's button, such as Undo, for the notice text it came with.
+struct NoticeAction {
+    let text: String
+    let label: String
+    let run: @MainActor () -> Void
+}
+
+/// The tabs (ContentView).
+enum AppTab: Hashable {
+    case home, lines, sites, settings
+}
+
 extension WidgetState {
     /// What the widgets show for this status: on or off, the line Home
-    /// shows (the first select group's), the mode.
+    /// shows (the main group's), the mode.
     init(status: Status) {
-        let main = status.groups?.first { $0.type == "select" }
+        let main = AppModel.mainGroup(in: status)
         self.init(on: status.running, line: main.map { AppModel.lineName($0.now ?? $0.selected, in: status) }, mode: status.mode)
     }
 

@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import { ChevronDown, Loader2, MapPin } from "lucide-react";
+import { ChevronDown, Eye, EyeOff, Loader2, MapPin } from "lucide-react";
 import { api } from "../../api";
 import { goTo, useApp } from "../../state";
 import { useT } from "../../i18n";
@@ -10,10 +10,53 @@ import { Flag } from "../../components/Flag";
 import { serviceNotes, spentPlan, suggestLines } from "../health";
 import { CardTitle, useNodes, useSubscriptions, useUnlock } from "../kit";
 import { Popover } from "../Popover";
+import { maskIP } from "../text";
 import { useHealth } from "../useHealth";
 import type { CardProps, HomeCardDef } from "../types";
 
 const SERVICE = { available: "home.svc.ok", partial: "home.svc.limited", blocked: "home.svc.blocked" } as const;
+
+const HIDE_KEY = "linker.hideExitIP";
+
+function storedHidden() {
+  try {
+    return localStorage.getItem(HIDE_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+// ExitIP: where the line's traffic leaves for the internet (its exit
+// location check), with a button that masks it for screenshots. The choice
+// is kept on this device.
+function ExitIP({ ip }: { ip?: string }) {
+  const { t } = useT();
+  const [hidden, setHidden] = useState(storedHidden);
+  const toggle = () => {
+    setHidden(!hidden);
+    try {
+      localStorage.setItem(HIDE_KEY, hidden ? "0" : "1");
+    } catch {
+      /* fine without it: the choice lasts until the page closes */
+    }
+  };
+  const label = t(hidden ? "home.exitIPShow" : "home.exitIPHide");
+  return (
+    <div className="flex justify-between gap-2" data-exit-ip>
+      <dt className="shrink-0 text-muted">{t("home.exitIP")}</dt>
+      <dd className="flex min-w-0 items-center gap-0.5">
+        <span className={`min-w-0 break-all text-right ${ip ? "tabular-nums" : "text-muted"}`} data-exit-ip-value>
+          {ip ? (hidden ? maskIP(ip) : ip) : t("home.exitIPUnknown")}
+        </span>
+        {ip && (
+          <button className="btn-icon -my-1 -mr-1 h-6 w-6 shrink-0" onClick={toggle} title={label} aria-label={label} aria-pressed={hidden} data-exit-ip-toggle>
+            {hidden ? <EyeOff size={13} /> : <Eye size={13} />}
+          </button>
+        )}
+      </dd>
+    </div>
+  );
+}
 
 // Line: the line in use and how good it is, the services it cannot fully
 // reach, and up to two faster lines to switch to with one click.
@@ -103,6 +146,8 @@ function Location({ editing }: CardProps) {
                     <dd className="min-w-0 break-words text-right">{v}</dd>
                   </div>
                 ))}
+                {/* Paused, no traffic leaves through the line. */}
+                {status.running && status.mode !== "direct" && <ExitIP ip={regions[node!]?.ip} />}
                 {services.map(({ target, r }) => (
                   <div key={target.id} className="flex justify-between gap-2">
                     <dt className="min-w-0 text-muted">{target.name}</dt>

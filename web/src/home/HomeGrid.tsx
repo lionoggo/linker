@@ -8,6 +8,7 @@ import { CardSlot, type DropMark } from "./CardSlot";
 import { HomeEnvCtx, type HomeEnv } from "./kit";
 import { add, moveBy, pack, place, remove, resize, same, unused, visible, type Layout } from "./layout";
 import { CARDS, DEFAULT_LAYOUT, cardById } from "./registry";
+import { Notices } from "./Notices";
 import { useHomeLayout } from "./useHomeLayout";
 import type { CardContext, HomeCardDef } from "./types";
 
@@ -154,6 +155,7 @@ export function HomeGrid() {
                 </button>
               </div>
             )}
+            <Notices />
             {shown.length === 0 && (
               <div className="card flex flex-1 flex-col items-center justify-center gap-3 p-10 text-center">
                 <p className="text-[13px] text-muted">{t("homecard.none")}</p>

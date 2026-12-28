@@ -1,0 +1,3 @@
+/* Linker for iOS: Simplified Chinese permission texts. */
+
+"NSCameraUsageDescription" = "Linker 仅在扫描订阅和线路的二维码时使用相机。";

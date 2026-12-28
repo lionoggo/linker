@@ -76,7 +76,7 @@ export function useHealthSource() {
   useEffect(() => {
     if (status) diagnosisStore.setLine(line);
   }, [line, !!status]); // eslint-disable-line react-hooks/exhaustive-deps
-  const proxied = status?.system_proxy?.enabled;
+  const proxied = status?.capture ? status.capture === "system_proxy" : status?.system_proxy?.enabled;
   useEffect(() => seeSystemProxy(proxied), [proxied]);
   const { result } = useDiagnosis();
   useDiagnosisWatch(!!result && (result.verdict === "offline" || result.verdict === "local" || goneProbe(result.line)));

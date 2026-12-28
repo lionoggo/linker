@@ -349,7 +349,8 @@ func TestUnlockAtMost100Lines(t *testing.T) {
 	if !errors.As(err, &ae) || ae.Code != api.CodeInvalid || ae.Retryable || e.p.Calls("") != 0 {
 		t.Fatalf("101 lines: %v (%d calls)", err, e.p.Calls(""))
 	}
-	if out := e.check(t, api.UnlockCheckRequest{Nodes: []string{"n000", "n001"}, Targets: []string{"chatgpt"}}); out.Results["n000"]["chatgpt"].Error != api.UnlockFailed {
+	if out := e.check(t, api.UnlockCheckRequest{Nodes: []string{"n000", "n001"}, Targets: []string{"chatgpt"}}); out.Results["n000"]["chatgpt"].Error != api.UnlockFailed ||
+		out.Results["n000"]["chatgpt"].Cause != api.UnlockCauseConnect {
 		t.Fatalf("a line that fails: %+v", out.Results)
 	}
 }

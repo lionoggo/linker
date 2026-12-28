@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
+import { Fragment, useEffect, useSyncExternalStore, type ReactNode } from "react";
 import { ArrowUpCircle, Check, Loader2, X } from "lucide-react";
 import { api, type UpdateInfo } from "../api";
 import { goTo } from "../state";
@@ -6,15 +6,25 @@ import { updateFailure } from "../errors";
 import { useT } from "../i18n";
 import { Modal, useToast } from "./ui";
 
+// DISMISSED_KEY is where this browser kept the dismissed release before the
+// daemon did (update_dismissed): read once, handed to the daemon, removed.
 const DISMISSED_KEY = "linker-update-dismissed";
 const CHECK_EVERY = 30 * 60 * 1000;
 const WHILE_DOWNLOADING = 500;
 
-function dismissed(): string {
+function oldDismissed(): string {
   try {
     return localStorage.getItem(DISMISSED_KEY) || "";
   } catch {
     return "";
+  }
+}
+
+function forgetOldDismissed() {
+  try {
+    localStorage.removeItem(DISMISSED_KEY);
+  } catch {
+    /* nothing kept */
   }
 }
 
@@ -39,7 +49,15 @@ let users = 0;
 
 async function refresh(force = false) {
   try {
-    set({ info: await api.update(force) });
+    let info = await api.update(force);
+    // A release this browser dismissed before the daemon kept it: hand it
+    // over once (unless the daemon has one already), then forget it here.
+    const old = oldDismissed();
+    if (old && "reminders" in info) {
+      if (!info.dismissed) info = await api.dismissUpdate(old);
+      forgetOldDismissed();
+    }
+    set({ info });
   } catch {
     /* the daemon is away; the offline screen says so */
   }
@@ -59,6 +77,12 @@ function subscribe(l: () => void) {
     listeners.delete(l);
     if (--users === 0) clearTimeout(timer);
   };
+}
+
+// reloadUpdate reads the update state again (after update_reminders
+// changed), without asking GitHub.
+export function reloadUpdate() {
+  void refresh();
 }
 
 // openReleaseNotes shows "What's new in vX" (from the sidebar card, the
@@ -108,6 +132,9 @@ function useUpdate() {
   // restart installs the downloaded update; Linker quits and opens again.
   const restart = async () => {
     set({ step: "installing" });
+    // A newer release than the downloaded one is downloaded first: poll so
+    // its progress shows.
+    setTimeout(() => refresh(), 150);
     try {
       await api.installUpdate();
       set({ step: "relaunching" });
@@ -119,11 +146,17 @@ function useUpdate() {
   return { ...s, check, download, cancel, restart };
 }
 
-type Phase = "disabled" | "checking" | "unreachable" | "latest" | "newer" | "downloading" | "failed" | "downloaded" | "installing" | "relaunching" | "loading";
+// useUpdatesOff: this build does not update itself, so there is nothing to
+// check, remind of or install.
+export function useUpdatesOff(): boolean {
+  return !!useSyncExternalStore(subscribe, () => state).info?.disabled;
+}
+
+type Phase = "disabled" | "checking" | "unreachable" | "rate_limited" | "check_failed" | "latest" | "newer" | "downloading" | "failed" | "downloaded" | "installing" | "relaunching" | "loading";
 
 function phaseOf(u: UpdateInfo | undefined, step: Step): Phase {
   if (step === "relaunching") return "relaunching";
-  if (step === "installing") return "installing";
+  if (step === "installing") return u?.downloading ? "downloading" : "installing";
   if (!u) return "loading";
   if (u.disabled) return "disabled";
   if (step === "checking") return "checking";
@@ -131,7 +164,7 @@ function phaseOf(u: UpdateInfo | undefined, step: Step): Phase {
   if (u.newer && u.downloaded) return "downloaded";
   if (u.newer && u.download_error) return "failed";
   if (u.newer) return "newer";
-  if (u.error) return "unreachable";
+  if (u.error) return u.error_kind === "rate_limited" ? "rate_limited" : u.error_kind === "unreachable" ? "unreachable" : "check_failed";
   return u.latest ? "latest" : "loading";
 }
 
@@ -140,10 +173,20 @@ function percent(u?: UpdateInfo) {
   return p && p.total > 0 ? Math.min(100, Math.floor((p.done * 100) / p.total)) : undefined;
 }
 
+// megabytes formats a size in bytes: one decimal under 10 MB, whole above.
+function megabytes(n: number) {
+  const mb = n / 1e6;
+  return `${mb < 10 ? mb.toFixed(1) : Math.round(mb)} MB`;
+}
+
 function Progress({ u }: { u?: UpdateInfo }) {
   const { t } = useT();
   const pct = percent(u);
-  const mb = ((u?.progress?.done ?? 0) / 1e6).toFixed(1);
+  const done = u?.progress?.done ?? 0;
+  const total = u?.progress?.total ?? 0;
+  // The percentage and the file's size when it is known; else what has
+  // arrived so far; nothing until the first bytes do.
+  const label = pct !== undefined ? `${pct}% · ${megabytes(total)}` : done > 0 ? megabytes(done) : "";
   return (
     <span
       className="flex items-center gap-2"
@@ -159,9 +202,11 @@ function Progress({ u }: { u?: UpdateInfo }) {
           style={pct === undefined ? undefined : { width: `${pct}%` }}
         />
       </span>
-      <span className="w-10 text-right text-[12px] tabular-nums text-muted" data-progress>
-        {pct === undefined ? `${mb} MB` : `${pct}%`}
-      </span>
+      {label && (
+        <span className="whitespace-nowrap text-end text-[12px] tabular-nums text-muted" data-progress>
+          {label}
+        </span>
+      )}
     </span>
   );
 }
@@ -172,11 +217,11 @@ export function UpdateRow() {
   const { t } = useT();
   const { info: u, step, check, download, cancel, restart } = useUpdate();
   const phase = phaseOf(u, step);
-  const notesLink = u?.newer && u.notes && (
+  const notesLink = u?.newer && (u.notes ? (
     <button className="text-[12px] text-accent2 hover:underline" onClick={openReleaseNotes} data-release-notes>
       {t("upd.whatsNew")}
     </button>
-  );
+  ) : u.url ? <a className="text-[12px] text-accent2 hover:underline" href={u.url} target="_blank" rel="noreferrer" data-release-link>{t("upd.releasePage")}</a> : null);
   const quiet = (children: ReactNode, tone = "text-muted") => <span className={`text-[12px] ${tone}`}>{children}</span>;
   let right: ReactNode = null;
   switch (phase) {
@@ -208,9 +253,13 @@ export function UpdateRow() {
       );
       break;
     case "unreachable":
+    case "rate_limited":
+    case "check_failed":
       right = (
         <>
-          {quiet(t("upd.unreachable"), "text-bad")}
+          <span className="max-w-[20rem] truncate text-[12px] text-bad" title={u?.error}>
+            {t(phase === "rate_limited" ? "upd.rateLimited" : phase === "unreachable" ? "upd.unreachable" : "upd.checkFailed")}
+          </span>
           <button className="btn-ghost" onClick={check}>
             {t("upd.retry")}
           </button>
@@ -296,16 +345,17 @@ export function UpdateRow() {
 export function UpdateNotice() {
   const { t } = useT();
   const { info: u, step, download, restart } = useUpdate();
-  const [hidden, setHidden] = useState(dismissed);
+  const toast = useToast();
   const phase = phaseOf(u, step);
-  if (!u?.newer || !u.latest || u.disabled || (hidden === u.latest && phase === "newer")) return null;
-  const dismiss = () => {
+  // Reminders off (settings update_reminders): no card until a download
+  // the person started is under way or ready.
+  if (!u?.newer || !u.latest || u.disabled || (phase === "newer" && (u.reminders === false || u.dismissed === u.latest))) return null;
+  const dismiss = async () => {
     try {
-      localStorage.setItem(DISMISSED_KEY, u.latest!);
-    } catch {
-      /* not kept */
+      set({ info: await api.dismissUpdate(u.latest!) });
+    } catch (e) {
+      toast.fail(e);
     }
-    setHidden(u.latest!);
   };
   const pct = percent(u);
   return (
@@ -314,7 +364,7 @@ export function UpdateNotice() {
       role="status"
       data-update-notice
     >
-      <b className="flex items-center gap-1.5 pr-4 text-[12.5px] font-semibold text-fg">
+      <b className="flex items-center gap-1.5 pe-4 text-[12.5px] font-semibold text-fg">
         <ArrowUpCircle size={14} className="shrink-0 text-accent" />
         {phase === "downloaded" ? t("upd.ready", { v: u.latest }) : t("upd.out", { v: u.latest })}
       </b>
@@ -337,16 +387,16 @@ export function UpdateNotice() {
               {t("upd.how")}
             </button>
           )}
-          {u.notes && (
+          {u.notes ? (
             <button className="text-accent2 hover:underline" onClick={openReleaseNotes}>
               {t("upd.whatsNew")}
             </button>
-          )}
+          ) : u.url ? <a className="text-accent2 hover:underline" href={u.url} target="_blank" rel="noreferrer" data-release-link>{t("upd.releasePage")}</a> : null}
         </span>
       )}
       {phase === "newer" && (
         <button
-          className="absolute right-1.5 top-1.5 rounded p-0.5 text-muted hover:bg-fg/5 hover:text-fg"
+          className="absolute end-1.5 top-1.5 rounded p-0.5 text-muted hover:bg-fg/5 hover:text-fg"
           aria-label={t("upd.dismiss")}
           title={t("upd.dismiss")}
           onClick={dismiss}
@@ -369,7 +419,7 @@ export function ReleaseNotesDialog() {
     window.addEventListener("linker-whats-new", open);
     return () => window.removeEventListener("linker-whats-new", open);
   }, []);
-  if (!notesOpen || !u?.newer || !u.latest) return null;
+  if (!notesOpen || !u?.newer || !u.latest || u.disabled) return null;
   const close = () => set({ notesOpen: false });
   const phase = phaseOf(u, step);
   const pct = percent(u);
@@ -409,7 +459,7 @@ export function ReleaseNotesDialog() {
       }
     >
       <div className="space-y-2.5 text-[13px] leading-relaxed" data-release-notes-body>
-        <Markdown text={notesFor(u.notes, lang)} />
+        {u.notes ? <Markdown text={notesFor(u.notes, lang)} /> : u.url && <a className="text-accent2 hover:underline" href={u.url} target="_blank" rel="noreferrer" data-release-link>{t("upd.releasePage")}</a>}
       </div>
     </Modal>
   );
@@ -418,7 +468,7 @@ export function ReleaseNotesDialog() {
 // notesFor keeps the reader's language: release notes hold English, then
 // Chinese after a **中文** line, and may add Traditional Chinese after a
 // **繁體中文** line (without one, Traditional readers get the Chinese
-// part). The download list is left out.
+// part); everyone else reads the English. The download list is left out.
 export function notesFor(notes: string | undefined, lang: string): string {
   const parts: Record<string, string> = {};
   let key = "en";
@@ -448,11 +498,11 @@ function Markdown({ text }: { text: string }) {
       const items = list.items.map((it, i) => <li key={i}>{inline(it)}</li>);
       blocks.push(
         list.ordered ? (
-          <ol key={blocks.length} className="list-decimal space-y-1 pl-5">
+          <ol key={blocks.length} className="list-decimal space-y-1 ps-5">
             {items}
           </ol>
         ) : (
-          <ul key={blocks.length} className="list-disc space-y-1 pl-5">
+          <ul key={blocks.length} className="list-disc space-y-1 ps-5">
             {items}
           </ul>
         ),

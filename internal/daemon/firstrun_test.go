@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"os"
 	"strings"
 	"testing"
 
@@ -120,6 +121,11 @@ func TestStartReportsBusyPortWithAFreeOne(t *testing.T) {
 	}
 	if st := s.Status(); st.LastErrorCode != api.ReasonPortBusy || st.LastErrorArgs["addr"] != addr {
 		t.Fatalf("status last error code %q %v", st.LastErrorCode, st.LastErrorArgs)
+	}
+	// The program that holds the port is named, where the system tells
+	// (here: this test process).
+	if i := ae.StartIssue; i.HolderPID != 0 && (i.HolderPID != os.Getpid() || i.HolderName == "" || i.HolderLinker) {
+		t.Fatalf("holder: pid %d (want %d), name %q, linker %v", i.HolderPID, os.Getpid(), i.HolderName, i.HolderLinker)
 	}
 	free := ae.StartIssue.FreeListen
 	if !strings.Contains(strings.Join(ae.Details, "; "), "free: "+free) {

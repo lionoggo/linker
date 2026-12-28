@@ -97,12 +97,16 @@ func TestShareLinksForEveryProtocol(t *testing.T) {
 			t.Errorf("%s: %s: %+v", truncate(c.link), msg, n)
 		}
 	}
-	for link, reason := range map[string]string{
-		"vless://" + tUUID + "@v.example.com:443?type=xhttp#X":                                  "xhttp",
+	skips := map[string]string{
+		"trojan://pw@t.example.com:443?type=xhttp#X":                                            "VLESS only",
 		"naive+https://u:p@n.example.com:443#N":                                                 "not supported yet",
 		"hysteria://h.example.com:443?protocol=faketcp&auth=a&upmbps=1":                         "faketcp",
 		"wireguard://" + q(tWGKey) + "@1.2.3.4:51820?publickey=x&address=10.0.0.2&reserved=1,2": "three bytes",
-	} {
+	}
+	if !XHTTPBuilt {
+		skips["vless://"+tUUID+"@v.example.com:443?type=xhttp#X"] = "this build"
+	}
+	for link, reason := range skips {
 		if _, err := ParseURI(link); err == nil || !strings.Contains(err.Error(), reason) {
 			t.Errorf("%s: err %v, want %q", truncate(link), err, reason)
 		}
@@ -137,10 +141,18 @@ func TestBase64SubscriptionWithNewTypes(t *testing.T) {
 	for _, n := range res.Nodes {
 		types = append(types, n.Type)
 	}
-	if strings.Join(types, " ") != "shadowsocks hysteria2 hysteria anytls wireguard ssh tuic" {
+	wantTypes := "shadowsocks hysteria2 hysteria anytls wireguard ssh tuic"
+	if XHTTPBuilt {
+		wantTypes += " vless"
+	}
+	if strings.Join(types, " ") != wantTypes {
 		t.Fatalf("types: %v", types)
 	}
-	if len(res.Skipped) != 1 || !strings.Contains(res.Skipped[0].Reason, "xhttp") {
+	if XHTTPBuilt {
+		if len(res.Skipped) != 0 {
+			t.Fatalf("skipped: %+v", res.Skipped)
+		}
+	} else if len(res.Skipped) != 1 || res.Skipped[0].Code != SkipXHTTP || res.Skipped[0].Item != "XHTTP" {
 		t.Fatalf("skipped: %+v", res.Skipped)
 	}
 }
@@ -183,6 +195,7 @@ func TestClashProxiesForEveryProtocol(t *testing.T) {
 	check("SSH", got["SSH"].Username == "root" && got["SSH"].HostKey[0] == "ssh-ed25519 AAAA")
 	check("SNELL4", got["SNELL4"].Version == 4 && got["SNELL4"].Obfs == "tls" && got["SNELL4"].ObfsHost == "www.bing.com")
 	check("SNELL6", got["SNELL6"].Version == 6)
+	check("AWG", got["AWG"].WireGuard != nil && got["AWG"].WireGuard.Amnezia != nil && got["AWG"].WireGuard.Amnezia.Jc == 4)
 
 	skipped := map[string]string{}
 	for _, s := range res.Skipped {
@@ -190,14 +203,28 @@ func TestClashProxiesForEveryProtocol(t *testing.T) {
 	}
 	for name, reason := range map[string]string{
 		"SNELL3": "version 3 is not supported", "SNELL-OLD": "version 1 is not supported", "TUIC4": "TUIC v4",
-		"HY1-TCP": "faketcp", "NAIVE": "not supported yet", "XHTTP": "xhttp", "AWG": "AmneziaWG",
+		"HY1-TCP": "faketcp", "NAIVE": "not supported yet",
 	} {
 		if !strings.Contains(skipped[name], reason) {
 			t.Errorf("%s: skipped reason %q, want %q", name, skipped[name], reason)
 		}
 	}
-	if len(res.Nodes) != 17 {
-		t.Errorf("imported %d nodes, want 17; skipped %v", len(res.Nodes), skipped)
+	codes := map[string]string{}
+	for _, s := range res.Skipped {
+		codes[s.Item] = s.Code
+		if strings.Contains(s.Reason, "clash proxy") {
+			t.Errorf("%s: the reason repeats the name: %q", s.Item, s.Reason)
+		}
+	}
+	wantXHTTP, wantNodes := SkipXHTTP, 18
+	if XHTTPBuilt {
+		wantXHTTP, wantNodes = "", 19
+	}
+	if codes["XHTTP"] != wantXHTTP || codes["NAIVE"] != "" {
+		t.Errorf("codes: %v", codes)
+	}
+	if len(res.Nodes) != wantNodes {
+		t.Errorf("imported %d nodes, want %d; skipped %v", len(res.Nodes), wantNodes, skipped)
 	}
 }
 

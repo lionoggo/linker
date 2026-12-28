@@ -18,7 +18,18 @@ func TestSkillCommandsExist(t *testing.T) {
 			m[3], m[2] = " "+m[2]+m[3], ""
 		}
 		var c *Command
+		// A verb of two words: `linker device gateway on`.
 		for _, cmd := range commands {
+			if v, rest, ok := strings.Cut(strings.TrimPrefix(m[3], " "), " "); ok || rest == "" {
+				if v != "" && !strings.HasPrefix(v, "-") && cmd.Noun == m[1] && cmd.Verb == m[2]+" "+v {
+					c, m[3] = cmd, " "+rest
+				}
+			}
+		}
+		for _, cmd := range commands {
+			if c != nil {
+				break
+			}
 			if cmd.Noun == m[1] && (cmd.Verb == m[2] || cmd.Verb == "" && m[2] == "") {
 				c = cmd
 			}
@@ -44,7 +55,8 @@ func TestSkillCommandsExist(t *testing.T) {
 
 // notInSkill are commands an agent never runs itself.
 var notInSkill = map[string]string{
-	"helper run": "the Linker Helper service's own entry point, started by launchd or systemd",
+	"helper run":       "the Linker Helper service's own entry point, started by launchd or systemd",
+	"helper set-owner": "an administrator's command (sudo) for a Mac shared by several users",
 }
 
 // The skill names every command, so an agent that reads it knows they
@@ -67,6 +79,11 @@ func TestSkillNamesEveryCommand(t *testing.T) {
 		if len(w) == 1 || strings.HasPrefix(w[1], "-") {
 			named[w[0]] = true
 			continue
+		}
+		if len(w) > 2 && !strings.HasPrefix(w[2], "-") {
+			for _, v := range regexp.MustCompile(`[/|\\]+`).Split(w[2], -1) {
+				named[w[0]+" "+w[1]+" "+v] = true
+			}
 		}
 		for _, v := range regexp.MustCompile(`[/|\\]+`).Split(w[1], -1) {
 			named[w[0]+" "+v] = true

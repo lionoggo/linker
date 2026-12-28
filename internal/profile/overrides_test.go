@@ -3,6 +3,7 @@ package profile
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -270,6 +271,8 @@ func TestOverrideErrors(t *testing.T) {
 		"unknown field":   {`[{name: A, scope: all, nodes: {patch: [{match: ".", set: {colour: red}}]}}]`, OverrideInvalid},
 		"wrong type":      {`[{name: A, scope: all, nodes: {patch: [{match: ".", set: {tls.insecure: "yes"}}]}}]`, OverrideInvalid},
 		"bad fingerprint": {`[{name: A, scope: all, nodes: {patch: [{match: ".", set: {tls.fingerprint: netscape}}]}}]`, OverrideInvalid},
+		"bad cipher":      {`[{name: A, scope: all, nodes: {patch: [{match: ".", set: {security: rot13}}]}}]`, OverrideInvalid},
+		"empty cipher":    {`[{name: A, scope: all, nodes: {patch: [{match: ".", set: {security: ""}}]}}]`, OverrideInvalid},
 		"empty patch":     {`[{name: A, scope: all, nodes: {patch: [{match: "."}]}}]`, OverrideInvalid},
 		"select first":    {`[{name: A, scope: all, groups: {prepend: [{name: G, type: select, proxies: [DIRECT]}]}}]`, OverrideMainGroup},
 		"group exists":    {`[{name: A, scope: all, groups: {append: [{name: Old, type: select, proxies: [DIRECT]}]}}]`, OverrideGroupExists},
@@ -565,5 +568,45 @@ overrides:
 	_, owner, _ := p.WithOverrideRoutes()
 	if fmt.Sprint(owner.Removed) != "map[1:A 2:B]" {
 		t.Fatalf("removed %v", owner.Removed)
+	}
+}
+
+// A patch may set a VMess node's cipher (#356); other protocols skip it.
+func TestOverrideVMessSecurity(t *testing.T) {
+	p, err := Parse([]byte(overrideBase + `
+overrides:
+  - name: Cipher
+    scope: all
+    nodes:
+      patch:
+        - {match: ".", set: {security: aes-128-gcm}}
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	vm := node.Node{Name: "LA ws", Type: node.TypeVMess, Server: "la.air.example", Port: 443, UUID: "b831381d-6324-4d53-ad4f-8cda48b30811",
+		Security: "auto", TLS: &node.TLS{Enabled: true, SNI: "la.air.example"}, Transport: &node.Transport{Type: "ws", Path: "/html"}}
+	r, err := p.Resolve(func(name string) []node.Node {
+		if name == "air" {
+			return append(overrideSubs("air"), vm)
+		}
+		return overrideSubs(name)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, _ := r.Node("LA ws")
+	if got.Security != "aes-128-gcm" {
+		t.Fatalf("vmess security: %q", got.Security)
+	}
+	hk, _ := r.Node("HK 01")
+	if hk.Security != "" {
+		t.Fatalf("trojan got a cipher: %q", hk.Security)
+	}
+	if w := warnCodes(r); !strings.Contains(w, OverrideFieldUnsupported+":Cipher:HK 01") {
+		t.Fatalf("warnings: %s", w)
+	}
+	if !slices.Contains(PatchFields(), "security") {
+		t.Fatalf("PatchFields: %v", PatchFields())
 	}
 }

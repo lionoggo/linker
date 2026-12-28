@@ -11,24 +11,35 @@ step says so. Do not print subscription URLs, node passwords or tokens.
 
 ## 1. Find the `linker` CLI
 
+macOS and Linux:
+
 ```bash
 command -v linker || ls ~/.local/bin/linker /Applications/Linker.app/Contents/Resources/linker 2>/dev/null
 ```
 
+Windows (PowerShell):
+
+```powershell
+Get-Command linker -ErrorAction SilentlyContinue; Test-Path "$HOME\.local\bin\linker.exe"
+```
+
 - Found in `~/.local/bin` or inside `/Applications/Linker.app`: use that path. The Linker app
-  links its CLI into `~/.local/bin` each time it starts; if `~/.local/bin` is not on `PATH`,
-  call it by full path or add it to `PATH` for this session.
+  on macOS links its CLI into `~/.local/bin` each time it starts; if `~/.local/bin` is not on
+  `PATH`, call it by full path or add it to `PATH` for this session.
 - Not found, macOS, and `/Applications/Linker.app` exists: ask the person to open the Linker
   app once (it installs the CLI), then check again.
-- Not found otherwise: install it from source (needs Go; Go downloads the right toolchain):
+- Not found otherwise (Windows, where the app does not include the CLI; Linux; a Mac without
+  the app): this is a fork, and upstream's release archives do not have its commands. Ask the
+  person for a checkout of this repository, and build the CLI there (needs Go; Go downloads the
+  right toolchain). The CLI talks to the Linker app already running on this computer.
 
   ```bash
-  go install -tags with_gvisor,with_quic,with_utls,with_wireguard,with_clash_api,with_dhcp \
-    github.com/chenhg5/linker/cmd/linker@main
+  make build                                       # bin/linker
+  mkdir -p ~/.local/bin && install -m 755 bin/linker ~/.local/bin/linker
   ```
 
-  In mainland China, set `GOPROXY=https://goproxy.cn,direct` for that command.
-  The binary lands in `$(go env GOPATH)/bin`.
+  In mainland China, set `GOPROXY=https://goproxy.cn,direct` for `make build`. Ask the person
+  before adding `~/.local/bin` to their `PATH` for good.
 
 Check: `linker version` prints a version.
 

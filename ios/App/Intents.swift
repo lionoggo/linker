@@ -92,14 +92,14 @@ struct SetModeIntent: AppIntent {
     }
 }
 
-/// The lines of the main group (the first group picked by hand), for the
+/// The lines of the main group (AppModel.mainGroup), for the
 /// Choose Line action's list. Plain names, not an AppEntity: the system did
 /// not register a line entity at run time ("not a registered AppEntity
 /// identifier"), and a name is also what a saved shortcut keeps.
 struct LineOptions: DynamicOptionsProvider {
     func results() async throws -> [String] {
         let status = try await linker { client in try client.get("/v1/status", as: Status.self) }
-        return status.groups?.first { $0.type == "select" }?.members ?? []
+        return AppModel.mainGroup(in: status)?.members ?? []
     }
 }
 
@@ -136,7 +136,7 @@ struct SelectLineIntent: AppIntent {
             var target = named ?? ""
             if target.isEmpty {
                 let status = try client.get("/v1/status", as: Status.self)
-                target = status.groups?.first { $0.type == "select" }?.name ?? ""
+                target = AppModel.mainGroup(in: status)?.name ?? ""
             }
             return try client.post("/v1/groups/select", SelectRequest(group: target, member: member)).text
         }

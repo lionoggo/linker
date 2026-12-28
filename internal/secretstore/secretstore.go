@@ -12,9 +12,10 @@ import (
 
 // Kinds of store.
 const (
-	KindKeychain = "keychain" // macOS login keychain
+	KindKeychain = "keychain" // macOS login keychain; on iPhone, the app's Keychain
 	KindDPAPI    = "dpapi"    // Windows data protection, this user only
 	KindFile     = "file"     // AES-256-GCM file, key in a 0600 file next to it
+	KindKeystore = "keystore" // Android Keystore (the phone app keeps them)
 )
 
 // Store keeps named secrets.
@@ -53,6 +54,10 @@ var ErrName = errors.New("secret name must be 1 to 64 of a-z, 0-9 and -")
 
 // ErrTooLong is returned for a value longer than MaxValue.
 var ErrTooLong = errors.New("secret is too long")
+
+// Check says whether name and value can be kept: for stores outside this
+// package (the phone app's).
+func Check(name, value string) error { return check(name, value) }
 
 func check(name, value string) error {
 	if !validName.MatchString(name) {

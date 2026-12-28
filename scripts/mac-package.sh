@@ -40,7 +40,7 @@ trap 'rm -rf "$work"' EXIT
 sign() { # sign <path> [extra codesign flags]
   p=$1; shift
   if [ -n "$ID" ]; then
-    codesign --force --options runtime --timestamp "$@" --sign "$ID" "$p"
+    sh scripts/codesign.sh --force --options runtime --timestamp "$@" --sign "$ID" "$p"
   else
     codesign --force "$@" --sign - "$p"
   fi
@@ -94,6 +94,7 @@ sign dist/Linker.app
 mv dist/Linker.app dist/universal.app
 for a in universal arm64 amd64; do
   codesign --verify --strict --deep "dist/$a.app"
+  sh scripts/check-mac-bundle.sh "dist/$a.app"
 done
 
 if [ -n "$ID" ] && [ -n "$PROFILE" ]; then
@@ -142,10 +143,10 @@ else
   mkdir -p "$work/stage"
   ditto dist/Linker.app "$work/stage/Linker.app"
   ln -s /Applications "$work/stage/Applications"
-  hdiutil create -quiet -volname Linker -srcfolder "$work/stage" -ov -format UDZO "$dmg"
+  hdiutil create -quiet -volname Linker -srcfolder "$work/stage" -ov -format ULMO "$dmg"
 fi
 if [ -n "$ID" ]; then
-  codesign --force --timestamp --sign "$ID" "$dmg"
+  sh scripts/codesign.sh --force --timestamp --sign "$ID" "$dmg"
   if [ -n "$PROFILE" ]; then
     notarize "$dmg"
     xcrun stapler staple "$dmg"

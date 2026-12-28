@@ -15,7 +15,8 @@ func TestMobilePlatforms(t *testing.T) {
 }
 
 // Without Android-only settings or process rules, Android compiles like
-// iOS except that it names the app behind each connection.
+// iOS except that it names the app behind each connection and refuses
+// what comes from apps outside its VPN (androidOwnerRules).
 func TestAndroidLikeIOSPlusFindProcess(t *testing.T) {
 	y := base + "rules:\n  - DOMAIN-SUFFIX,example.com,Proxy\n  - MATCH,Proxy\n"
 	ios := build(t, y, Options{Platform: PlatformIOS})
@@ -23,7 +24,18 @@ func TestAndroidLikeIOSPlusFindProcess(t *testing.T) {
 	if android["route"].(map[string]any)["find_process"] != true {
 		t.Fatal("Android: find_process off")
 	}
-	delete(android["route"].(map[string]any), "find_process")
+	route := android["route"].(map[string]any)
+	delete(route, "find_process")
+	var rules []any
+	for _, r := range route["rules"].([]any) {
+		if m := r.(map[string]any); m["user_id"] == nil {
+			rules = append(rules, r)
+		}
+	}
+	if len(rules) != len(route["rules"].([]any))-1 {
+		t.Fatalf("Android: not one owner rule in %v", route["rules"])
+	}
+	route["rules"] = rules
 	a, _ := json.Marshal(ios)
 	b, _ := json.Marshal(android)
 	if string(a) != string(b) {
@@ -121,5 +133,46 @@ func TestAndroidPerApp(t *testing.T) {
 	desk := build(t, base+"tun: true\nandroid: {per_app: include, "+apps+"}\n", Options{})
 	if b, _ := json.Marshal(desk); strings.Contains(string(b), "_package") {
 		t.Fatal(string(b))
+	}
+}
+
+// On Android a plain WireGuard line runs on the AmneziaWG endpoint with
+// every setting off (WireGuard on the wire, without sing-box's batches of
+// 64 KB buffers); a WARP line with reserved bytes, and every line on the
+// other platforms, stays on sing-box's endpoint.
+func TestAndroidPlainWireGuardIsUnbatched(t *testing.T) {
+	y := `proxies:
+  - {name: WG, type: wireguard, server: 203.0.113.1, port: 51820, wireguard: {private_key: aaaa, local_address: [10.0.0.2/32], peers: [{public_key: bbbb}]}}
+  - {name: WARP, type: wireguard, server: 203.0.113.2, port: 2408, wireguard: {private_key: aaaa, local_address: [10.0.0.3/32], peers: [{public_key: bbbb, reserved: [1, 2, 3]}]}}
+  - {name: AWG, type: wireguard, server: 203.0.113.3, port: 51820, wireguard: {private_key: aaaa, local_address: [10.0.0.4/32], peers: [{public_key: bbbb}], amnezia: {jc: 4, jmin: 40, jmax: 70}}}
+groups:
+  - {name: Proxy, type: select, proxies: [WG, WARP, AWG]}
+rules:
+  - MATCH,Proxy
+`
+	types := func(platform string) map[string]string {
+		got := map[string]string{}
+		for _, e := range build(t, y, Options{Platform: platform})["endpoints"].([]any) {
+			e := e.(map[string]any)
+			typ := e["type"].(string)
+			if a, ok := e["amnezia"].(map[string]any); ok && len(a) == 0 {
+				typ += " (plain)"
+			}
+			got[e["tag"].(string)] = typ
+		}
+		return got
+	}
+	want := map[string]map[string]string{
+		PlatformAndroid: {"WG": TypeAmneziaWG + " (plain)", "WARP": "wireguard", "AWG": TypeAmneziaWG},
+		PlatformIOS:     {"WG": "wireguard", "WARP": "wireguard", "AWG": TypeAmneziaWG},
+		"":              {"WG": "wireguard", "WARP": "wireguard", "AWG": TypeAmneziaWG},
+	}
+	for platform, w := range want {
+		got := types(platform)
+		for tag, typ := range w {
+			if got[tag] != typ {
+				t.Errorf("platform %q: %s is %q, want %q", platform, tag, got[tag], typ)
+			}
+		}
 	}
 }

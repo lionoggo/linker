@@ -2,6 +2,9 @@ package profile
 
 import (
 	"encoding/json"
+	"reflect"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -235,5 +238,187 @@ rules:
 	got, _ = ImportLocal(cur, imp, []string{LocalFakeIPFilter})
 	if len(got.FakeIPFilter) != 5 {
 		t.Fatalf("taken: %v", got.FakeIPFilter)
+	}
+}
+
+// mihomo's wildcards: "*" is exactly one label. Linker's own profile keeps
+// a leading "*." as a domain suffix (as before); a "*" elsewhere, or the
+// WILDCARD: prefix, is a wildcard.
+func TestDNSPolicyWildcard(t *testing.T) {
+	for in, want := range map[string]string{
+		"www.*.Example.com":      "WILDCARD:www.*.example.com",
+		"wildcard:*.Example.com": "WILDCARD:*.example.com",
+		"*.example.com":          "example.com",
+		"+.*.example.com":        "WILDCARD:+.*.example.com",
+	} {
+		if got := NormalizeDNSMatch(in); got != want {
+			t.Errorf("NormalizeDNSMatch(%q) = %q, want %q", in, got, want)
+		}
+	}
+	for _, c := range []struct {
+		pattern, name string
+		want          bool
+	}{
+		{"*.example.com", "a.example.com", true},
+		{"*.example.com", "A.Example.com.", true},
+		{"*.example.com", "example.com", false},
+		{"*.example.com", "a.b.example.com", false},
+		{"www.*.com", "www.foo.com", true},
+		{"www.*.com", "www.foo.bar.com", false},
+		{"*.*.example.com", "a.b.example.com", true},
+	} {
+		if got := WildcardMatch(c.pattern, c.name); got != c.want {
+			t.Errorf("WildcardMatch(%q, %q) = %v", c.pattern, c.name, got)
+		}
+		re := regexp.MustCompile(WildcardRegex(c.pattern))
+		if got := re.MatchString(strings.TrimSuffix(strings.ToLower(c.name), ".")); got != c.want {
+			t.Errorf("WildcardRegex(%q) on %q = %v", c.pattern, c.name, got)
+		}
+	}
+	if got := WildcardRegex("*.ex-ample.com"); got != `^[^.]+\.ex-ample\.com$` {
+		t.Errorf("regex %s", got)
+	}
+	for in, ok := range map[string]bool{"*.example.com": true, "www.*.com": true, "*": true, "a*.com": false, "*..com": false, "example.com": false, "*.exa mple.com": false} {
+		if got := validWildcard(in); got != ok {
+			t.Errorf("validWildcard(%q) = %v", in, got)
+		}
+	}
+	bad, err := Parse([]byte("dns:\n  policy:\n    - {match: \"WILDCARD:a*.com\", server: direct}\nrules: ['MATCH,DIRECT']\n"))
+	if err == nil {
+		_, err = bad.Resolve(nil)
+	}
+	if err == nil || !strings.Contains(err.Error(), "wildcard") {
+		t.Fatalf("bad wildcard accepted: %v", err)
+	}
+	p, err := Parse([]byte("dns:\n  policy:\n    - {match: \"www.*.corp.example\", server: direct}\nrules: ['MATCH,DIRECT']\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pol := p.DNS.Policy[0]; pol.Match != "WILDCARD:www.*.corp.example" || !pol.Matches("www.eu.corp.example") || pol.Matches("corp.example") {
+		t.Fatalf("policy %+v", pol)
+	}
+}
+
+// mihomo nameserver-policy keys: wildcards keep their one-label meaning,
+// comma lists split, and a domain in a geosite: list stays a domain.
+func TestClashNameserverPolicyKeyForms(t *testing.T) {
+	p, warns, err := FromClash([]byte(`
+proxies:
+  - {name: HK, type: trojan, server: hk.example.com, port: 443, password: pw}
+rules:
+  - MATCH,DIRECT
+dns:
+  nameserver-policy:
+    '*.wild.example': 223.5.5.5
+    'www.*.example.com': 223.5.5.5
+    '+.a.example,+.b.example': tls://1.1.1.1
+    'geosite:cn,+.mixed.example,private': 1.1.1.1
+    '*.*.lan': system
+    'a*.bad.example': 1.1.1.1
+    '+.dhcp.example': dhcp://en0
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pols []string
+	for _, pol := range p.DNS.Policy {
+		pols = append(pols, pol.Match)
+	}
+	want := "WILDCARD:*.wild.example WILDCARD:www.*.example.com a.example b.example GEOSITE:cn mixed.example GEOSITE:private WILDCARD:*.*.lan"
+	if got := strings.Join(pols, " "); got != want {
+		t.Fatalf("policy:\n got %s\nwant %s", got, want)
+	}
+	if _, err := p.Resolve(nil); err != nil {
+		t.Fatalf("imported profile does not resolve: %v", err)
+	}
+	var items []string
+	for _, w := range warns {
+		items = append(items, w.Item+": "+w.Reason)
+	}
+	all := strings.Join(items, "\n")
+	for _, w := range []string{"nameserver-policy a*.bad.example", "nameserver-policy +.dhcp.example"} {
+		if !strings.Contains(all, w) {
+			t.Errorf("missing warning %q in\n%s", w, all)
+		}
+	}
+	if strings.Contains(all, "wild.example") || strings.Contains(all, "mixed") {
+		t.Errorf("supported keys warned about:\n%s", all)
+	}
+}
+
+func TestDNSRemoteDetourField(t *testing.T) {
+	p, err := Parse([]byte("dns: {remote: [127.0.0.1], remote_detour: \" Proxy \"}\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.DNS.RemoteDetour != "" || p.DNS.RemoteDirect() {
+		t.Fatalf("proxy is the default, written as nothing: %q", p.DNS.RemoteDetour)
+	}
+	p, err = Parse([]byte("dns: {remote_detour: DIRECT}\n"))
+	if err != nil || !p.DNS.RemoteDirect() {
+		t.Fatalf("direct: %v %+v", err, p.DNS)
+	}
+	b, _ := p.Marshal()
+	if !strings.Contains(string(b), "remote_detour: direct") {
+		t.Fatalf("not saved:\n%s", b)
+	}
+	p.DNS.RemoteDetour = "tunnel"
+	if _, err := p.Resolve(nil); err == nil || !strings.Contains(err.Error(), "remote_detour") {
+		t.Fatalf("unknown value resolved: %v", err)
+	}
+	for host, want := range map[string]bool{"127.0.0.1": true, "127.1.2.3": true, "::1": true, "[::1]": true, "localhost": true, "LocalHost": true, "dns.localhost": true,
+		"::ffff:127.0.0.1": true, "1.1.1.1": false, "10.0.0.53": false, "127.0.0.1.example": false, "": false} {
+		if IsLoopbackDNS(host) != want {
+			t.Errorf("IsLoopbackDNS(%q) = %v", host, !want)
+		}
+	}
+	for addr, want := range map[string]string{"127.0.0.1:5335": "127.0.0.1", "tls://dns.google": "dns.google", "https://[::1]/dns-query": "::1", "system": "", "1.1.1.1": "1.1.1.1"} {
+		if got := DNSServerHost(addr); got != want {
+			t.Errorf("DNSServerHost(%q) = %q, want %q", addr, got, want)
+		}
+	}
+}
+
+// Every dns key, upstream's and this fork's, is known and survives a save.
+func TestDNSKeysRoundTrip(t *testing.T) {
+	typ := reflect.TypeOf(DNS{})
+	var keys []string
+	for i := range typ.NumField() {
+		if key, _, _ := strings.Cut(typ.Field(i).Tag.Get("yaml"), ","); key != "" {
+			keys = append(keys, key)
+		}
+	}
+	if want := slices.Sorted(slices.Values(DNSKeys)); !slices.Equal(slices.Sorted(slices.Values(keys)), want) {
+		t.Fatalf("DNSKeys %v, the struct has %v", want, keys)
+	}
+	const y = `dns:
+  remote: ["https://1.1.1.1/dns-query"]
+  remote_detour: direct
+  direct: ["223.5.5.5"]
+  proxy_server: ["119.29.29.29"]
+  hosts: {nas.test: [10.0.0.2]}
+  servers: [{name: work, url: "tls://192.0.2.1", via: DIRECT}]
+  policy: [{match: "WILDCARD:*.corp.example", resolver: work}, {match: x.test, server: remote}]
+rules: ["MATCH,DIRECT"]
+`
+	p, err := Parse([]byte(y))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Resolve(nil); err != nil {
+		t.Fatal(err)
+	}
+	out, err := p.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, err := Parse(out)
+	if err != nil || !reflect.DeepEqual(again.DNS, p.DNS) {
+		t.Fatalf("dns changed on save (%v):\n%s", err, out)
+	}
+	for _, key := range DNSKeys {
+		if !strings.Contains(string(out), "    "+key+":") && !strings.Contains(string(out), "  "+key+":") {
+			t.Errorf("%s is gone:\n%s", key, out)
+		}
 	}
 }

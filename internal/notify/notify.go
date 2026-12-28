@@ -37,6 +37,9 @@ var rules = map[string]rule{
 	api.EvTailnetLogin:     {api.NoteTailnet, "devices"},
 	api.EvMemoryHigh:       {api.NotePerformance, "home"},
 	api.EvMemoryGrowing:    {api.NotePerformance, "home"},
+	api.EvHelperReconnect:  {api.NoteEnhanced, "home"},
+	api.EvHelperRecovered:  {api.NoteEnhanced, "home"},
+	api.EvHelperGaveUp:     {api.NoteEnhanced, "home"},
 }
 
 // Category is the category of an event code, if it has one.
@@ -83,9 +86,9 @@ func Decide(ev api.Event, settings map[string]bool, last map[string]time.Time, n
 }
 
 // texts are the system notification's title and body per code, English,
-// Simplified Chinese, then Traditional Chinese; {name} and the like are the event's values. The app's
-// pages have the same texts in web/src/i18n.tsx (note.<code>); a test
-// keeps them in step.
+// Simplified Chinese, then Traditional Chinese; {name} and the like are the
+// event's values. The app's pages have the same texts in web/src/i18n.tsx
+// (note.<code>); a test keeps them in step.
 var texts = map[string][3][2]string{
 	api.EvSubExpired:       {{"Subscription expired", "{name}: the plan expired on {date}."}, {"订阅已到期", "{name}：套餐已于 {date} 到期。"}, {"訂閱已到期", "{name}：方案已於 {date} 到期。"}},
 	api.EvSubExhausted:     {{"Subscription out of data", "{name}: the plan has no data left."}, {"订阅流量用完", "{name}：套餐流量已经用完。"}, {"訂閱流量用完", "{name}：方案流量已經用完。"}},
@@ -105,6 +108,9 @@ var texts = map[string][3][2]string{
 	api.EvTailnetLogin:     {{"Tailnet login needed", "Log in to the tailnet to reach its devices."}, {"tailnet 需要登录", "登录 tailnet 后才能访问其中的设备。"}, {"tailnet 需要登入", "登入 tailnet 後才能存取其中的裝置。"}},
 	api.EvMemoryHigh:       {{"Linker is using a lot of memory", "Linker's processes use {memory}. Restarting Linker gives it back."}, {"Linker 占用内存过高", "Linker 的进程共占用 {memory}，重启 Linker 可以释放。"}, {"Linker 佔用記憶體過高", "Linker 的程序共佔用 {memory}，重新啟動 Linker 可以釋放。"}},
 	api.EvMemoryGrowing:    {{"Linker's memory keeps rising", "From {from} to {to} in {minutes} minutes. The Overview page's performance card shows more."}, {"Linker 内存持续上涨", "{minutes} 分钟内从 {from} 涨到 {to}，概览页的性能卡片里可以看详情。"}, {"Linker 記憶體持續上漲", "{minutes} 分鐘內從 {from} 漲到 {to}，總覽頁的效能卡片裡可以看詳情。"}},
+	api.EvHelperReconnect:  {{"Linker did not reconnect", "The Linker Helper was updated, but Linker could not connect again. Turn it on again on Overview."}, {"Linker 没能重新连接", "Linker Helper 已更新，但 Linker 没能重新连接。请在概览重新开启。"}, {"Linker 沒能重新連線", "Linker Helper 已更新，但 Linker 沒能重新連線。請在總覽重新開啟。"}},
+	api.EvHelperRecovered:  {{"Linker reconnected", "The Linker Helper restarted unexpectedly; Linker connected again by itself."}, {"Linker 已重新连接", "Linker Helper 意外重启，Linker 已自动重新连接。"}, {"Linker 已重新連線", "Linker Helper 意外重新啟動，Linker 已自動重新連線。"}},
+	api.EvHelperGaveUp:     {{"Linker did not reconnect", "The Linker Helper restarted unexpectedly and Linker could not connect again. Turn Linker on again on Overview."}, {"Linker 没能重新连接", "Linker Helper 意外重启，Linker 没能重新连接。请在概览点「开启」。"}, {"Linker 沒能重新連線", "Linker Helper 意外重新啟動，Linker 沒能重新連線。請在總覽點「開啟」。"}},
 }
 
 // Text is the title and body of a notification in lang.

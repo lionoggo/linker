@@ -10,11 +10,20 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- "Connect at startup" (BootReceiver). -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- Scan a subscription's or a line's QR code (asked for when used). -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera.any" android:required="false" />
 
     <!-- Per-app VPN names other apps (VpnService.Builder.addAllowedApplication,
-         the app picker). Android 11+ hides apps unless declared: apps people
-         open (a launcher entry) are enough for per-app settings, and avoid
-         QUERY_ALL_PACKAGES, which Google Play restricts (docs/android-plan.md). -->
+         the app picker). Android 11+ hides apps unless declared. The APKs on
+         GitHub see every app, so the picker's "Show system apps" can offer
+         services without a launcher entry (V2EX #307). Google Play restricts
+         QUERY_ALL_PACKAGES: a Play build (-PlinkerPlay) removes it
+         (src/play/AndroidManifest.xml) and keeps only the launchable apps
+         below (docs/android-plan.md). -->
+    <uses-permission
+        android:name="android.permission.QUERY_ALL_PACKAGES"
+        tools:ignore="QueryAllPackagesPermission" />
     <queries>
         <intent>
             <action android:name="android.intent.action.MAIN" />
@@ -25,10 +34,12 @@
     <application
         android:name=".LinkerApplication"
         android:allowBackup="false"
-        android:icon="@drawable/ic_linker"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:supportsRtl="true"
-        android:theme="@android:style/Theme.Material.NoActionBar">
+        android:enableOnBackInvokedCallback="true"
+        android:theme="@style/Theme.Linker">
 
         <activity
             android:name=".MainActivity"

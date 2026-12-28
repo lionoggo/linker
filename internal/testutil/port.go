@@ -6,37 +6,60 @@ import (
 	"math/rand/v2"
 	"net"
 	"strconv"
+	"sync"
 	"testing"
 )
 
+// Ports below every system's dynamic (ephemeral) range: Linux starts it at
+// 32768, Windows and macOS at 49152.
+const (
+	stableLow  = 15000
+	stableHigh = 32000
+)
+
+var (
+	givenMu sync.Mutex
+	given   = map[int]bool{}
+)
+
 // FreePort returns a port on 127.0.0.1 that is free for both TCP and UDP
-// (Shadowsocks and mixed inbounds listen on both). Windows reserves ranges
-// of ports (Hyper-V, WSL), often inside the dynamic range the system hands
-// out, so a port it gives for one protocol may be refused for the other.
-// It tries ports the system gives for UDP, then for TCP, then random ports
-// below the dynamic range; each must take both.
+// (Shadowsocks and mixed inbounds listen on both).
+//
+// The port is outside the system's dynamic range. A daemon under test
+// rebinds its ports on every reload, and between closing the old listener
+// and opening the new one the port is free: a dynamic-range port can then
+// be handed to an outgoing connection of any process (on Windows that
+// blocks the bind: "Only one usage of each socket address"). Ports below
+// the range are never handed out that way. Windows also reserves ranges
+// of ports (Hyper-V, WSL), so each port must take both TCP and UDP. If no
+// such port is found, it falls back to ports the system gives.
+//
+// A port is not given twice in one test process.
 func FreePort(t testing.TB) int {
 	t.Helper()
 	var last error
-	for i := 0; i < 300; i++ {
+	for i := 0; i < 400; i++ {
 		var port int
 		switch {
-		case i < 200 && i%2 == 0:
+		case i < 300:
+			port = stableLow + rand.IntN(stableHigh-stableLow)
+		case i%2 == 0:
 			u, err := net.ListenPacket("udp", "127.0.0.1:0")
 			if err != nil {
 				t.Fatal(err)
 			}
 			port = u.LocalAddr().(*net.UDPAddr).Port
 			u.Close()
-		case i < 200:
+		default:
 			l, err := net.Listen("tcp", "127.0.0.1:0")
 			if err != nil {
 				t.Fatal(err)
 			}
 			port = l.Addr().(*net.TCPAddr).Port
 			l.Close()
-		default:
-			port = 20000 + rand.IntN(20000)
+		}
+		if !take(port) {
+			continue
 		}
 		if last = bothFree(port); last == nil {
 			return port
@@ -44,6 +67,17 @@ func FreePort(t testing.TB) int {
 	}
 	t.Fatalf("no port free for both TCP and UDP: %v", last)
 	return 0
+}
+
+// take marks port as given; false if it already was.
+func take(port int) bool {
+	givenMu.Lock()
+	defer givenMu.Unlock()
+	if given[port] {
+		return false
+	}
+	given[port] = true
+	return true
 }
 
 // bothFree reports whether port can be listened on over TCP and UDP.

@@ -2,6 +2,7 @@ package singbox
 
 import (
 	"context"
+	"github.com/chenhg5/linker/internal/core"
 	"hash/fnv"
 	"net"
 	"slices"
@@ -13,9 +14,11 @@ import (
 	"github.com/sagernet/sing-box/common/urltest"
 	C "github.com/sagernet/sing-box/constant"
 	sbdns "github.com/sagernet/sing-box/dns"
+	"github.com/sagernet/sing-box/dns/transport"
 	"github.com/sagernet/sing-box/include"
 	"github.com/sagernet/sing-box/log"
 	"github.com/sagernet/sing-box/option"
+	"github.com/sagernet/sing-box/protocol/direct"
 	"github.com/sagernet/sing-box/protocol/group"
 	"github.com/sagernet/sing/common"
 	E "github.com/sagernet/sing/common/exceptions"
@@ -26,27 +29,41 @@ import (
 	"golang.org/x/net/publicsuffix"
 
 	box "github.com/sagernet/sing-box"
-
-	"github.com/chenhg5/linker/internal/compile"
 )
 
 // boxContext is include.Context plus Linker's own outbound types, and the
 // platform's "local" DNS server when it answers one (localDNS may be nil).
 func boxContext(ctx context.Context, localDNS LocalDNS) context.Context {
 	outbounds := include.OutboundRegistry()
-	outbound.Register[loadBalanceOptions](outbounds, compile.TypeLoadBalance, newLoadBalance)
-	outbound.Register[fallbackOptions](outbounds, compile.TypeFallback, newFallback)
-	outbound.Register[smartOptions](outbounds, compile.TypeSmart, newSmart)
-	outbound.Register[tailscaleDirectOptions](outbounds, compile.TypeTailscaleDirect, newTailscaleDirect)
+	outbound.Register[loadBalanceOptions](outbounds, core.TypeLoadBalance, newLoadBalance)
+	outbound.Register[fallbackOptions](outbounds, core.TypeFallback, newFallback)
+	outbound.Register[smartOptions](outbounds, core.TypeSmart, newSmart)
+	outbound.Register[tailscaleDirectOptions](outbounds, core.TypeTailscaleDirect, newTailscaleDirect)
+	registerXHTTP(outbounds)
+	registerAnyTLS(outbounds)
+	// DIRECT, and the DNS servers that dial without a detour, follow the
+	// system's routes to other interfaces (routebind.go, #445).
+	outbound.Register[option.DirectOutboundOptions](outbounds, C.TypeDirect,
+		func(ctx context.Context, router adapter.Router, logger log.ContextLogger, tag string, options option.DirectOutboundOptions) (adapter.Outbound, error) {
+			return direct.NewOutbound(followRoutes(ctx), router, logger, tag, options)
+		})
 	dnsTransports := include.DNSTransportRegistry()
-	sbdns.RegisterTransport[tailscaleDNSOptions](dnsTransports, compile.TypeTailscaleDNS, newTailscaleDNS)
+	sbdns.RegisterTransport[option.RemoteDNSServerOptions](dnsTransports, C.DNSTypeUDP, routed(transport.NewUDP))
+	sbdns.RegisterTransport[option.RemoteDNSServerOptions](dnsTransports, C.DNSTypeTCP, routed(transport.NewTCP))
+	sbdns.RegisterTransport[option.RemoteTLSDNSServerOptions](dnsTransports, C.DNSTypeTLS, routed(transport.NewTLS))
+	sbdns.RegisterTransport[option.RemoteHTTPSDNSServerOptions](dnsTransports, C.DNSTypeHTTPS, routed(transport.NewHTTPS))
+	sbdns.RegisterTransport[tailscaleDNSOptions](dnsTransports, core.TypeTailscaleDNS, newTailscaleDNS)
+	sbdns.RegisterTransport[dnsFallbackOptions](dnsTransports, core.TypeDNSFallback, newDNSFallback)
+	sbdns.RegisterTransport[dnsSystemOptions](dnsTransports, core.TypeDNSSystem, newDNSSystem)
 	if localDNS != nil && localDNS.AnswersLocalDNS() {
 		sbdns.RegisterTransport[option.LocalDNSServerOptions](dnsTransports, C.DNSTypeLocal,
 			func(ctx context.Context, logger log.ContextLogger, tag string, options option.LocalDNSServerOptions) (adapter.DNSTransport, error) {
 				return newLocalDNS(ctx, logger, tag, options, localDNS)
 			})
 	}
-	return box.Context(ctx, include.InboundRegistry(), outbounds, include.EndpointRegistry(),
+	endpoints := include.EndpointRegistry()
+	registerAmneziaWG(endpoints)
+	return box.Context(ctx, include.InboundRegistry(), outbounds, endpoints,
 		namedDNSRegistry{dnsTransports}, include.ServiceRegistry(), include.CertificateProviderRegistry())
 }
 
@@ -94,17 +111,17 @@ func newLoadBalance(ctx context.Context, _ adapter.Router, logger log.ContextLog
 		}
 	}
 	switch opt.Strategy {
-	case "", compile.StrategyRoundRobin, compile.StrategyConsistentHashing:
+	case "", core.StrategyRoundRobin, core.StrategyConsistentHashing:
 	default:
 		return nil, E.New("strategy ", opt.Strategy, ": want round-robin or consistent-hashing")
 	}
 	return &loadBalance{
-		Adapter:  outbound.NewAdapter(compile.TypeLoadBalance, tag, []string{N.NetworkTCP, N.NetworkUDP}, opt.Outbounds),
+		Adapter:  outbound.NewAdapter(core.TypeLoadBalance, tag, []string{N.NetworkTCP, N.NetworkUDP}, opt.Outbounds),
 		ctx:      ctx,
 		manager:  service.FromContext[adapter.OutboundManager](ctx),
 		logger:   logger,
 		tags:     opt.Outbounds,
-		hashing:  opt.Strategy == compile.StrategyConsistentHashing,
+		hashing:  opt.Strategy == core.StrategyConsistentHashing,
 		link:     opt.URL,
 		interval: time.Duration(opt.Interval),
 	}, nil
@@ -283,4 +300,11 @@ func mix(x uint64) uint64 {
 	x ^= x >> 27
 	x *= 0x94d049bb133111eb
 	return x ^ x>>31
+}
+
+// routed makes a DNS server constructor dial with followRoutes.
+func routed[T any](newTransport sbdns.TransportConstructorFunc[T]) sbdns.TransportConstructorFunc[T] {
+	return func(ctx context.Context, logger log.ContextLogger, tag string, options T) (adapter.DNSTransport, error) {
+		return newTransport(followRoutes(ctx), logger, tag, options)
+	}
 }

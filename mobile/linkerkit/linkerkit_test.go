@@ -30,6 +30,31 @@ type fakeHost struct {
 	tunnel *Tunnel
 	starts int
 	stops  int
+	// secrets is the phone's own store (Keychain, Keystore).
+	secrets map[string]string
+}
+
+func (h *fakeHost) SecretGet(name string) string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.secrets[name]
+}
+
+func (h *fakeHost) SecretSet(name, value string) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.secrets == nil {
+		h.secrets = map[string]string{}
+	}
+	h.secrets[name] = value
+	return nil
+}
+
+func (h *fakeHost) SecretDelete(name string) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	delete(h.secrets, name)
+	return nil
 }
 
 func (h *fakeHost) StartVPN() error {
@@ -270,7 +295,7 @@ func TestPlatformAdapter(t *testing.T) {
 		t.Fatal("owner finder not used")
 	}
 	o, err := w.FindConnectionOwner(&adapter.FindConnectionOwnerRequest{IpProtocol: 6, SourceAddress: "10.0.0.2", SourcePort: 40000, DestinationAddress: "1.1.1.1", DestinationPort: 443})
-	if err != nil || o.UserId != 10123 || len(o.AndroidPackageNames) != 1 || o.AndroidPackageNames[0] != "org.example.app" {
+	if err != nil || o.UserId != 10123 || len(o.AndroidPackageNames) != 1 || o.AndroidPackageNames[0] != "org.example.app" || o.ProcessPath != "org.example.app" {
 		t.Fatalf("owner: %v %+v", err, o)
 	}
 	if ws := w.ReadWIFIState(context.Background()); ws.SSID != "Home" || ws.BSSID != "aa:bb" {

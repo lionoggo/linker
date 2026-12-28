@@ -72,8 +72,12 @@ app="$archive/Products/Applications/Linker.app"
 for bundle in "$app" "$app/PlugIns/LinkerTunnel.appex" "$app/PlugIns/LinkerWidgets.appex"; do
 	[ -d "$bundle" ] || { echo "testflight: missing $(basename "$bundle") in the archive" >&2; exit 1; }
 	[ -f "$bundle/PrivacyInfo.xcprivacy" ] || { echo "testflight: no PrivacyInfo.xcprivacy in $(basename "$bundle")" >&2; exit 1; }
-	enc=$(/usr/libexec/PlistBuddy -c 'Print :ITSAppUsesNonExemptEncryption' "$bundle/Info.plist" 2>/dev/null || true)
-	[ "$enc" = true ] || { echo "testflight: ITSAppUsesNonExemptEncryption is not true in $(basename "$bundle")" >&2; exit 1; }
+	# Export compliance is answered per build in App Store Connect (ios/README.md):
+	# a declaration in the Info.plist without Apple's approved code is refused at upload.
+	if /usr/libexec/PlistBuddy -c 'Print :ITSAppUsesNonExemptEncryption' "$bundle/Info.plist" >/dev/null 2>&1; then
+		echo "testflight: $(basename "$bundle") declares ITSAppUsesNonExemptEncryption; answer in App Store Connect instead" >&2
+		exit 1
+	fi
 done
 echo "testflight: archived $archive"
 

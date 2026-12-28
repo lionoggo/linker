@@ -40,6 +40,23 @@ node. The node's identity reaches that folder only through the Helper's own
 hand-over (`/start` with a state, written as new files, then swapped in);
 received files leave it only as streams over the authenticated socket.
 
+Linker's own root key `linker_limits` (listener speed caps, taken out before
+the config reaches sing-box) has a strict shape: an object keyed by inbound
+tags that exist and start with `listener:` (the main port cannot be capped),
+each value an object with only `down` and/or `up`, whole numbers of bytes per
+second from 1 to 12.5 GB/s (100 Gbit/s). Anything else refuses the config. A
+Helper that accepts it says so in `/info` (`features: ["limits"]`); Linker
+checks that feature, not the Helper's revision, before sending caps, and
+starts without them, with a warning, on a Helper without it.
+
+Outbounds and WireGuard endpoints may set `inet4_bind_address` to `0.0.0.0`
+and `inet6_bind_address` to `::`, and nothing else: binding the unspecified
+address only turns the core's default interface binding off, for lines whose
+server is a Tailscale address (they must reach it through Tailscale, not the
+physical interface). Any other local address is refused. A Helper that accepts
+them lists `unbound_dial` in its features; on a Helper without it, Linker leaves
+those lines bound, with a warning.
+
 Shadowsocks accepts only the built-in `obfs-local` and `v2ray-plugin` options
 reviewed here. SIP003 options have an independent key allow-list and a 64 KiB
 limit, including escaped key/separator handling. In particular `cert` becomes
@@ -91,3 +108,21 @@ strict RPC dispatch. The broader filesystem-consumer inventory and bounded
 HTTP(S)-only test/download policy remain separate review work. This config
 subset is not a general filesystem sandbox or a completed Windows authorization
 boundary; implicit OS trust-store/resolver/process reads still exist.
+
+## Gateway mode
+
+`POST /start` takes an optional `lan_forwarding` (bool) next to the
+configuration. With it the Helper turns IPv4 forwarding on after the core
+started, only when the configuration has a TUN inbound, records the switch's
+earlier value in `forwarding-backup.json` in the Helper directory, and
+answers `{"forwarding":"on"}` or why it is not on. Without it, at stop, at a
+failed start and when the Helper starts, it puts back only a switch it still
+owns. The Helper changes nothing else (no pf, routes, DNS or DHCP) and runs
+no commands beyond the fixed `sysctl` path on macOS. An older Helper ignores
+the field and answers no `forwarding`; the daemon then reports
+`helper_outdated`.
+
+`direct` inbounds (the gateway's LAN DNS listeners) must listen on a literal
+loopback or private address (10/8, 172.16/12, 192.168/16, 100.64/10,
+169.254/16, fc00::/7, fe80::/10); unspecified (`0.0.0.0`, `::`) and public
+addresses are refused.

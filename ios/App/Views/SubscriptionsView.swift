@@ -4,7 +4,10 @@ import SwiftUI
 /// (web/src/pages/Subscriptions.tsx). Words come from Shared.strings.
 struct SubscriptionsView: View {
     @EnvironmentObject private var model: AppModel
+    @Environment(\.linkerAccent) private var accent
     @State private var adding = false
+    /// The subscription asked about before deleting it.
+    @State private var deleting: SubscriptionInfo?
 
     var body: some View {
         List {
@@ -15,8 +18,13 @@ struct SubscriptionsView: View {
                     } description: {
                         Text(Words.ui("sub.emptyBody"))
                     } actions: {
-                        Button(Words.ui("sub.add")) { adding = true }
-                            .buttonStyle(.borderedProminent)
+                        Button {
+                            adding = true
+                        } label: {
+                            Label(Words.ui("sub.add"), systemImage: "plus")
+                        }
+                        .buttonStyle(PrimaryButtonStyle())
+                        .fixedSize()
                     }
                     .listRowBackground(Color.clear)
                     overridesSection(subs)
@@ -27,16 +35,16 @@ struct SubscriptionsView: View {
                             SubscriptionRow(sub: sub)
                                 .swipeActions(edge: .trailing) {
                                     Button(role: .destructive) {
-                                        model.removeSubscription(sub.name)
+                                        deleting = sub
                                     } label: {
-                                        Label("Remove", systemImage: "trash")
+                                        Label(Words.ui("phone.remove"), systemImage: "trash")
                                     }
                                     Button {
                                         model.updateSubscriptions(sub.name)
                                     } label: {
                                         Label(Words.ui("sub.updateOne", ["name": sub.name]), systemImage: "arrow.clockwise")
                                     }
-                                    .tint(.accentColor)
+                                    .tint(accent.solid)
                                 }
                             let mine = overrides(scope: "subscription:" + sub.name)
                             if !mine.isEmpty {
@@ -46,13 +54,16 @@ struct SubscriptionsView: View {
                     } footer: {
                         Text(Words.ui("sub.subtitle"))
                     }
+                    .panelRows()
                 }
             } else {
-                ProgressView().frame(maxWidth: .infinity)
+                PageLoad(error: model.loadErrors["subscriptions"]) { model.loadSubscriptions() }
             }
         }
+        .linkerList()
         .contentMargins(.bottom, tabBarClearance, for: .scrollContent)
         .navigationTitle(Words.ui("sub.title"))
+        .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             if let subs = model.subscriptions, !subs.isEmpty {
                 Button {
@@ -73,7 +84,33 @@ struct SubscriptionsView: View {
         .onAppear { model.loadSubscriptions() }
         .sheet(isPresented: $adding) {
             AddSubscriptionView()
+                .presentationDetents([.medium, .large])
         }
+        // Asks first and says how many lines go with it; Undo follows
+        // (the desktop's DeleteSubscription).
+        .alert(deleteTitle, isPresented: deleteAsked, presenting: deleting) { sub in
+            Button(Words.ui("phone.cancel"), role: .cancel) {}
+            Button(Words.ui("loc.del.confirm"), role: .destructive) {
+                model.removeSubscription(sub.name)
+            }
+        } message: { sub in
+            Text(deleteBody(sub))
+        }
+    }
+
+    private var deleteTitle: String {
+        Words.ui("subdel.title", ["name": deleting?.name ?? ""])
+    }
+
+    private var deleteAsked: Binding<Bool> {
+        Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } })
+    }
+
+    private func deleteBody(_ sub: SubscriptionInfo) -> String {
+        if sub.nodes > 0 {
+            return Words.ui("phone.subdel.lines", ["n": String(sub.nodes)])
+        }
+        return Words.ui("phone.subdel.none")
     }
 }
 
@@ -104,6 +141,7 @@ extension SubscriptionsView {
                     OverridesLink(title: Words.ui("ovr.subTitle", ["name": name]), items: overrides(scope: "subscription:" + name), label: name, orphan: true)
                 }
             }
+            .panelRows()
         }
     }
 }
@@ -124,19 +162,19 @@ private struct OverridesLink: View {
         } label: {
             HStack(spacing: 8) {
                 if label == nil {
-                    Image(systemName: "arrow.turn.down.right").font(.caption).foregroundStyle(.secondary)
+                    Image(systemName: "arrow.turn.down.right").font(.caption).foregroundStyle(Palette.muted)
                 }
                 VStack(alignment: .leading, spacing: 2) {
-                    if let label { Text(label).font(.body.weight(.medium)) }
-                    Text(count).font(label == nil ? .caption : .subheadline).foregroundStyle(.secondary)
+                    if let label { Text(label).font(.body.weight(.medium)).foregroundStyle(Palette.fg) }
+                    Text(count).font(label == nil ? .lkCaption : .lkBody).foregroundStyle(Palette.muted)
                     if orphan {
-                        Text(Words.ui("ovr.orphan")).font(.caption2).foregroundStyle(.orange)
+                        Text(Words.ui("ovr.orphan")).font(.caption2).foregroundStyle(Palette.warn)
                     }
                 }
                 Spacer(minLength: 0)
                 if items.contains(where: { !($0.warnings ?? []).isEmpty }) {
                     Image(systemName: "exclamationmark.triangle.fill")
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(Palette.warn)
                         .accessibilityLabel(Words.ui("ovr.hasWarnings"))
                 }
             }
@@ -162,12 +200,12 @@ struct OverridesList: View {
             Section {
                 ForEach(items) { o in
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(o.name).font(.body.weight(.medium))
-                        Text(status(o)).font(.caption).foregroundStyle(o.on ? Color.secondary : Color.orange)
+                        Text(o.name).font(.body.weight(.medium)).foregroundStyle(Palette.fg)
+                        Text(status(o)).font(.lkCaption).foregroundStyle(o.on ? Palette.muted : Palette.warn)
                         ForEach(Array((o.warnings ?? []).enumerated()), id: \.offset) { _, w in
                             Label(warning(w), systemImage: "exclamationmark.triangle.fill")
                                 .font(.caption2)
-                                .foregroundStyle(.orange)
+                                .foregroundStyle(Palette.warn)
                         }
                     }
                     .padding(.vertical, 2)
@@ -176,7 +214,9 @@ struct OverridesList: View {
             } footer: {
                 Text(Words.ui("ovr.phoneReadOnly"))
             }
+            .panelRows()
         }
+        .linkerList()
         .contentMargins(.bottom, tabBarClearance, for: .scrollContent)
         .navigationTitle(title)
         // A small title: "Overrides for all subscriptions" is cut off as a
@@ -221,24 +261,29 @@ private struct SubscriptionRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(sub.name).font(.body.weight(.medium))
+            HStack(spacing: 6) {
+                Text(sub.name).font(.body.weight(.medium)).foregroundStyle(Palette.fg)
+                if let error = sub.lastError, !error.isEmpty {
+                    Badge(text: Words.ui("req.failed"), tone: .bad)
+                }
+            }
             Text(detail)
-                .font(.caption)
-                .foregroundStyle(.secondary)
+                .font(.lkCaption)
+                .foregroundStyle(Palette.muted)
                 .lineLimit(2)
             if let usage = sub.usage, usage.total > 0 || usage.expire != nil {
                 PlanBar(usage: usage)
             }
             if let error = sub.lastError, !error.isEmpty {
                 Text(Words.ui("sub.failing", ["n": String(sub.failures ?? 1), "error": Words.reason(sub.lastErrorCode, sub.lastErrorArgs)?.text ?? error]))
-                    .font(.caption)
-                    .foregroundStyle(.red)
+                    .font(.lkCaption)
+                    .foregroundStyle(Palette.bad)
                     .lineLimit(3)
                 Text(sub.updatedAt != nil
                     ? Words.ui("sub.usingCache", ["n": String(sub.nodes), "ago": ago(sub.updatedAt)])
                     : Words.ui("sub.neverOk"))
                     .font(.caption2)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Palette.muted)
             }
         }
         .padding(.vertical, 2)
@@ -260,16 +305,25 @@ private struct SubscriptionRow: View {
 /// Data used against the plan, and its expiry; warning colours on alerts.
 struct PlanBar: View {
     let usage: SubscriptionUsage
+    @Environment(\.linkerAccent) private var accent
 
     var body: some View {
         let bad = usage.alert == "expired" || usage.alert == "exhausted"
         let warn = usage.alert == "expiring" || usage.alert == "low"
-        let tone: Color = bad ? .red : warn ? .orange : .accentColor
-        VStack(alignment: .leading, spacing: 2) {
+        let tone: Color = bad ? Palette.bad : warn ? Palette.warn : accent.color
+        VStack(alignment: .leading, spacing: 3) {
             if usage.total > 0 {
-                ProgressView(value: Double(min(usage.used, usage.total)), total: Double(usage.total))
-                    .tint(tone)
-                    .accessibilityLabel(Words.ui("plan.used"))
+                let share = usage.total > 0 ? min(Double(usage.used) / Double(usage.total), 1) : 0
+                GeometryReader { g in
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(Palette.fg.opacity(0.08))
+                        Capsule().fill(tone).frame(width: max(4, g.size.width * share))
+                    }
+                }
+                .frame(height: 4)
+                .accessibilityElement()
+                .accessibilityLabel(Words.ui("plan.used"))
+                .accessibilityValue(Text(verbatim: "\(Int((share * 100).rounded()))%"))
             }
             HStack(spacing: 4) {
                 if bad || warn {
@@ -278,7 +332,7 @@ struct PlanBar: View {
                 Text(planText)
             }
             .font(.caption2)
-            .foregroundStyle(bad ? Color.red : warn ? Color.orange : Color.secondary)
+            .foregroundStyle(bad ? Palette.bad : warn ? Palette.warn : Palette.muted)
         }
     }
 
@@ -307,6 +361,7 @@ struct AddSubscriptionView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var url = ""
     @State private var name = ""
+    @State private var scanning = false
 
     private var fallback: String {
         AppModel.subscriptionName(url.trimmingCharacters(in: .whitespacesAndNewlines)) ?? Words.ui("sub.defaultName")
@@ -320,14 +375,25 @@ struct AddSubscriptionView: View {
                         .keyboardType(.URL)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
-                    Button("Paste") {
+                    Button {
                         url = UIPasteboard.general.string ?? url
+                    } label: {
+                        Label(Words.ui("phone.paste"), systemImage: "doc.on.clipboard")
                     }
+                    // A subscription's QR code (the desktop shows one) is
+                    // added at once; share links are imported as lines.
+                    Button {
+                        scanning = true
+                    } label: {
+                        Label(Words.ui("phone.scanQR"), systemImage: "qrcode.viewfinder")
+                    }
+                    .disabled(model.busy)
                 } header: {
                     Text(Words.ui("sub.url"))
                 } footer: {
                     Text(Words.ui("sub.urlHint"))
                 }
+                .panelRows()
                 Section {
                     TextField(url.isEmpty ? Words.ui("sub.namePlaceholder") : fallback, text: $name)
                 } header: {
@@ -335,12 +401,20 @@ struct AddSubscriptionView: View {
                 } footer: {
                     Text(Words.ui("sub.nameOptional"))
                 }
+                .panelRows()
             }
+            .linkerList()
+            .fullScreenCover(isPresented: $scanning) {
+                ScanQRView { text in
+                    model.addText(text, name: name) { dismiss() }
+                }
+            }
+            .toastHost()
             .navigationTitle(Words.ui("sub.addTitle"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
+                    Button(Words.ui("phone.cancel")) { dismiss() }
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     if model.busy {

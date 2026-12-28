@@ -7,24 +7,27 @@ import "time"
 // without a code are only in the log. Notifications are made from coded
 // events.
 const (
-	EvSubExpired       = "sub.expired"            // name, date: the plan expired
-	EvSubExhausted     = "sub.exhausted"          // name: no data left
-	EvSubExpiring      = "sub.expiring"           // name, date: expires within 7 days
-	EvSubLow           = "sub.low"                // name: 90% of the data used
-	EvGroupFailover    = "group.failover"         // group, from, to: an automatic group left a line that stopped answering
-	EvGroupSmart       = "group.smart"            // group, from, to, reason: a smart group moved to a member that scores better
-	EvUpdateAvailable  = "update.available"       // version, current: a newer Linker is out
-	EvTUNFailed        = "tun.failed"             // error: enhanced mode could not start; back to normal mode
-	EvHelperLost       = "helper.lost"            // the Linker Helper stopped answering while enhanced mode is on
-	EvNetPolicy        = "netpolicy.applied"      // name: a network policy took effect on the network Linker is on
-	EvTempExpired      = "temp.expired"           // subject: a temporary rule ended
-	EvModuleUpdate     = "module.update"          // name: a newer version of a remote module waits to be applied
-	EvBackupFailed     = "backup.failed"          // count: scheduled backups failed this many times in a row (said once, until one works)
-	EvUploadFailed     = "backup.upload_failed"   // count: WebDAV uploads failed this many times in a row (said once, until one works)
-	EvTaildropReceived = "taildrop.received"      // name, sender: a file arrived over the tailnet
-	EvTailnetLogin     = "tailscale.login_needed" // the tailnet waits for a login (its page, or a key)
-	EvMemoryHigh       = "perf.memory_high"       // memory: Linker's processes use more than MemoryHighLimit
-	EvMemoryGrowing    = "perf.memory_growing"    // from, to, minutes: Linker's memory kept rising
+	EvSubExpired       = "sub.expired"             // name, date: the plan expired
+	EvSubExhausted     = "sub.exhausted"           // name: no data left
+	EvSubExpiring      = "sub.expiring"            // name, date: expires within 7 days
+	EvSubLow           = "sub.low"                 // name: 90% of the data used
+	EvGroupFailover    = "group.failover"          // group, from, to: an automatic group left a line that stopped answering
+	EvGroupSmart       = "group.smart"             // group, from, to, reason: a smart group moved to a member that scores better
+	EvUpdateAvailable  = "update.available"        // version, current: a newer Linker is out
+	EvTUNFailed        = "tun.failed"              // error: enhanced mode could not start; back to normal mode
+	EvHelperLost       = "helper.lost"             // the Linker Helper stopped answering while enhanced mode is on
+	EvNetPolicy        = "netpolicy.applied"       // name: a network policy took effect on the network Linker is on
+	EvTempExpired      = "temp.expired"            // subject: a temporary rule ended
+	EvModuleUpdate     = "module.update"           // name: a newer version of a remote module waits to be applied
+	EvBackupFailed     = "backup.failed"           // count: scheduled backups failed this many times in a row (said once, until one works)
+	EvUploadFailed     = "backup.upload_failed"    // count: WebDAV uploads failed this many times in a row (said once, until one works)
+	EvTaildropReceived = "taildrop.received"       // name, sender: a file arrived over the tailnet
+	EvTailnetLogin     = "tailscale.login_needed"  // the tailnet waits for a login (its page, or a key)
+	EvMemoryHigh       = "perf.memory_high"        // memory: Linker's processes use more than MemoryHighLimit
+	EvMemoryGrowing    = "perf.memory_growing"     // from, to, minutes: Linker's memory kept rising
+	EvHelperReconnect  = "helper.reconnect_failed" // error: the Linker Helper was updated, but Linker could not connect again in it
+	EvHelperRecovered  = "helper.recovered"        // the Linker Helper restarted unexpectedly and Linker reconnected by itself
+	EvHelperGaveUp     = "helper.recover_failed"   // error: the Linker Helper restarted unexpectedly and Linker could not reconnect
 )
 
 // Events lists every event code with the names of its values.
@@ -33,7 +36,7 @@ var Events = map[string][]string{
 	EvGroupFailover:   {"group", "from", "to"},
 	EvGroupSmart:      {"group", "from", "to", "reason"},
 	EvUpdateAvailable: {"version", "current"},
-	EvTUNFailed:       {"error"}, EvHelperLost: nil,
+	EvTUNFailed:       {"error"}, EvHelperLost: nil, EvHelperReconnect: {"error"}, EvHelperRecovered: nil, EvHelperGaveUp: {"error"},
 	EvNetPolicy:   {"name"},
 	EvTempExpired: {"subject"}, EvModuleUpdate: {"name"},
 	EvBackupFailed: {"count"}, EvUploadFailed: {"count"},

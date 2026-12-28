@@ -29,7 +29,7 @@ private struct QuietSearch: ViewModifier {
                 } label: {
                     Label(prompt, systemImage: "magnifyingglass")
                 }
-                .accessibilityLabel(Text("Search"))
+                .accessibilityLabel(Text(Words.ui("phone.search")))
             }
         }
     }

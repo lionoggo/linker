@@ -12,7 +12,7 @@ proxies:
   - {name: JP, type: ss, server: jp.example.com, port: 8388, cipher: aes-128-gcm, password: pw}
 proxy-groups:
   - {name: Auto, type: smart, proxies: [HK, JP], url: "https://cp.example.com/generate_204", interval: 300, timeout: 2500, uselightgbm: true, policy-priority: "HK:1.2"}
-  - {name: Odd, type: relay, proxies: [HK, JP]}
+  - {name: Odd, type: mystery, proxies: [HK, JP]}
 rules:
   - MATCH,Auto
 `))
@@ -25,14 +25,14 @@ rules:
 	}
 	// Unknown types import as before (select, with a warning).
 	if p.Groups[1].Type != GroupSelect {
-		t.Fatalf("clash relay: %+v", p.Groups[1])
+		t.Fatalf("clash unknown type: %+v", p.Groups[1])
 	}
 	var text []string
 	for _, w := range warns {
 		text = append(text, w.Item+": "+w.Reason)
 	}
 	all := strings.Join(text, "\n")
-	for _, want := range []string{"group Auto: smart option uselightgbm is not imported", "group Auto: smart option policy-priority is not imported", `group Odd: type "relay" imported as select`} {
+	for _, want := range []string{"group Auto: smart option uselightgbm is not imported", "group Auto: smart option policy-priority is not imported", `group Odd: type "mystery" imported as select`} {
 		if !strings.Contains(all, want) {
 			t.Errorf("no warning %q in:\n%s", want, all)
 		}

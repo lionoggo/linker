@@ -59,6 +59,10 @@ class PolicyTest {
         assertEquals(SwitchWhy.Better, switchWhy(sw("JP 85 (99% success, 110 ms) scores better than HK 70", false)))
         assertEquals(SwitchWhy.DownFailures(3), switchWhy(sw("HK is down (3 connection failures in a row); JP 85", true)))
         assertEquals(SwitchWhy.Down, switchWhy(sw("HK is down", true)))
+        assertEquals(SwitchWhy.SpeedTest, switchWhy(sw("JP was fastest in a speed test (JP 80 ms, HK 300 ms)", false)))
+        assertEquals(SwitchWhy.Tested, switchWhy(sw("JP 85 (99% success, 110 ms) tested good; HK is not tested yet", false)))
+        assertEquals(SwitchWhy.FirstConnect, switchWhy(GroupSwitch("", "JP", "JP was first to connect at start; nothing was tested yet", false, "")))
+        assertEquals(SwitchWhy.FirstHealth, switchWhy(GroupSwitch("", "JP", "JP 85 (99% success, 110 ms) answered the health check first", false, "")))
     }
 
     @Test

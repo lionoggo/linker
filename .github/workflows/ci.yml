@@ -12,12 +12,20 @@ concurrency:
 permissions:
   contents: read
 
+# macOS jobs run on macos-15-intel (x86_64), not macos-latest (arm64):
+# since 2026-12-22 the hosted arm64 pool has not given these jobs a machine
+# at all ("not acquired by Runner of type hosted"), so every push to main
+# went red. The Intel pool is a separate one. Nothing here depends on the
+# architecture: the Go tests, `make app` (the host's architecture) and the
+# iOS simulator build (gomobile builds both simulator slices) run on either.
+# Never the self-hosted release Mac: this repository is public.
+
 jobs:
   browser-extension:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest, macos-15-intel]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -52,7 +60,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [ubuntu-latest, macos-15-intel, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -78,12 +86,21 @@ jobs:
           if ($sources.Count -ne 1) { throw 'Expected one P/Invoke declaration block' }
           Add-Type -TypeDefinition $sources[0].Value
           Write-Output 'Probe syntax and declarations passed; no service/process probe was executed.'
+      - name: codesign retry wrapper (scripts/codesign.sh, with a fake codesign)
+        if: runner.os != 'Windows'
+        run: sh scripts/codesign-test.sh
       - name: Vet
         shell: bash
         run: make vet
       - name: Test
         shell: bash
         run: make test
+      - name: App block with real WFP filters (Windows runners run as administrator)
+        if: runner.os == 'Windows'
+        shell: bash
+        env:
+          LINKER_WFP_TEST: "1"
+        run: go test -count=1 -v -run 'TestLayouts|TestWFP' ./internal/appblock
       - name: Build
         shell: bash
         run: make build
@@ -93,7 +110,7 @@ jobs:
     # and dark at 1100 and 860 px, plus key interactions, as in the app and
     # then as the LAN web UI behind its sign-in. No internet.
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -198,10 +215,45 @@ jobs:
       - name: Build, lint and test the app
         working-directory: android
         run: ./gradlew --no-daemon assembleDebug lintDebug testDebugUnitTest
+      # What release.yml builds, unsigned here (the key is only in release
+      # secrets): the per-ABI and universal APKs and the release lint.
+      - name: Release build (unsigned)
+        working-directory: android
+        run: |
+          ./gradlew --no-daemon assembleRelease -PlinkerVersion=0.0.0-ci -PlinkerVersionCode=1 -PlinkerSplits
+          ls app/build/outputs/apk/release/
+          for abi in arm64-v8a x86_64 universal; do test -f "app/build/outputs/apk/release/app-$abi-release-unsigned.apk"; done
+      - name: Native libraries are compressed and extracted on install
+        run: |
+          python3 scripts/check-apk-packaging.py android/app/build/outputs/apk/debug/*.apk android/app/build/outputs/apk/release/*.apk > android/apk-packaging.json
+          cat android/apk-packaging.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Linker-android-release-unsigned
+          path: |
+            android/app/build/outputs/apk/release/*.apk
+            android/apk-packaging.json
       - uses: actions/upload-artifact@v4
         with:
           name: Linker-android-debug
           path: android/app/build/outputs/apk/debug/*.apk
+      # The GitHub APKs see every app, for the per-app picker's "Show system
+      # apps" (V2EX #307); a Play build (-PlinkerPlay) must not ask for
+      # QUERY_ALL_PACKAGES, which Google Play restricts. After the uploads:
+      # the Play APK is built in the same place and is not one of them.
+      - name: QUERY_ALL_PACKAGES in the GitHub APKs, not in a Play build
+        working-directory: android
+        run: |
+          perms() { "$ANDROID_HOME/cmdline-tools/latest/bin/apkanalyzer" manifest permissions "$1"; }
+          for apk in app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/release/app-universal-release-unsigned.apk; do
+            perms "$apk" | grep -qx android.permission.QUERY_ALL_PACKAGES || { echo "$apk: no QUERY_ALL_PACKAGES"; exit 1; }
+          done
+          rm -rf app/build/outputs/apk/release
+          ./gradlew --no-daemon assembleRelease -PlinkerVersion=0.0.0-ci -PlinkerVersionCode=1 -PlinkerPlay
+          play=app/build/outputs/apk/release/app-release-unsigned.apk
+          perms "$play" | tee play-permissions.txt
+          grep -qx android.permission.INTERNET play-permissions.txt
+          if grep -q QUERY_ALL_PACKAGES play-permissions.txt; then echo "the Play build asks for QUERY_ALL_PACKAGES"; exit 1; fi
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
@@ -280,35 +332,44 @@ jobs:
           if-no-files-found: ignore
 
   openwrt:
-    # OpenWrt packages: build them, then install one in the official OpenWrt
-    # image booted with procd and check the service (scripts/openwrt-package-test.sh).
+    # OpenWrt packages: build them (.ipk for opkg, .apk for apk on OpenWrt
+    # 25.12), then install each in the official OpenWrt image of its
+    # release, booted with procd, and check the service
+    # (scripts/openwrt-package-test.sh).
     runs-on: ubuntu-latest
+    # About 6 minutes when it works; a stuck procd or ubusd in a container
+    # must not hold a runner for hours.
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
       - name: Build packages (arm64, armv7, amd64)
-        run: make openwrt
-      - name: Install and run in OpenWrt 24.10
+        run: make openwrt OPENWRT_APK=required
+      - name: Test packages
         run: |
-          OPENWRT_DEPENDS=libc sh scripts/openwrt-package.sh test amd64 bin/openwrt/linker-amd64
+          OPENWRT_APK=required OPENWRT_DEPENDS=libc sh scripts/openwrt-package.sh test amd64 bin/openwrt/linker-amd64
           # The start of the arm64 binary: an ELF this container cannot run
           # (even where an emulator is registered), packaged as for arm64.
           head -c 65536 bin/openwrt/linker-arm64 > "$RUNNER_TEMP/linker-arm64-head" && chmod +x "$RUNNER_TEMP/linker-arm64-head"
-          OPENWRT_DEPENDS=libc sh scripts/openwrt-package.sh wrongcpu arm64 "$RUNNER_TEMP/linker-arm64-head"
-          OPENWRT_WRONG_ARCH_IPK=dist/linker_wrongcpu_openwrt_arm64.ipk sh scripts/openwrt-package-test.sh dist/linker_test_openwrt_amd64.ipk
+          OPENWRT_APK=required OPENWRT_DEPENDS=libc sh scripts/openwrt-package.sh wrongcpu arm64 "$RUNNER_TEMP/linker-arm64-head"
+      - name: Install and run in OpenWrt 24.10 (opkg, .ipk)
+        run: OPENWRT_WRONG_ARCH_PKG=dist/linker_wrongcpu_openwrt_arm64.ipk sh scripts/openwrt-package-test.sh dist/linker_test_openwrt_amd64.ipk
+      - name: Install and run in OpenWrt 25.12 (apk, .apk)
+        run: OPENWRT_WRONG_ARCH_PKG=dist/linker_wrongcpu_openwrt_arm64.apk sh scripts/openwrt-package-test.sh dist/linker_test_openwrt_amd64.apk
 
   gateway-e2e:
     # Router mode end to end: a LAN device behind a "router" namespace whose
-    # traffic Linker captures with TUN and auto_redirect (scripts/gateway-e2e).
+    # traffic Linker captures with TUN and auto_redirect (scripts/gateway-e2e),
+    # then gateway mode on a desktop: forwarding through the Helper (desktop.sh).
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-      - name: Router mode end to end
+      - name: Router mode and desktop gateway mode end to end
         run: make gateway-e2e GATEWAY_E2E_DIR="$RUNNER_TEMP/gateway-e2e"
       - name: Make logs readable
         if: failure()
@@ -321,6 +382,7 @@ jobs:
             ${{ runner.temp }}/gateway-e2e/*.log
             ${{ runner.temp }}/gateway-e2e/*.json
             ${{ runner.temp }}/gateway-e2e/*.txt
+            ${{ runner.temp }}/gateway-e2e/desktop/*.log
           if-no-files-found: ignore
 
   linux-server-e2e:
@@ -349,7 +411,7 @@ jobs:
           if-no-files-found: ignore
 
   mac-app:
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -357,15 +419,31 @@ jobs:
           go-version-file: go.mod
       - name: Build Linker.app
         run: make app
+      - name: Build and mount the LZMA DMG
+        run: |
+          python3 -m venv "$RUNNER_TEMP/dmg-venv"
+          "$RUNNER_TEMP/dmg-venv/bin/pip" install --quiet "dmgbuild>=1.6,<2"
+          dmg="$RUNNER_TEMP/Linker_v0.0.0_macos.dmg"
+          "$RUNNER_TEMP/dmg-venv/bin/python" -m dmgbuild -s scripts/mac-dmg-settings.py -D app=bin/Linker.app Linker "$dmg"
+          hdiutil verify -quiet "$dmg"
+          hdiutil imageinfo "$dmg" | grep ULMO
+          mount="$RUNNER_TEMP/dmg-check"
+          mkdir -p "$mount"
+          hdiutil attach -nobrowse -readonly -mountpoint "$mount" "$dmg"
+          trap 'hdiutil detach "$mount"' EXIT
+          sh scripts/check-mac-bundle.sh "$mount/Linker.app"
+          codesign --verify --strict --deep "$mount/Linker.app"
+          test -L "$mount/Applications"
+          stat -f 'DMG bytes: %z' "$dmg"
       - uses: actions/upload-artifact@v4
         with:
-          name: Linker-macos-arm64
+          name: Linker-macos-x86_64
           path: bin/Linker.app
 
   # The iOS app: Linkerkit.xcframework with gomobile, then the app and its
   # Packet Tunnel for the simulator, unsigned (docs/ios-plan.md).
   ios:
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -379,6 +457,15 @@ jobs:
         run: make ios-framework
       - name: Build Linker for iOS (simulator, unsigned)
         run: make ios-build
+      - name: Screenshots of every screen (fixture data, light and dark)
+        run: make ios-screenshots
+      - name: Upload the screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-screenshots
+          path: ios/build/screenshots
+          if-no-files-found: warn
 
   # The Linux desktop app: build it, package the .deb and the AppImage,
   # install the .deb and start the app on a virtual display.
@@ -406,6 +493,7 @@ jobs:
           APPIMAGETOOL=$tool APPIMAGE_RUNTIME=$runtime sh scripts/linux-package.sh "$(git describe --tags --always)" ${{ matrix.arch }}
           dpkg-deb -I dist/*.deb
           rpm -qip dist/*.rpm && rpm -qpR dist/*.rpm
+          test "$(rpm -qp --qf '%{PAYLOADCOMPRESSOR}' dist/*.rpm)" = zstd
           ls -l dist
           test -f dist/*.AppImage
       - name: Install the .deb and start the app
@@ -421,6 +509,8 @@ jobs:
           PYTHON_GI=/usr/bin/python3 sh scripts/linux-window-smoke/run.sh
       - name: Install the .rpm in Fedora and start the app
         run: sh scripts/rpm-install-test.sh dist/*.rpm
+      - name: Install the zstd payload with RHEL 10 RPM
+        run: sh scripts/rpm-payload-test.sh dist/*.rpm
       - name: Removing the .deb removes the Linker Helper service
         run: |
           # As `linker helper install` leaves them (the service is not started here).

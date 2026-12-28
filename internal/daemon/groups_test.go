@@ -196,3 +196,41 @@ func TestDNSHostEntries(t *testing.T) {
 		t.Fatal("no addresses accepted")
 	}
 }
+
+// dns_remote_detour: direct is saved and shown; proxy, the default, is
+// written as nothing; a PUT from an older client without it keeps it; an
+// unknown value is refused.
+func TestSettingsDNSRemoteDetour(t *testing.T) {
+	s := newGroupService(t)
+	if got := s.Settings().DNSRemoteDetour; got != "proxy" {
+		t.Fatalf("default %q", got)
+	}
+	direct := "direct"
+	if _, err := s.PatchSettings(api.SettingsPatch{DNSRemoteDetour: &direct}); err != nil {
+		t.Fatal(err)
+	}
+	if s.prof.DNS.RemoteDetour != "direct" || s.Settings().DNSRemoteDetour != "direct" {
+		t.Fatalf("saved %q", s.prof.DNS.RemoteDetour)
+	}
+	old := s.Settings()
+	old.DNSRemoteDetour = "" // an older client's PUT
+	old.TestURL = "https://example.com/204"
+	if _, err := s.SetSettings(old); err != nil {
+		t.Fatal(err)
+	}
+	if s.prof.DNS.RemoteDetour != "direct" {
+		t.Fatal("an older client's PUT reset it")
+	}
+	proxy := "Proxy"
+	if _, err := s.PatchSettings(api.SettingsPatch{DNSRemoteDetour: &proxy}); err != nil {
+		t.Fatal(err)
+	}
+	if s.prof.DNS.RemoteDetour != "" || s.Settings().DNSRemoteDetour != "proxy" {
+		t.Fatalf("back to proxy: %q", s.prof.DNS.RemoteDetour)
+	}
+	bad := "tunnel"
+	var ae *api.Error
+	if _, err := s.PatchSettings(api.SettingsPatch{DNSRemoteDetour: &bad}); !errors.As(err, &ae) || ae.Code != api.CodeBadRequest {
+		t.Fatalf("unknown value: %v", err)
+	}
+}

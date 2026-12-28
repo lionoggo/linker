@@ -24,10 +24,16 @@ import (
 // IP-ASN data its rules use, and the GeoIP / GeoSite data (geoip-cn,
 // geosite-apple) the compiler adds. Linker downloads all of them to
 // <home>/rulesets and the core loads its copies from there, reloading a
-// file in place when it changes, except that a set shared by named DNS
-// and connection resolution is validated and frozen at core startup.
-// A geo set Linker has no copy of yet is normally downloaded by the core
-// itself; once Linker has one it is used from the next reload on.
+// file in place when it changes: an update cuts no connection, except that
+// a set shared by named DNS and connection resolution is validated and
+// frozen at core startup, so new contents reload the core. A core in
+// the Linker Helper (enhanced mode) does not see such a change: the Helper
+// gives it private copies made when it starts (helper.prepareConfig), so
+// there a rule list with new contents reloads the core (#361). A set
+// Linker has no copy of yet is an empty stand-in, so the core starts at
+// once whatever the network; Linker fetches it in the background (directly,
+// then through its own proxy) and its first copy reloads the core one time.
+// A copy is used for as long as it exists (a failed update keeps it).
 
 // GeoRuleSetEvery is how often the geo data updates.
 var GeoRuleSetEvery = 72 * time.Hour
@@ -159,9 +165,6 @@ func (s *Service) loaded(t ruleSetTarget) string {
 			return "local"
 		}
 	}
-	if t.kind == "geoip" || t.kind == "geosite" || (t.kind == "list" && t.format != "" && t.format != profile.RuleSetList) {
-		return "core"
-	}
 	return "waiting"
 }
 
@@ -195,15 +198,19 @@ func (s *Service) RuleSets() api.RuleSetList {
 // UpdateRuleSets downloads the named rule sets now (all when none), POST
 // /v1/rulesets/update. A copy is replaced only by a download that checks
 // out; a failure keeps the copy and records the error. The core is
-// reloaded for a first copy or changed format of a set the config uses,
-// or for changed contents of a set frozen for DNS policy.
+// reloaded only for a first copy (or a changed format) of a set the
+// config uses, and for changed contents of a set frozen for DNS policy:
+// other changed contents reload in place, except in the Linker Helper,
+// whose core starts over for them too (staleSets).
 func (s *Service) UpdateRuleSets(ctx context.Context, req api.RuleSetUpdate) (api.RuleSetUpdateResult, error) {
 	return s.updateRuleSets(ctx, req.Names, req.DryRun, true)
 }
 
 // updateRuleSets is UpdateRuleSets; explicit is false for the background
-// updates, which do not reload the core to switch a geo set from the
-// core's download to Linker's copy (that waits for the next reload).
+// updates, which reload the core for a set's first copy (replacing its
+// empty stand-in) and, in the Linker Helper, for a rule list's new
+// contents, but not for a geo copy with a new format or, in the Helper,
+// new contents (those wait for the next reload).
 func (s *Service) updateRuleSets(ctx context.Context, names []string, dry, explicit bool) (api.RuleSetUpdateResult, error) {
 	s.mu.Lock()
 	all := s.ruleSetTargets(s.prof)
@@ -242,13 +249,15 @@ func (s *Service) updateRuleSets(ctx context.Context, names []string, dry, expli
 		s.mu.Unlock()
 		if len(first) > 0 && explicit {
 			out.Reload = "would_reload"
-			out.ReloadReason, out.ReloadFor = reloadReason(first), first
+			out.ReloadReason, out.ReloadFor = reloadReason(first, nil), first
 		}
 		return out, nil
 	}
 	s.updMu.Lock()
 	defer s.updMu.Unlock()
 	changed := map[string]bool{}
+	s.ruleBusy.Store(true)
+	defer s.ruleBusy.Store(false)
 	for _, t := range todo {
 		item := api.RuleSetUpdateItem{Name: t.name}
 		l, err := s.fetchRuleSet(ctx, t)
@@ -275,11 +284,11 @@ func (s *Service) updateRuleSets(ctx context.Context, names []string, dry, expli
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	reloaded, bound, err := s.reloadForRuleSetCopies(all, changed, explicit)
-	if err != nil || len(reloaded) == 0 {
+	first, stale, bound, err := s.reloadForRuleSetCopies(all, changed, explicit)
+	if err != nil || len(first)+len(stale) == 0 {
 		return out, err
 	}
-	out.Reload, out.ReloadReason, out.ReloadFor = "reloaded", reloadReason(reloaded), reloaded
+	out.Reload, out.ReloadReason, out.ReloadFor = "reloaded", reloadReason(first, stale), append(first, stale...)
 	if bound {
 		out.ReloadReason = "updated DNS policy rule sets: validated and reloaded with the resolver bindings"
 	}
@@ -287,31 +296,36 @@ func (s *Service) updateRuleSets(ctx context.Context, names []string, dry, expli
 }
 
 // reloadForRuleSetCopies is shared by both download APIs. Sets frozen
-// for named DNS must be revalidated even if the filename did not change.
-// Callers hold s.mu.
-func (s *Service) reloadForRuleSetCopies(targets []ruleSetTarget, changed map[string]bool, explicit bool) ([]string, bool, error) {
+// for named DNS must be revalidated even if the filename did not change
+// (bound). first are the sets loaded for a first copy, a new format or as
+// frozen sets, stale those whose new contents a core in the Linker Helper
+// cannot load in place (staleSets). Callers hold s.mu.
+func (s *Service) reloadForRuleSetCopies(targets []ruleSetTarget, changed map[string]bool, explicit bool) (first, stale []string, bound bool, err error) {
 	if s.compiledFiles == nil {
-		return nil, false, nil
+		return nil, nil, false, nil
 	}
 	cur := s.ruleSetFiles(s.prof)
 	dnsSets := dnsPolicyRuleSets(s.prof)
-	var first []string
-	bound := false
+	old := s.staleSets(cur)
 	for _, t := range targets {
 		if dnsSets[t.key] && changed[t.key] {
 			first = append(first, t.name)
 			bound = true
 			continue
 		}
+		geo := t.kind == "geoip" || t.kind == "geosite"
 		if a, b := s.compiledFiles[t.key], cur[t.key]; a != b && b.Path != "" {
-			geo := t.kind == "geoip" || t.kind == "geosite"
-			if explicit || !geo {
+			// A first copy replaces an empty stand-in: load it now. A geo
+			// copy in a new format waits for the next reload unless asked.
+			if explicit || !geo || a.Path == "" {
 				first = append(first, t.name)
 			}
+		} else if old[t.key] && (explicit || !geo) {
+			stale = append(stale, t.name)
 		}
 	}
-	if len(first) == 0 {
-		return nil, false, nil // new geo copies wait for the next reload
+	if len(first)+len(stale) == 0 {
+		return nil, nil, false, nil // nothing new, or geo copies that wait for the next reload
 	}
 	fail := func(err error) error {
 		if bound {
@@ -324,9 +338,8 @@ func (s *Service) reloadForRuleSetCopies(targets []ruleSetTarget, changed map[st
 	}
 	var running bool
 	if bound {
-		var err error
 		if running, err = s.coreRunningForDNSChange(); err != nil {
-			return nil, bound, fail(err)
+			return nil, nil, bound, fail(err)
 		}
 	} else {
 		// A protected Helper core that does not answer is not stopped:
@@ -336,24 +349,79 @@ func (s *Service) reloadForRuleSetCopies(targets []ruleSetTarget, changed map[st
 		running = running || !known
 	}
 	if !running {
-		return nil, bound, nil // a stopped core loads the copies when it starts
+		return nil, nil, bound, nil // a stopped core loads the copies when it starts
 	}
 	ch, err := s.apply(s.prof, false, sum(api.SumRuleListsUpdated, "rule lists downloaded"))
 	if err != nil {
-		return nil, bound, fail(err)
+		return nil, nil, bound, fail(err)
 	}
 	if bound && !ch.Reloaded {
 		// A Helper status change between probes must not report success.
-		return nil, bound, fail(errorf(api.CodeUnavailable, "restart the core to load the updated rule sets", "DNS policy rule sets changed without a core reload"))
+		return nil, nil, bound, fail(errorf(api.CodeUnavailable, "restart the core to load the updated rule sets", "DNS policy rule sets changed without a core reload"))
 	}
 	if !ch.Reloaded {
-		return nil, false, nil
+		return nil, nil, false, nil
 	}
-	return first, bound, nil
+	return first, stale, bound, nil
 }
 
-func reloadReason(first []string) string {
-	return fmt.Sprintf("first copy of %s: the core starts over to load it, which ends open connections; later updates reload in place", strings.Join(first, ", "))
+// reloadReason says why the core starts over: sets that got their first
+// copy, and sets whose new contents the Helper's core cannot load in place.
+func reloadReason(first, changed []string) string {
+	var why []string
+	if len(first) > 0 {
+		why = append(why, fmt.Sprintf("first copy of %s: the core starts over to load it, which ends open connections; later updates reload in place", strings.Join(first, ", ")))
+	}
+	if len(changed) > 0 {
+		why = append(why, fmt.Sprintf("new contents of %s: the core runs in the Linker Helper (enhanced mode) with its own copies, so it starts over to load them, which ends open connections", strings.Join(changed, ", ")))
+	}
+	return strings.Join(why, "; ")
+}
+
+// configSetFiles stats the rule set files cfg loads, by path.
+func configSetFiles(cfg []byte) map[string]os.FileInfo {
+	var c struct {
+		Route struct {
+			RuleSet []struct{ Type, Path string } `json:"rule_set"`
+		} `json:"route"`
+	}
+	_ = json.Unmarshal(cfg, &c)
+	out := map[string]os.FileInfo{}
+	for _, rs := range c.Route.RuleSet {
+		if rs.Type != "local" || rs.Path == "" {
+			continue
+		}
+		if fi, err := os.Stat(rs.Path); err == nil {
+			out[rs.Path] = fi
+		}
+	}
+	return out
+}
+
+// staleSets are the sets in files (cache keys) that the running core loaded
+// and whose file was replaced since. Only a core in the Linker Helper has
+// any: it runs on private copies the Helper made when it started, while a
+// core in this process watches the files and reloads them by itself.
+// Callers hold s.mu.
+func (s *Service) staleSets(files map[string]compile.LocalRuleSet) map[string]bool {
+	sw, ok := s.core.(switcher)
+	if !ok || !sw.Remoted() {
+		return nil
+	}
+	stale := map[string]bool{}
+	for key, f := range files {
+		was, loaded := s.runSetFiles[f.Path]
+		if !loaded {
+			continue
+		}
+		// storeRuleList replaces a file only when its contents change, with
+		// a new file: comparing identity and time needs no reading.
+		now, err := os.Stat(f.Path)
+		if err == nil && !(os.SameFile(was, now) && was.Size() == now.Size() && was.ModTime().Equal(now.ModTime())) {
+			stale[key] = true
+		}
+	}
+	return stale
 }
 
 // fetchRuleSet downloads t and checks it before anything is replaced: not
@@ -382,8 +450,45 @@ func (s *Service) fetchRuleSet(ctx context.Context, t ruleSetTarget) (*ruleset.L
 	return l, nil
 }
 
+// ruleDataState is Status.RuleData: the sets the running config stands in
+// for that still have no copy. Callers hold s.mu.
+func (s *Service) ruleDataState(running bool) *api.RuleDataState {
+	if !running || len(s.runPending) == 0 {
+		return nil
+	}
+	var st api.RuleDataState
+	for _, key := range s.runPending {
+		m := s.ruleListMeta(key)
+		if m.Format != "" {
+			continue
+		}
+		st.Pending = append(st.Pending, ruleSetDisplayName(key))
+		if st.Error == "" {
+			st.Error = m.Error
+		}
+	}
+	if len(st.Pending) == 0 {
+		return nil
+	}
+	st.Downloading = s.ruleBusy.Load()
+	return &st
+}
+
+// ruleSetDisplayName is the name GET /v1/rulesets shows for a cache key.
+func ruleSetDisplayName(key string) string {
+	switch {
+	case profile.IsGeoRuleSet(key):
+		return strings.TrimPrefix(key, profile.GeoRuleSetPrefix)
+	case profile.IsASNRuleSet(key):
+		return "AS" + strings.TrimPrefix(key, profile.ASNRuleSetPrefix)
+	}
+	return key
+}
+
 // dueRuleSets are the rule sets to download now: never downloaded, or
-// older than their interval; a failed try waits ten minutes.
+// older than their interval. A failed try waits ten minutes, or one
+// minute for a set Linker has no copy of yet (its rules match nothing
+// meanwhile; once a line works the next try goes through it).
 func (s *Service) dueRuleSets() []string {
 	s.mu.Lock()
 	all := s.ruleSetTargets(s.prof)
@@ -392,7 +497,11 @@ func (s *Service) dueRuleSets() []string {
 	now := time.Now()
 	for _, t := range all {
 		m := s.ruleListMeta(t.key)
-		if m.Error != "" && now.Sub(m.TriedAt) < 10*time.Minute {
+		wait := 10 * time.Minute
+		if m.Format == "" {
+			wait = time.Minute
+		}
+		if m.Error != "" && now.Sub(m.TriedAt) < wait {
 			continue
 		}
 		if m.Format == "" || now.Sub(m.UpdatedAt) >= t.every() {
@@ -503,13 +612,19 @@ func (s *Service) checkBuildLocked(override map[string]compile.LocalRuleSet) err
 func (s *Service) checkOnlyBuildLocked(p *profile.Profile, override map[string]compile.LocalRuleSet) ([]byte, error) {
 	prevLayers, prevOvr, prevModView := s.layers, s.ovr, s.modView
 	prevWant, prevRules, prevFiles, prevGeo, prevNamed := s.wantSel, s.builtRules, s.builtFiles, s.builtGeo, s.builtNamedDNS
-	prevIndexes := s.builtIndexes
+	prevIndexes, prevLines, prevULA := s.builtIndexes, s.builtRuleLines, s.builtULA
+	prevFetch, prevPending := s.builtFetch, s.builtPending
+	prevDevices, prevDeviceNet := s.builtDeviceFallback, s.builtDeviceNetwork
+	prevPlan, prevBound, prevSources := s.lanGW.plan, s.lanBound, s.lanSources
 	s.ruleFileOverride, s.checkOnlyBuild = override, true
 	defer func() {
 		s.ruleFileOverride, s.checkOnlyBuild = nil, false
 		s.layers, s.ovr, s.modView = prevLayers, prevOvr, prevModView
 		s.wantSel, s.builtRules, s.builtFiles, s.builtGeo, s.builtNamedDNS = prevWant, prevRules, prevFiles, prevGeo, prevNamed
-		s.builtIndexes = prevIndexes
+		s.builtIndexes, s.builtRuleLines, s.builtULA = prevIndexes, prevLines, prevULA
+		s.builtFetch, s.builtPending = prevFetch, prevPending
+		s.builtDeviceFallback, s.builtDeviceNetwork = prevDevices, prevDeviceNet
+		s.lanGW.plan, s.lanBound, s.lanSources = prevPlan, prevBound, prevSources
 	}()
 	_, _, cfg, err := s.build(p)
 	return cfg, err

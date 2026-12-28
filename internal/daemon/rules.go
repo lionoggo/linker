@@ -66,6 +66,7 @@ func (s *Service) Rules() api.RuleList {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	cats := categoryOf()
+	gone := s.goneLines()
 	out := api.RuleList{Revision: s.ruleConfigBase(), PreviewBase: s.ruleEditBase(), Rules: []api.RuleInfo{}}
 	for _, line := range s.prof.Rules {
 		r, err := profile.ParseRule(line)
@@ -73,7 +74,7 @@ func (s *Service) Rules() api.RuleList {
 			out.Rules = append(out.Rules, api.RuleInfo{Rule: profile.Rule{Type: r.Type, Line: line}, Error: err.Error()})
 			continue
 		}
-		out.Rules = append(out.Rules, api.RuleInfo{Rule: r, Source: ruleSource(r, cats)})
+		out.Rules = append(out.Rules, api.RuleInfo{Rule: r, Source: ruleSource(r, cats), Gone: goneInfo(gone, r.Policy)})
 	}
 	// Where overrides' rules go, and which of the person's they delete.
 	// Overrides that do not check out add nothing (the profile does not
@@ -202,6 +203,12 @@ func (s *Service) checkRule(p *profile.Profile, line string, index *int) (profil
 	groups, nodes := s.policyNames(p)
 	known := slices.Contains(builtinPolicies(p), rule.Policy) ||
 		slices.Contains(groups, rule.Policy) || slices.Contains(nodes, rule.Policy)
+	if rule.Type == profile.RuleSubRule {
+		if _, ok := p.SubRules[rule.Sub]; !ok {
+			return rule, errorf(api.CodeBadRequest, "`linker subrule list` shows the tables; `linker subrule set` adds one", "unknown sub-rule table %q", rule.Sub)
+		}
+		known = true
+	}
 	if !known {
 		return rule, errorf(api.CodeBadRequest, "use DIRECT, REJECT, the tailnet, a group or a node (`linker rule types` lists them)", "unknown policy %q", rule.Policy)
 	}

@@ -43,7 +43,7 @@ Only loopback and reserved addresses are used: `127.0.0.1` and
   (`dev.linker.helper.e2e<pid>`), and the daemon with a profile whose rules
   send `203.0.113.0/24` and `*.fake.test` through the `SS` node.
 
-## Checks (39)
+## Checks (42)
 
 1. The SS server core starts through its helper.
 2. `core start` in normal mode.
@@ -61,28 +61,33 @@ Only loopback and reserved addresses are used: `127.0.0.1` and
 14. Traffic totals come from the helper.
 15. Switching the group to DIRECT in enhanced mode takes effect (DIRECT cannot reach it).
 16. Switching back to SS works.
-17. With the direct DNS server down, names still get fake addresses.
-18. `tun off` applies.
-19. After `tun off`, nothing is captured.
-20. Normal mode through the proxy port still works.
-21. After off, the core stays in the helper (no port handover).
-22. `tun on` again from the helper's normal-mode core.
-23. `tun off` again.
-24. `core stop` and `core start`: the core is back inside Linker and the proxy port works.
-25. The event log says the core moved back into Linker.
-26. Linux DNS without changing `/etc/resolv.conf`: a local forwarder on
+17. IPv6 off (`settings set --no-ipv6`): curl to a public IPv6 address is refused
+    as it connects (exit 7), not accepted and then reset (#359).
+18. The refusal is listed as a request (`conn.ipv6_off`).
+19. IPv6 on again, and traffic is captured as before. (17 to 19 are skipped,
+    with a `SKIP` line, on a kernel without IPv6.)
+20. With the direct DNS server down, names still get fake addresses.
+21. `tun off` applies.
+22. After `tun off`, nothing is captured.
+23. Normal mode through the proxy port still works.
+24. After off, the core stays in the helper (no port handover).
+25. `tun on` again from the helper's normal-mode core.
+26. `tun off` again.
+27. `core stop` and `core start`: the core is back inside Linker and the proxy port works.
+28. The event log says the core moved back into Linker.
+29. Linux DNS without changing `/etc/resolv.conf`: a local forwarder on
     `127.0.0.1:53` (`dnsfwd.py`, as dnsmasq or unbound would be) gets fake
     addresses, because its own upstream query goes through the interface.
-27. Enhanced mode adds its routing rules (`ip rule`)...
-28. ...in the helper's own range, not sing-box's defaults (table 2022, rules
+30. Enhanced mode adds its routing rules (`ip rule`)...
+31. ...in the helper's own range, not sing-box's defaults (table 2022, rules
     from 9000) that other programs use.
-29. `kill -9` of the helper: the TUN interface is gone.
-30. Loopback traffic still works.
-31. The killed helper's policy rules are still there (the case below).
-32. A new helper (systemd restarts it) removes exactly those rules at start.
-33. Enhanced mode turns on again through the new helper.
-34. After `tun off`, the routing rules are as they were before.
-35. The helper refuses a config that names a file outside the owner's home.
+32. `kill -9` of the helper: the TUN interface is gone.
+33. Loopback traffic still works.
+34. The killed helper's policy rules are still there (the case below).
+35. A new helper (systemd restarts it) removes exactly those rules at start.
+36. Enhanced mode turns on again through the new helper.
+37. After `tun off`, the routing rules are as they were before.
+38. The helper refuses a config that names a file outside the owner's home.
 
 Immediately after the Fake IP checks, four additional checks exercise the
 named DNS rule. Through the TUN, `www.bound.test` gets the second fixture's
@@ -94,3 +99,25 @@ Files: `dnsq.py` (one DNS A query), `dnssrv.py` (the fake DNS server),
 `dnsfwd.py` (a local DNS forwarder),
 `lo_up.py` (brings `lo` up), `start_core.py` (posts a config to a helper
 socket), `ss-server.json`, `bad-path.json`.
+
+## A VPN's routes (`vpn.sh`)
+
+`make tun-e2e` also runs `vpn.sh` (logs in `$TUN_E2E_DIR/vpn`): DIRECT
+connections to addresses the system routes through a VPN (#445). Its
+namespace plays a laptop with two veth links to two more namespaces: `wan0`
+(the default route, to an "isp" with a web server on `198.51.100.7`) and
+`vpn0` (`10.8.0.2/24` plus a route `10.16.0.0/16 via 10.8.0.1`, what an
+OpenVPN client pushes, to a "corp" with a web server on `10.16.1.2` and a
+DNS server on `10.16.1.53` answering `*.corp.test`). The isp does not
+forward, so `10.16.1.2` is reachable through `vpn0` only.
+
+In system-proxy mode and in enhanced mode, through the proxy port: DIRECT
+to `10.16.1.2`, to a `dns.hosts` name for it, to a `dns.policy` name whose
+server is behind the VPN, to a name only the system's hosts file has, and to
+`198.51.100.7` by the default route. For the hosts file the script puts a
+file of its own over `/etc/hosts`, which needs a mount namespace of its own
+(`unshare -n -m`, as `make tun-e2e` runs it; without one those checks are
+skipped). In
+enhanced mode also an app's own connections, captured by the TUN interface:
+to `198.51.100.7` (out `wan0`, no loop) and to `10.16.1.2`. It needs
+`unshare` and `nsenter` besides what `run.sh` needs.

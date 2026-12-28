@@ -1,5 +1,6 @@
 #!/bin/sh
-# Router mode (profile gateway), end to end, on Linux.
+# Router mode (profile gateway), end to end, on Linux. Gateway mode on a
+# desktop (linker device gateway) is desktop.sh, run by make gateway-e2e too.
 #
 # Runs in a private network namespace that plays the router:
 #

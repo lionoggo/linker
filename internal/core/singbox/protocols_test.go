@@ -62,8 +62,11 @@ func protocolProxies(t *testing.T) string {
   - {name: HY1, type: hysteria, server: h1.example.com, port: 443, password: auth, obfs_password: x, up_mbps: 20, down_mbps: 100, ports: ["40000-41000"], hop_interval: 20s, tls: {enabled: true, insecure: true}}
   - {name: TUIC5, type: tuic, server: tu.example.com, port: 443, uuid: b831381d-6324-4d53-ad4f-8cda48b30811, password: pw, congestion: bbr, udp_relay_mode: quic, zero_rtt: true, heartbeat: 10s, tls: {enabled: true, alpn: [h3]}}
   - {name: ANYTLS, type: anytls, server: a.example.com, port: 443, password: pw, idle_session_check_interval: 30s, idle_session_timeout: 30s, min_idle_session: 2, tls: {enabled: true, fingerprint: chrome}}
+  - {name: ANYTLS-PIN, type: anytls, server: 203.0.113.7, port: 443, password: pw, tls: {enabled: true, sni: addons.mozilla.org, fingerprint: chrome, certificate_sha256: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef}}
   - {name: WG, type: wireguard, server: 162.159.192.1, port: 2408, wireguard: {private_key: "%[1]s", local_address: [172.16.0.2, "2606:4700:110::2/128"], mtu: 1280, peers: [{public_key: "%[2]s", reserved: [1, 2, 3]}]}}
   - {name: WG-MULTI, type: wireguard, server: wg1.example.com, port: 51820, wireguard: {private_key: "%[1]s", local_address: [10.0.0.2/32], peers: [{server: wg1.example.com, port: 51820, public_key: "%[2]s", pre_shared_key: "%[5]s", allowed_ips: [10.0.0.0/24]}, {server: wg2.example.com, port: 51820, public_key: "%[3]s", allowed_ips: [0.0.0.0/0]}]}}
+  - {name: AWG2, type: wireguard, server: awg.example.com, port: 51820, wireguard: {private_key: "%[1]s", local_address: [10.0.0.2/32], peers: [{public_key: "%[2]s"}], amnezia: {jc: 4, jmin: 40, jmax: 70, s1: 15, s2: 68, s3: 20, s4: 10, h1: "1020-1040", h2: "2020-2040", h3: "3020-3040", h4: "4020-4040", i1: "<b 0xc200><r 16><t>"}}}
+  - {name: AWG3, type: wireguard, server: 203.0.113.9, port: 51820, wireguard: {private_key: "%[1]s", local_address: [10.0.0.2/32], peers: [{public_key: "%[2]s", pre_shared_key: "%[5]s"}], amnezia: {s1: 24, s2: 24, s3: 24, s4: 24, h1: "100-200", h2: "300-400", h3: "500-600", h4: "700-800", header_protection_key: "%[5]s", content_padding_addition: "0-32", rekey_timeout: "4-6", random_trailers: true, disable_cookies: true}}}
   - {name: SSH, type: ssh, server: ssh.example.com, port: 22, username: root, password: pw, host_key: ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGb0h5/AKd29lzBk8Jkn/+lLVSn4Ft4TU3SFXmUZ6dTS"], host_key_algorithms: [ssh-ed25519]}
   - {name: SNELL4, type: snell, server: sn.example.com, port: 443, password: psk, version: 4, obfs: tls, obfs_host: www.bing.com}
   - {name: SNELL5, type: snell, server: sn.example.com, port: 443, password: psk, version: 5, obfs: http}
@@ -77,7 +80,8 @@ func protocolProxies(t *testing.T) string {
 // that the real core accepts it.
 func TestProtocolObjects(t *testing.T) {
 	cfg := string(compileProfile(t, "mode: rule\nproxies:\n"+protocolProxies(t)+"via:\n  WG: SS2022\n  SS-STLS: TROJAN-GRPC\ngroups:\n  - {name: P, type: select, proxies: [WG, SS-STLS, HY2-HOP]}\nrules:\n  - MATCH,P\n", compile.Options{}))
-	for _, want := range []string{`"endpoints"`, `"type": "wireguard"`, `"type": "shadowtls"`, `"detour": "SS-STLS/shadow-tls"`, `"server_ports"`, `"20000:30000"`, `"type": "hysteria"`, `"type": "anytls"`, `"type": "snell"`, `"type": "ssh"`, `"zero_rtt_handshake": true`, `BEGIN ECH CONFIGS`, `"reserved"`, `"global_padding": true`, `"max_early_data": 2048`, `"detour": "TROJAN-GRPC"`, `"detour": "SS2022"`} {
+	for _, want := range []string{`"endpoints"`, `"type": "wireguard"`, `"type": "shadowtls"`, `"detour": "SS-STLS/shadow-tls"`, `"server_ports"`, `"20000:30000"`, `"type": "hysteria"`, `"type": "anytls"`, `"type": "snell"`, `"type": "ssh"`, `"zero_rtt_handshake": true`, `BEGIN ECH CONFIGS`, `"reserved"`, `"global_padding": true`, `"max_early_data": 2048`, `"detour": "TROJAN-GRPC"`, `"detour": "SS2022"`,
+		`"type": "linker-amneziawg"`, `"h1": "1020-1040"`, `"s4": 10`, `"random_trailers": true`} {
 		if !strings.Contains(cfg, want) {
 			t.Errorf("missing %s", want)
 		}
@@ -129,7 +133,8 @@ func TestSingBoxExportChecks(t *testing.T) {
 		items = append(items, export.Item{Node: n})
 	}
 	res, err := export.Export(items, export.FormatSingBox, true)
-	if err != nil || len(res.Skipped) != 0 || len(res.Nodes) != len(items) {
+	// AmneziaWG lines are Linker's own endpoint type, not exported.
+	if err != nil || len(res.Skipped) != 2 || len(res.Nodes) != len(items)-2 || !strings.HasPrefix(res.Skipped[0].Name, "AWG") {
 		t.Fatalf("export: %v %+v", err, res)
 	}
 	var cfg map[string]any

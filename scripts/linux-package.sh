@@ -164,6 +164,8 @@ Recommends:     polkit
 %define debug_package %{nil}
 %define __os_install_post %{nil}
 %global _build_id_links none
+# zstd level 19 reduces the download without changing the installed files.
+%define _binary_payload w19.zstdio
 
 %description
 Linker routes traffic through proxy nodes by rules. The desktop app and the

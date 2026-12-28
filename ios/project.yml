@@ -32,6 +32,9 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: dev.linker.ios
         PRODUCT_NAME: Linker
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        # Mist blue, the default accent: system alerts and anything drawn
+        # before Linker's own accent arrives (docs/ios-design.md).
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
         INFOPLIST_FILE: App/Info.plist
         CODE_SIGN_ENTITLEMENTS: App/Linker.entitlements
         TARGETED_DEVICE_FAMILY: "1"
@@ -86,6 +89,23 @@ targets:
       - sdk: NetworkExtension.framework
       - sdk: WidgetKit.framework
       - sdk: SwiftUI.framework
+  # Screenshots of every screen from fixture data (ios/scripts/screenshots.sh,
+  # `make ios-screenshots`; CI uploads them). Hosted in the app, no UI
+  # automation.
+  LinkerScreenshots:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: Screenshots
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.linker.ios.screenshots
+        GENERATE_INFOPLIST_FILE: YES
+        TARGETED_DEVICE_FAMILY: "1"
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/Linker.app/Linker"
+        BUNDLE_LOADER: "$(TEST_HOST)"
+    dependencies:
+      - target: Linker
 schemes:
   Linker:
     build:
@@ -93,3 +113,7 @@ schemes:
         Linker: all
         LinkerTunnel: all
         LinkerWidgets: all
+    test:
+      config: Debug
+      targets:
+        - LinkerScreenshots

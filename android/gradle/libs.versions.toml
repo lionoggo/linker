@@ -7,6 +7,8 @@ coreKtx = "1.15.0"
 junit = "4.13.2"
 orgJson = "20240303"
 glance = "1.1.1"
+camerax = "1.4.1"
+zxing = "3.5.3"
 
 [libraries]
 androidx-core-ktx = { module = "androidx.core:core-ktx", version.ref = "coreKtx" }
@@ -18,6 +20,12 @@ compose-ui-tooling-preview = { module = "androidx.compose.ui:ui-tooling-preview"
 junit = { module = "junit:junit", version.ref = "junit" }
 # The home screen widget.
 glance-appwidget = { module = "androidx.glance:glance-appwidget", version.ref = "glance" }
+# Scanning QR codes: CameraX for the camera, ZXing's core for decoding
+# (no Google Play services needed).
+camera-camera2 = { module = "androidx.camera:camera-camera2", version.ref = "camerax" }
+camera-lifecycle = { module = "androidx.camera:camera-lifecycle", version.ref = "camerax" }
+camera-view = { module = "androidx.camera:camera-view", version.ref = "camerax" }
+zxing-core = { module = "com.google.zxing:core", version.ref = "zxing" }
 # Android's org.json is a stub in JVM unit tests: the real one for tests.
 org-json = { module = "org.json:json", version.ref = "orgJson" }
 

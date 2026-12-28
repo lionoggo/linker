@@ -6,11 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -225,6 +227,7 @@ func (s *Service) CheckUnlock(ctx context.Context, req api.UnlockCheckRequest) (
 	done := make(chan api.UnlockCheck, 1)
 	s.goBackground(runCtx, func(bctx context.Context) {
 		res := out
+		var failures unlockFailures
 		res.RateLimited = e.Run(bctx, checks, func(c unlock.Check, r api.UnlockResult) {
 			// Once the run is stopped (cancel, its time limit, Shutdown,
 			// the core stopping), an answer that comes back is not about
@@ -234,7 +237,9 @@ func (s *Service) CheckUnlock(ctx context.Context, req api.UnlockCheckRequest) (
 			}
 			r.CheckedAt = s.now().UTC() // the service's clock (the engine paces on its own)
 			cache.Put(c.Line, c.Target.ID, r)
+			failures.add(r)
 		})
+		failures.log(len(checks))
 		res.Checked = len(checks)
 		cache.Sync(fps)
 		_ = cache.Save(nil)
@@ -255,6 +260,53 @@ func (s *Service) CheckUnlock(ctx context.Context, req api.UnlockCheckRequest) (
 	case <-ctx.Done():
 		return out, errorf(api.CodeUnavailable, "the check goes on: `linker unlock list` shows the results kept so far", "the request ended before the check did")
 	}
+}
+
+// unlockFailures counts a run's failed checks by kind and cause, for one
+// log line: words from api.Unlock* only, never a line, an address or an
+// error's text.
+type unlockFailures struct {
+	mu     sync.Mutex
+	counts map[string]int
+	total  int
+}
+
+func (f *unlockFailures) add(r api.UnlockResult) {
+	if r.Status != api.UnlockError {
+		return
+	}
+	k := r.Error
+	if r.Cause != "" {
+		k += "/" + r.Cause
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.counts == nil {
+		f.counts = map[string]int{}
+	}
+	f.counts[k]++
+	f.total++
+}
+
+// log writes the counts ("service check: 3 of 12 failed: failed/tls 2,
+// timeout 1"); nothing when every check got an answer. Linker's own log
+// reads a line with "failed" in it as a warning.
+func (f *unlockFailures) log(checked int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.total == 0 {
+		return
+	}
+	keys := make([]string, 0, len(f.counts))
+	for k := range f.counts {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	parts := make([]string, len(keys))
+	for i, k := range keys {
+		parts[i] = fmt.Sprintf("%s %d", k, f.counts[k])
+	}
+	log.Printf("linkerd: service check: %d of %d failed: %s", f.total, checked, strings.Join(parts, ", "))
 }
 
 func appendTo(m map[string][]string, k, v string) map[string][]string {

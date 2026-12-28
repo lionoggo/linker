@@ -4,7 +4,7 @@ import { Info, Loader2, ScanSearch, Square, X } from "lucide-react";
 import { api, LinkerError, type UnlockResult, type UnlockState, type UnlockTarget } from "../api";
 import { countryName } from "../region";
 import { useT, type Key, type Lang, type T } from "../i18n";
-import { ago, useToast } from "./ui";
+import { ago, ReasonButton, useKept, useToast } from "./ui";
 import { markShape } from "./Overrides";
 
 // Service checks on the Lines page (docs/service-checks.md): each line's
@@ -63,7 +63,13 @@ function tagOf(target: UnlockTarget, r: UnlockResult, t: T, lang: Lang): { text:
       break;
     case "error":
       text = t("unl.tag.error", { name });
-      what = t("unl.st.error", { kind: (r.error && known(t, `unl.err.${r.error}`)) || r.error || "" });
+      {
+        // The cause (where a failed check broke down) is a fixed word from
+        // the daemon, never an address; an unknown one shows as it is.
+        const kind = (r.error && known(t, `unl.err.${r.error}`)) || r.error || "";
+        const cause = r.cause ? known(t, `unl.cause.${r.cause}`) || r.cause : "";
+        what = cause ? t("unl.st.errorCause", { kind, cause }) : t("unl.st.error", { kind });
+      }
       tone = "border-dashed";
       break;
     default:
@@ -211,7 +217,7 @@ const pair = (line: string, svc: string) => `${line}\n${svc}`;
 export function useUnlock(on: boolean, coreRunning: boolean) {
   const { t } = useT();
   const toast = useToast();
-  const [data, setData] = useState<UnlockState>();
+  const [data, setData] = useKept<UnlockState>(api.unlock);
   const [run, setRun] = useState<Run>();
   const [stopping, setStopping] = useState(false);
   const [starting, setStarting] = useState(false);
@@ -255,10 +261,10 @@ export function useUnlock(on: boolean, coreRunning: boolean) {
     [coreRunning, t, toast],
   );
 
-  // start checks every service through lines: first a dry run (what is
-  // due; recent results are reused), then the check itself.
+  // start checks every service (or only targets) through lines: first a dry
+  // run (what is due; recent results are reused), then the check itself.
   const start = useCallback(
-    async (lines: string[]) => {
+    async (lines: string[], targets?: string[]) => {
       if (!lines.length || running) return;
       if (lines.length > maxLines) return toast.fail(t("unl.tooMany", { n: lines.length, max: maxLines }));
       if (!coreRunning) return toast.fail(t("unl.off"));
@@ -266,7 +272,7 @@ export function useUnlock(on: boolean, coreRunning: boolean) {
       let dry;
       setStarting(true);
       try {
-        dry = await api.checkUnlock({ nodes: lines, dry_run: true });
+        dry = await api.checkUnlock({ nodes: lines, targets, dry_run: true });
       } catch (e) {
         return failed(e, lines.length);
       } finally {
@@ -283,7 +289,7 @@ export function useUnlock(on: boolean, coreRunning: boolean) {
       setRun({ lines: lines.length, before });
       setTimeout(load, 300);
       try {
-        const res = await api.checkUnlock({ nodes: lines });
+        const res = await api.checkUnlock({ nodes: lines, targets });
         if (!live.current) return;
         setData((d) => (d ? { ...d, results: { ...d.results, ...res.results } } : d));
         if (res.rate_limited?.length) setRateLimited(res.rate_limited);
@@ -328,7 +334,8 @@ export function useUnlock(on: boolean, coreRunning: boolean) {
 export type Unlock = ReturnType<typeof useUnlock>;
 
 // CheckButton is the toolbar's Check services, or Stop while a check runs.
-export function CheckButton({ u, lines, disabled }: { u: Unlock; lines: string[]; disabled?: boolean }) {
+// off: Linker is off, so nothing can be checked; the button says so.
+export function CheckButton({ u, lines, disabled, off }: { u: Unlock; lines: string[]; disabled?: boolean; off?: boolean }) {
   const { t } = useT();
   if (u.running)
     return (
@@ -337,9 +344,16 @@ export function CheckButton({ u, lines, disabled }: { u: Unlock; lines: string[]
       </button>
     );
   return (
-    <button className="btn-ghost" disabled={disabled || lines.length === 0} onClick={() => u.start(lines)} title={t("unl.checkHint")} data-unlock-check>
+    <ReasonButton
+      className="btn-ghost"
+      off={off && lines.length > 0 ? t("unl.off") : undefined}
+      disabled={disabled || lines.length === 0}
+      onClick={() => u.start(lines)}
+      title={t("unl.checkHint")}
+      data-unlock-check
+    >
       <ScanSearch size={13} /> {t("unl.check")}
-    </button>
+    </ReasonButton>
   );
 }
 
@@ -384,4 +398,88 @@ export function UnlockNotes({ u }: { u: Unlock }) {
       )}
     </>
   );
+}
+
+// LineChecks is what the last service checks say about lines, for a menu
+// that picks one (the AI tools route on the Sites page): only the services
+// of one category, only results Linker already has.
+export interface LineChecks {
+  u: Unlock;
+  targets: UnlockTarget[];
+  coreRunning: boolean;
+}
+
+// checksFor is the category's checks, or undefined where there are none to
+// show (the phone apps, or before the first answer).
+export function checksFor(u: Unlock, category: string, coreRunning: boolean): LineChecks | undefined {
+  const targets = (u.data?.targets ?? []).filter((x) => x.category === category);
+  return targets.length ? { u, targets, coreRunning } : undefined;
+}
+
+const resultsOf = (c: LineChecks, line: string) => c.u.data?.results?.[line];
+const worksCount = (c: LineChecks, line: string) => c.targets.filter((x) => works(resultsOf(c, line)?.[x.id])).length;
+
+// bestFirst puts the lines more of the services work through first, and
+// otherwise keeps the order.
+export function bestFirst<L extends { name: string }>(lines: L[], c?: LineChecks): L[] {
+  if (!c) return lines;
+  const n = new Map(lines.map((l) => [l.name, worksCount(c, l.name)]));
+  return [...lines].sort((a, b) => n.get(b.name)! - n.get(a.name)!);
+}
+
+// LineCheckOffer is the menu's part about the checks: an offer to check
+// while no line has a result (nothing is asked before the click), and how
+// far a check is, with Stop.
+export function LineCheckOffer({ c, lines }: { c: LineChecks; lines: string[] }) {
+  const { t } = useT();
+  const { u, targets } = c;
+  const names = (ids: string[]) => ids.map((id) => u.data?.targets.find((x) => x.id === id)?.name ?? id).join(t("unl.listSep"));
+  const services = names(targets.map((x) => x.id));
+  const cached = lines.some((l) => targets.some((x) => resultsOf(c, l)?.[x.id]));
+  const box = "mx-1 my-1 rounded-md bg-fg/[0.04] px-2.5 py-2 text-[12px] leading-relaxed text-muted";
+  if (u.running)
+    return (
+      <div className={`${box} flex items-center gap-2`} role="status" data-line-checks="running">
+        <Loader2 size={13} className="shrink-0 animate-spin text-accent" />
+        <span className="min-w-0 flex-1">
+          {u.progress ? t("unl.running", { n: u.progress.lines, done: u.progress.done, total: u.progress.total }) : t("unl.runningOther")}
+        </span>
+        <button className="btn-ghost h-7 shrink-0 px-2.5 text-[12px]" onClick={u.stop} disabled={u.stopping}>
+          {t("unl.stop")}
+        </button>
+      </div>
+    );
+  if (u.rateLimited.length)
+    return (
+      <p className={box} role="status">
+        {t("unl.rateLimited", { names: names(u.rateLimited) })}
+      </p>
+    );
+  if (cached || !lines.length) return null;
+  const ask = lines.slice(0, maxLines);
+  return (
+    <div className={box} data-line-checks="none">
+      <p>
+        {ask.length < lines.length ? t("unl.pick.first", { services, n: ask.length }) : t("unl.pick.none", { services, n: ask.length })}{" "}
+        <a className="text-accent2 hover:underline" href={privacyURL} target="_blank" rel="noreferrer">
+          {t("unl.privacy")}
+        </a>
+      </p>
+      <button
+        className="btn-ghost mt-1.5 h-7 px-2.5 text-[12px]"
+        disabled={!c.coreRunning}
+        title={c.coreRunning ? undefined : t("unl.off")}
+        onClick={() => u.start(ask, targets.map((x) => x.id))}
+        data-line-checks-start
+      >
+        <ScanSearch size={13} /> {t("unl.pick.check")}
+      </button>
+      {!c.coreRunning && <p className="mt-1">{t("unl.off")}</p>}
+    </div>
+  );
+}
+
+// LineCheckTags are one line's results in the menu.
+export function LineCheckTags({ c, line }: { c: LineChecks; line: string }) {
+  return <ServiceTags results={resultsOf(c, line)} targets={c.targets} />;
 }

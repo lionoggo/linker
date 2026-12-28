@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -242,42 +243,110 @@ func TestNamedDNSIncompatibleHandedOffHelperCanBeStopped(t *testing.T) {
 	}
 }
 
-func TestNamedDNSSubscriptionCannotDropBoundNode(t *testing.T) {
+// When a subscription update drops the line a named resolver asks through,
+// the update is taken and the profile still loads, but the resolver fails
+// closed (REJECT) with a warning until the line is back: its queries never
+// leave another way.
+func TestNamedDNSSubscriptionDropsBoundNode(t *testing.T) {
 	const fixture = "fixture-subscription"
-	feed := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = fmt.Fprintln(w, "proxies: [{name: Replacement, type: socks5, server: 192.0.2.2, port: 1080}]")
-	}))
-	defer feed.Close()
+	line := func(name, ip string) string {
+		return fmt.Sprintf("proxies: [{name: %s, type: socks5, server: %s, port: 1080}]\n", name, ip)
+	}
+	body := line("Replacement", "192.0.2.2")
+	feed := asnTransport(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
+	})
+	home := t.TempDir()
 	c := &namedTestCore{running: true}
-	s, err := New(Config{Home: t.TempDir(), Core: c, SystemProxy: nopProxy{}, HTTPClient: feed.Client()})
+	s, err := New(Config{Home: home, Core: c, SystemProxy: nopProxy{}, HTTPClient: &http.Client{Transport: feed}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	cache := &subCache{Nodes: []node.Node{{Name: "Bound", Type: node.TypeSOCKS, Server: "192.0.2.1", Port: 1080}}}
-	if err := s.saveSub(fixture, cache); err != nil {
+	if err := s.saveSub(fixture, &subCache{Nodes: []node.Node{{Name: "Bound", Type: node.TypeSOCKS, Server: "192.0.2.1", Port: 1080}}}); err != nil {
 		t.Fatal(err)
 	}
 	p := s.prof.Clone()
-	p.Subscriptions = []profile.Subscription{{Name: fixture, URL: feed.URL, Interval: "0"}}
+	p.Subscriptions = []profile.Subscription{{Name: fixture, URL: "https://feed.invalid/sub", Interval: "0"}}
 	p.DNS.Servers = []profile.DNSServer{{Name: "work", URL: "https://192.0.2.1", Via: "Bound"}}
 	p.DNS.Policy = []profile.DNSPolicy{{Match: "work.test", Resolver: "work"}}
 	b, _ := p.Marshal()
 	if _, err := s.PutProfile(api.Profile{YAML: string(b)}); err != nil {
 		t.Fatal(err)
 	}
-	before, err := os.ReadFile(s.subPath(fixture))
-	if err != nil {
-		t.Fatal(err)
+	outlet := func(s *Service) string {
+		t.Helper()
+		d := s.Diagnostics().Settings.DNSServers
+		if len(d) != 1 {
+			t.Fatalf("diagnostics resolvers: %+v", d)
+		}
+		return d[0].Via
+	}
+	if got := outlet(s); got != "Bound" {
+		t.Fatalf("before the update the resolver asks through %q", got)
 	}
 	starts := c.starts
 	rows, err := s.UpdateSubscriptions(t.Context(), []string{fixture})
-	after, readErr := os.ReadFile(s.subPath(fixture))
-	var e *api.Error
-	if len(rows) != 1 || rows[0].Nodes != 1 || !errors.As(err, &e) || e.Code != api.CodeInvalid ||
-		!strings.Contains(e.Suggestion, "previous subscriptions were kept") ||
-		!c.running || c.starts != starts || s.subs[fixture] != cache || readErr != nil || string(before) != string(after) {
-		t.Fatalf("subscription update did not preserve the dependency: rows=%+v err=%v running=%t starts=%d/%d cache=%t file=%t",
-			rows, err, c.running, c.starts, starts, s.subs[fixture] == cache, readErr == nil && string(before) == string(after))
+	if err != nil || len(rows) != 1 || rows[0].Nodes != 1 || !c.running || c.starts != starts+1 {
+		t.Fatalf("update: %+v %v, running %t, starts %d/%d", rows, err, c.running, c.starts, starts)
+	}
+	if got := outlet(s); got != profile.PolicyReject {
+		t.Fatalf("the resolver without its line asks through %q, want REJECT", got)
+	}
+	if w := strings.Join(s.Status().Warnings, "\n"); !strings.Contains(w, `DNS resolver "work"`) {
+		t.Fatalf("no warning for the resolver: %q", w)
+	}
+	// It loads again after a restart of Linker, and an unrelated edit works.
+	again, err := New(Config{Home: home, Core: &namedTestCore{running: true}, SystemProxy: nopProxy{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := outlet(again); got != profile.PolicyReject {
+		t.Fatalf("after a restart the resolver asks through %q", got)
+	}
+	if _, err := s.PatchSettings(api.SettingsPatch{IPv6: ptr(true)}); err != nil {
+		t.Fatalf("an unrelated edit was refused: %v", err)
+	}
+	// The line is back: the resolver uses it again.
+	body = line("Bound", "192.0.2.1")
+	if _, err := s.UpdateSubscriptions(t.Context(), []string{fixture}); err != nil || outlet(s) != "Bound" {
+		t.Fatalf("after the line came back: %v, via %q", err, outlet(s))
+	}
+}
+
+// A write by a person that names an outlet that does not exist is refused,
+// on every path: settings, a whole profile (previewed or not), a check, and
+// removing the line a resolver asks through.
+func TestNamedDNSUnknownViaIsRefusedWhenEditing(t *testing.T) {
+	s, err := New(Config{Home: t.TempDir(), Core: &namedTestCore{}, SystemProxy: nopProxy{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	profileWith := func(via string) string {
+		p := s.prof.Clone()
+		p.Proxies = []profile.ProxyEntry{{Node: node.Node{Name: "exit", Type: node.TypeSOCKS, Server: "192.0.2.9", Port: 1080}}}
+		p.DNS.Servers = []profile.DNSServer{{Name: "work", URL: "https://192.0.2.1", Via: via}}
+		p.DNS.Policy = []profile.DNSPolicy{{Match: "work.test", Resolver: "work"}}
+		b, _ := p.Marshal()
+		return string(b)
+	}
+	if _, err := s.PutProfile(api.Profile{YAML: profileWith("exit")}); err != nil {
+		t.Fatal(err)
+	}
+	before := s.Settings().ProfileRevision
+	servers := []profile.DNSServer{{Name: "work", URL: "https://192.0.2.1", Via: "typo"}}
+	for name, write := range map[string]func() error{
+		"settings":        func() error { _, err := s.PatchSettings(api.SettingsPatch{DNSServers: &servers}); return err },
+		"profile":         func() error { _, err := s.PutProfile(api.Profile{YAML: profileWith("typo")}); return err },
+		"profile preview": func() error { _, err := s.PutProfile(api.Profile{YAML: profileWith("typo"), DryRun: true}); return err },
+		"remove its line": func() error { _, err := s.RemoveNodes(api.NamesRequest{Names: []string{"exit"}}); return err },
+	} {
+		var e *api.Error
+		if err := write(); !errors.As(err, &e) || e.Code != api.CodeInvalid {
+			t.Errorf("%s: %v, want it refused as invalid", name, err)
+		}
+	}
+	if got := s.Settings().ProfileRevision; got != before {
+		t.Fatal("a refused write changed the profile")
 	}
 }
 

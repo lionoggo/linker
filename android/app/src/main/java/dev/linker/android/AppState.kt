@@ -105,15 +105,43 @@ class AppState(private val manager: Deferred<Manager>) {
         return r
     }
 
-    /** The request history with these filters ([] while it cannot be read). */
-    suspend fun requests(state: String?, q: String?): List<Request> =
-        runCatching { api().requests(state, q) }.getOrDefault(emptyList())
+    /** The request history with these filters, or why it cannot be read. */
+    suspend fun requests(state: String?, q: String?): Result<List<Request>> =
+        runCatching { api().requests(state, q) }
+
+    /** Apps seen online with their route choice ([] while they cannot be read). */
+    suspend fun apps(): List<SeenApp> = runCatching { api().apps() }.getOrDefault(emptyList())
+
+    /** One API call for the AI assistant's screen; it throws ApiException. */
+    suspend fun assistantCall(method: String, path: String, body: org.json.JSONObject? = null): org.json.JSONObject =
+        api().raw(method, path, body)
+
+    /** Data used, or why it cannot be read. */
+    suspend fun usage(): Result<Usage> = runCatching { api().usage() }
+
+    suspend fun usageSeries(by: String, range: String): Result<UsageSeries> = runCatching { api().usageSeries(by, range) }
 
     /** The rules, or null while they cannot be read. */
     suspend fun rules(): RuleList? = runCatching { api().rules() }.getOrNull()
 
     /** The modules, or null while they cannot be read. */
     suspend fun modules(): List<Module>? = runCatching { api().modules() }.getOrNull()
+
+    /**
+     * The accent colour just chosen here, shown at once while Linker saves
+     * it (the status may still say the old one); null otherwise.
+     */
+    var choosingAccent by mutableStateOf<String?>(null)
+        private set
+
+    /** Saves the accent colour in Linker (it keeps it, docs/appearance.md); on failure the old one comes back. */
+    suspend fun chooseAccent(id: String) {
+        choosingAccent = id
+        error = null
+        runCatching { api().setAccent(id) }.onFailure { error = it.message }
+        refresh()
+        choosingAccent = null
+    }
 
     /** Refreshes every second until cancelled (the screen went away). */
     suspend fun poll() {

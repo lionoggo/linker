@@ -1,0 +1,183 @@
+name: Mac prerelease
+
+# A test build of the Mac app for one person, from the branch this runs on:
+# signed with the Developer ID, notarized, and published as a GitHub
+# prerelease. Started by hand. Nothing else changes:
+#
+# - The installed app's updater never offers it. It reads /releases/latest,
+#   which skips prereleases, and refuses a release marked prerelease
+#   (internal/update). The release is created with --prerelease and
+#   --latest=false.
+# - The tag must carry a suffix, so it can never take a stable version's
+#   tag. Name it after the next release (v0.7.14-tailnet.1): the app counts
+#   a suffixed version as coming before that release (internal/update), so
+#   v0.7.14 is offered to the build as usual.
+# - release.yml is untouched: no CHANGELOG section, no other platforms, no
+#   attestations.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Prerelease tag: the release it builds on plus a suffix, e.g. v0.7.14-tailnet.1"
+        required: true
+      notes:
+        description: "Release notes"
+        default: "A test build for one issue, not a release. The app does not offer it as an update; install the DMG by hand."
+      mac_runner:
+        description: "Where the Mac job runs: the maintainer's Mac (label linker-release), or one of GitHub's"
+        type: choice
+        options: [self-hosted, macos-15-intel, macos-latest]
+        default: self-hosted
+
+env:
+  VERSION: ${{ inputs.version }}
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: The version is vX.Y.Z-suffix and its tag is free
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          echo "$VERSION" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+-[0-9A-Za-z]+(\.[0-9A-Za-z]+)*$' ||
+            { echo "::error::$VERSION is not vX.Y.Z-suffix (a prerelease needs the suffix)"; exit 1; }
+          if gh api "repos/${{ github.repository }}/git/ref/tags/$VERSION" >/dev/null 2>&1; then
+            echo "::error::tag $VERSION exists already"; exit 1
+          fi
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Desktop proxy tools (Linux system proxy tests use the real gsettings and kwriteconfig)
+        run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends gsettings-desktop-schemas kde-cli-tools
+      - run: make vet
+      - run: make test
+
+  mac-app:
+    # Never by pull requests: the self-hosted Mac runs manually started
+    # workflows only, as in release.yml.
+    runs-on: ${{ inputs.mac_runner == 'self-hosted' && fromJSON('["self-hosted","macOS","linker-release"]') || inputs.mac_runner }}
+    timeout-minutes: 90
+    steps:
+      - name: The signing secrets are set
+        env:
+          SIGN: ${{ secrets.MAC_CERT_P12_BASE64 != '' && secrets.NOTARY_APPLE_ID != '' }}
+        run: test "$SIGN" = true || { echo "::error::MAC_CERT_P12_BASE64 and the notary secrets are needed"; exit 1; }
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          # On a self-hosted Mac the Go caches stay on disk between runs.
+          cache: ${{ inputs.mac_runner != 'self-hosted' }}
+      - name: Signing identity and notary profile
+        env:
+          MAC_CERT_P12_BASE64: ${{ secrets.MAC_CERT_P12_BASE64 }}
+          MAC_CERT_PASSWORD: ${{ secrets.MAC_CERT_PASSWORD }}
+          NOTARY_APPLE_ID: ${{ secrets.NOTARY_APPLE_ID }}
+          NOTARY_TEAM_ID: ${{ secrets.NOTARY_TEAM_ID }}
+          NOTARY_PASSWORD: ${{ secrets.NOTARY_PASSWORD }}
+        run: |
+          # A keychain of this job's own; the runner is thrown away after.
+          kc="$RUNNER_TEMP/sign.keychain-db"
+          kcpw=$(openssl rand -hex 16)
+          security create-keychain -p "$kcpw" "$kc"
+          security set-keychain-settings -lut 21600 "$kc"
+          security unlock-keychain -p "$kcpw" "$kc"
+          p12="$RUNNER_TEMP/cert.p12"
+          printf '%s' "$MAC_CERT_P12_BASE64" | base64 --decode > "$p12"
+          if ! security import "$p12" -k "$kc" -P "$MAC_CERT_PASSWORD" -T /usr/bin/codesign >/dev/null; then
+            # A .p12 from a newer macOS may use algorithms this runner cannot
+            # import: OpenSSL 3 packs it again in the older format.
+            ossl="$(brew --prefix openssl@3)/bin/openssl"
+            { "$ossl" pkcs12 -in "$p12" -passin env:MAC_CERT_PASSWORD -nodes -out "$RUNNER_TEMP/id.pem" 2>/dev/null ||
+              "$ossl" pkcs12 -legacy -in "$p12" -passin env:MAC_CERT_PASSWORD -nodes -out "$RUNNER_TEMP/id.pem" 2>/dev/null; } || {
+              echo "::error::MAC_CERT_PASSWORD does not open the .p12 in MAC_CERT_P12_BASE64"; exit 1; }
+            "$ossl" pkcs12 -export -legacy -in "$RUNNER_TEMP/id.pem" -passout env:MAC_CERT_PASSWORD -out "$p12"
+            rm -f "$RUNNER_TEMP/id.pem"
+            security import "$p12" -k "$kc" -P "$MAC_CERT_PASSWORD" -T /usr/bin/codesign >/dev/null
+          fi
+          rm -f "$p12"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$kcpw" "$kc" >/dev/null
+          # The search list as it was, put back at the end (a self-hosted
+          # Mac keeps its keychains).
+          security list-keychains -d user | tr -d '"' > "$RUNNER_TEMP/keychains.orig"
+          security list-keychains -d user -s "$kc" $(cat "$RUNNER_TEMP/keychains.orig")
+          for ca in DeveloperIDG2CA DeveloperIDCA; do
+            curl -fsSL --retry 3 -o "$RUNNER_TEMP/$ca.cer" "https://www.apple.com/certificateauthority/$ca.cer" &&
+              security import "$RUNNER_TEMP/$ca.cer" -k "$kc" >/dev/null 2>&1 || true
+          done
+          # Sign by the identity's hash, so its name stays out of the log.
+          id=$(security find-identity -v -p codesigning "$kc" | awk '/Developer ID Application/ {print $2; exit}')
+          test -n "$id" || { echo "::error::no valid Developer ID Application identity in MAC_CERT_P12_BASE64"; exit 1; }
+          team=$(security find-certificate -c "Developer ID Application" -p "$kc" |
+            openssl x509 -noout -subject -nameopt RFC2253 | grep -o 'OU=[A-Z0-9]\{10\}' | head -1 | cut -c4-)
+          team=${team:-$NOTARY_TEAM_ID}
+          echo "::add-mask::$team"
+          xcrun notarytool store-credentials linker --apple-id "$NOTARY_APPLE_ID" --team-id "$team" \
+            --password "$NOTARY_PASSWORD" --keychain "$kc" >/dev/null
+          {
+            echo "LINKER_SIGN_IDENTITY=$id"
+            echo "LINKER_NOTARY_PROFILE=linker"
+            echo "LINKER_NOTARY_KEYCHAIN=$kc"
+          } >> "$GITHUB_ENV"
+      - name: Build, sign, notarize and package (DMG, zips)
+        run: scripts/mac-package.sh "$VERSION"
+      - name: The apps are signed, and the ones this Mac can run run
+        run: |
+          host=$(uname -m)
+          for a in universal arm64 amd64; do
+            mkdir -p "check/$a" && unzip -q "dist/Linker_${VERSION}_macos_$a.zip" -d "check/$a"
+            codesign --verify --strict --deep "check/$a/Linker.app"
+            spctl --assess --type execute -vv "check/$a/Linker.app" 2>&1 | grep -q "source=Notarized Developer ID"
+          done
+          case $host in arm64) run="universal arm64" ;; *) run="universal amd64" ;; esac
+          for a in $run; do
+            "check/$a/Linker.app/Contents/Resources/linker" version | tee /dev/stderr | grep -qF "$VERSION"
+          done
+          hdiutil attach -nobrowse -readonly -mountpoint "$RUNNER_TEMP/dmg" "dist/Linker_${VERSION}_macos.dmg"
+          test -d "$RUNNER_TEMP/dmg/Linker.app" && test -L "$RUNNER_TEMP/dmg/Applications"
+          hdiutil detach "$RUNNER_TEMP/dmg"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mac-app
+          path: dist/*
+      - name: Put the keychains back (a self-hosted Mac keeps them)
+        if: ${{ always() }}
+        run: |
+          if [ -s "$RUNNER_TEMP/keychains.orig" ]; then
+            security list-keychains -d user -s $(cat "$RUNNER_TEMP/keychains.orig")
+          fi
+          security delete-keychain "$RUNNER_TEMP/sign.keychain-db" 2>/dev/null || true
+          rm -f "$RUNNER_TEMP/keychains.orig" "$RUNNER_TEMP"/*.cer
+
+  publish:
+    needs: [check, mac-app]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: mac-app
+          path: dist
+      - name: Checksums
+        run: cd dist && rm -f notary.err && sha256sum * > SHA256SUMS && cat SHA256SUMS
+      - name: Publish as a prerelease, never the latest release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NOTES: ${{ inputs.notes }}
+        run: |
+          gh release create "$VERSION" dist/* --repo "${{ github.repository }}" --target "${{ github.sha }}" \
+            --prerelease --latest=false --title "Linker $VERSION (test build)" --notes "$NOTES"
+      - name: The updater still sees the same latest release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$(gh api "repos/${{ github.repository }}/releases/tags/$VERSION" --jq .prerelease)" = true
+          latest=$(gh api "repos/${{ github.repository }}/releases/latest" --jq .tag_name)
+          echo "latest release: $latest"
+          test "$latest" != "$VERSION"

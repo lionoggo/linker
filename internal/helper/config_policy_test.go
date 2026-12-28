@@ -2,13 +2,34 @@ package helper
 
 import (
 	"encoding/json"
+	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/chenhg5/linker/internal/compile"
+	"github.com/chenhg5/linker/internal/core"
+	"github.com/chenhg5/linker/internal/core/remote"
 	"github.com/chenhg5/linker/internal/profile"
 )
+
+func TestFilteredHelperInfoAdvertisesDeviceFeature(t *testing.T) {
+	w := httptest.NewRecorder()
+	remote.Handler(&filtered{Core: &fakeCore{}}).ServeHTTP(w, httptest.NewRequest("POST", "/info", nil))
+	var info struct{ Features []string }
+	if err := json.Unmarshal(w.Body.Bytes(), &info); err != nil || !slices.Contains(info.Features, core.FeatureDeviceMAC) {
+		t.Fatal("filtered Helper lost device feature", w.Body.String(), err)
+	}
+}
+
+func TestHelperPreservesDeviceMACRule(t *testing.T) {
+	cfg := []byte(`{"outbounds":[{"type":"direct","tag":"DIRECT"}],"route":{"rules":[{"source_mac_address":"02:00:00:00:00:01","action":"route","outbound":"DIRECT"}]}}`)
+	out, err := sanitizeConfig(cfg, t.TempDir(), -1, func(path string) (string, error) { t.Fatal("unexpected file read"); return path, nil })
+	if err != nil || !strings.Contains(string(out), `"source_mac_address":"02:00:00:00:00:01"`) {
+		t.Fatalf("helper lost MAC matcher: %s %v", out, err)
+	}
+}
 
 func TestHelperRejectsUnclassifiedCapabilitiesBeforeFileReads(t *testing.T) {
 	for name, config := range map[string]string{
@@ -328,5 +349,64 @@ func TestHelperConfigTUNAcceptanceServer(t *testing.T) {
 	}
 	if _, err := sanitizeConfig(b, t.TempDir(), -1, func(p string) (string, error) { t.Fatal("acceptance server requested a file"); return p, nil }); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestHelperConfigSpeedLimits(t *testing.T) {
+	in := `"inbounds":[{"type":"socks","tag":"listener:game","listen":"127.0.0.1","listen_port":7891},{"type":"mixed","tag":"mixed","listen":"127.0.0.1","listen_port":7890}]`
+	check := func(limits string) error {
+		var cfg map[string]any
+		if err := json.Unmarshal([]byte(`{`+in+`,"linker_limits":`+limits+`}`), &cfg); err != nil {
+			t.Fatal(err)
+		}
+		return validateHelperConfig(cfg)
+	}
+	if err := check(`{"listener:game":{"down":2500000,"up":625000}}`); err != nil {
+		t.Fatalf("valid limits refused: %v", err)
+	}
+	if err := check(`{}`); err != nil {
+		t.Fatalf("no limits refused: %v", err)
+	}
+	for name, limits := range map[string]string{
+		"unknown listener": `{"listener:other":{"down":1000}}`,
+		"main port":        `{"mixed":{"down":1000}}`,
+		"zero":             `{"listener:game":{"down":0}}`,
+		"negative":         `{"listener:game":{"up":-1}}`,
+		"fraction":         `{"listener:game":{"down":1.5}}`,
+		"too high":         `{"listener:game":{"down":1e13}}`,
+		"text":             `{"listener:game":{"down":"1000"}}`,
+		"other key":        `{"listener:game":{"down":1000,"path":"/outside"}}`,
+		"empty":            `{"listener:game":{}}`,
+		"not an object":    `["listener:game"]`,
+	} {
+		if err := check(limits); err == nil {
+			t.Errorf("%s: %s taken", name, limits)
+		}
+	}
+}
+
+// A line on the tailnet may bind the unspecified address, which only turns
+// the default interface binding off (V2EX #247); any other address is
+// refused, on outbounds and WireGuard endpoints alike.
+func TestHelperConfigUnboundTailnetLines(t *testing.T) {
+	for name, c := range map[string]struct {
+		config string
+		ok     bool
+	}{
+		"IPv4 unspecified":   {`{"outbounds":[{"type":"trojan","tag":"TS","server":"100.101.102.103","server_port":443,"password":"pw","inet4_bind_address":"0.0.0.0"}]}`, true},
+		"IPv6 unspecified":   {`{"outbounds":[{"type":"trojan","tag":"TS","server":"fd7a:115c:a1e0::1","server_port":443,"password":"pw","inet6_bind_address":"::"}]}`, true},
+		"WireGuard":          {`{"endpoints":[{"type":"wireguard","tag":"WG","inet4_bind_address":"0.0.0.0","peers":[{"address":"100.64.0.9","port":51820}]}]}`, true},
+		"IPv4 address":       {`{"outbounds":[{"type":"trojan","tag":"TS","inet4_bind_address":"192.168.1.2"}]}`, false},
+		"IPv6 address":       {`{"outbounds":[{"type":"trojan","tag":"TS","inet6_bind_address":"fe80::1"}]}`, false},
+		"WireGuard address":  {`{"endpoints":[{"type":"wireguard","tag":"WG","inet4_bind_address":"10.0.0.1"}]}`, false},
+		"not a string":       {`{"outbounds":[{"type":"trojan","tag":"TS","inet4_bind_address":0}]}`, false},
+		"bind interface too": {`{"outbounds":[{"type":"trojan","tag":"TS","bind_interface":"tailscale0"}]}`, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := sanitizeConfig([]byte(c.config), t.TempDir(), -1, func(p string) (string, error) { return p, nil })
+			if (err == nil) != c.ok {
+				t.Fatalf("accepted %v, want %v: %v", err == nil, c.ok, err)
+			}
+		})
 	}
 }

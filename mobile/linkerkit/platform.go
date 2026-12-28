@@ -256,7 +256,14 @@ func (w *platform) FindConnectionOwner(r *adapter.FindConnectionOwnerRequest) (*
 	if err := json.Unmarshal([]byte(j), &o); err != nil {
 		return nil, E.Cause(err, "connection owner")
 	}
-	return &adapter.ConnectionOwner{UserId: o.UID, AndroidPackageNames: o.PackageNames}, nil
+	owner := &adapter.ConnectionOwner{UserId: o.UID, AndroidPackageNames: o.PackageNames}
+	if len(o.PackageNames) > 0 {
+		// The app's package stands in for a program path, so connection
+		// views (Requests, Apps) name the app; rules still match the
+		// package with package_name.
+		owner.ProcessPath = o.PackageNames[0]
+	}
+	return owner, nil
 }
 func (w *platform) UsePlatformNotification() bool                             { return false }
 func (w *platform) SendNotification(*adapter.Notification) error              { return nil }

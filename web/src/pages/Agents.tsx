@@ -1,8 +1,10 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { copyText } from "../clipboard";
 import { Bot, Check, Copy, Plug, Sparkles, Terminal } from "lucide-react";
 import { useT, type Lang } from "../i18n";
-import { PageHeader } from "../components/ui";
+import { PageHeader, Segmented } from "../components/ui";
+import { AssistantChat } from "../components/Assistant";
+import { api } from "../api";
 
 // [English, Simplified, Traditional, command]
 const examples: [string, string, string, string][] = [
@@ -38,7 +40,7 @@ function promptText(lang: Lang) {
 }
 
 // pick chooses the text for the language from [English, Simplified, Traditional].
-const pick = (lang: Lang, en: string, zh: string, tw: string) => (lang === "zh" ? zh : lang === "zh-TW" ? tw : en);
+const pick = (lang: Lang, en: string, zh: string, tw: string) => ({ en, zh, "zh-TW": tw })[lang];
 
 function ConnectCard() {
   const { t, lang } = useT();
@@ -46,7 +48,7 @@ function ConnectCard() {
   const text = promptText(lang);
   return (
     <section className="card relative overflow-hidden p-5">
-      <div className="pointer-events-none absolute -right-20 -top-24 h-64 w-64 rounded-full bg-accent/10 blur-3xl" />
+      <div className="pointer-events-none absolute -end-20 -top-24 h-64 w-64 rounded-full bg-accent/10 blur-3xl" />
       <div className="relative flex items-center gap-2">
         <Sparkles size={16} className="text-accent" />
         <h2 className="text-[15px] font-semibold">{t("ag.connect")}</h2>
@@ -77,11 +79,56 @@ function ConnectCard() {
   );
 }
 
+const tabKey = "linker.assistant.tab";
+
 export default function Agents() {
+  const { t } = useT();
+  const [tab, setTab] = useState<"chat" | "connect">(() => {
+    try {
+      return localStorage.getItem(tabKey) === "connect" ? "connect" : "chat";
+    } catch {
+      return "chat";
+    }
+  });
+  const [web, setWeb] = useState(false);
+  useEffect(() => {
+    api.appInfo().then((a) => setWeb(!!a?.web));
+  }, []);
+  const pick = (v: "chat" | "connect") => {
+    setTab(v);
+    try {
+      localStorage.setItem(tabKey, v);
+    } catch {
+      // the tab is a convenience; it just isn't remembered
+    }
+  };
+  return (
+    <>
+      <PageHeader title={t("ag.title")} subtitle={tab === "chat" ? t("asst.subtitle") : t("ag.subtitle")}>
+        <Segmented
+          value={tab}
+          options={[
+            { value: "chat", label: t("asst.tabChat") },
+            { value: "connect", label: t("asst.tabConnect") },
+          ]}
+          onChange={pick}
+        />
+      </PageHeader>
+      {tab === "chat" ? (
+        <div className="mx-auto flex min-h-0 w-full max-w-[1040px] flex-1 flex-col px-10 pb-6">
+          <AssistantChat web={web} />
+        </div>
+      ) : (
+        <ConnectAgents />
+      )}
+    </>
+  );
+}
+
+function ConnectAgents() {
   const { t, lang } = useT();
   return (
     <>
-      <PageHeader title={t("ag.title")} subtitle={t("ag.subtitle")} />
       <div className="flex-1 space-y-4 overflow-y-auto px-10 pb-10">
         <ConnectCard />
         <section className="card p-5">

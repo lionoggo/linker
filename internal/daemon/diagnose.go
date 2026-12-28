@@ -3,16 +3,44 @@ package daemon
 import (
 	"context"
 	"net"
+	"slices"
 	"time"
 
 	"github.com/chenhg5/linker/internal/api"
 	"github.com/chenhg5/linker/internal/profile"
+	"github.com/chenhg5/linker/internal/region"
 )
 
 // LocalTargets are dialed directly (never through a node) to measure this
 // computer's own connection: public DNS servers that answer on 443 in and
-// outside mainland China. The first that answers is used.
+// outside mainland China. The first that answers is used (localTargets
+// orders them).
 var LocalTargets = []string{"223.5.5.5:443", "119.29.29.29:443", "1.1.1.1:443", "8.8.8.8:443"}
+
+// chinaTargets are the ones far away for everyone else; russiaTargets is
+// Yandex DNS.
+var chinaTargets, russiaTargets = LocalTargets[:2:2], []string{"77.88.8.8:443"}
+
+// localTargets puts the servers near the person first, by the countries
+// whose sites the profile sends directly: a server across the world would
+// make a good network look slow.
+func localTargets(direct []string) []string {
+	if len(direct) == 0 || slices.Contains(direct, region.China) {
+		return LocalTargets
+	}
+	var near, far []string
+	if slices.Contains(direct, region.Russia) {
+		near = append(near, russiaTargets...)
+	}
+	for _, t := range LocalTargets {
+		if slices.Contains(chinaTargets, t) {
+			far = append(far, t)
+		} else {
+			near = append(near, t)
+		}
+	}
+	return append(near, far...)
+}
 
 // Thresholds for "unstable".
 const (
@@ -95,8 +123,11 @@ func (s *Service) probeLocal(ctx context.Context) api.Probe {
 		c.Close()
 		return time.Since(start), nil
 	}
+	s.mu.Lock()
+	targets := localTargets(localDirect(s.prof))
+	s.mu.Unlock()
 	target := ""
-	for _, t := range LocalTargets {
+	for _, t := range targets {
 		if _, err := dial(t, 2*time.Second); err == nil {
 			target = t
 			break
@@ -104,7 +135,7 @@ func (s *Service) probeLocal(ctx context.Context) api.Probe {
 	}
 	p := api.Probe{Target: target}
 	if target == "" {
-		p.Samples, p.Lost, p.Bad = len(LocalTargets), len(LocalTargets), true
+		p.Samples, p.Lost, p.Bad = len(targets), len(targets), true
 		return p
 	}
 	var ms []int

@@ -137,9 +137,12 @@ func (c *dropCore) TaildropSend(_ context.Context, peer, name string, size int64
 	return nil
 }
 
-func (c *dropCore) StartWithTailnetState(_ context.Context, cfg []byte, st core.TailnetState) error {
+func (c *dropCore) StartWithTailnetState(_ context.Context, cfg []byte, st core.TailnetState, forward bool) (string, error) {
 	c.imported = &st
-	return c.Start(cfg)
+	if err := c.Start(cfg); err != nil || !forward {
+		return "", err
+	}
+	return core.ForwardingOn, nil
 }
 func (c *dropCore) ExportTailnetState(name string) (core.TailnetState, error) {
 	return core.TailnetState{Name: name, Generation: 7, Files: map[string][]byte{core.TailnetStateFile: []byte("id")}}, nil
@@ -198,6 +201,13 @@ func TestTaildropAndStateOverTheSocket(t *testing.T) {
 	dc.imported = nil
 	if err := c.Start([]byte("{}")); err != nil || dc.imported != nil {
 		t.Fatalf("state sent twice: %v", err)
+	}
+	// The desktop gateway's start hands it over too, and still says what
+	// became of forwarding.
+	c.SetTailnetState(&core.TailnetState{Name: "tailnet", Generation: 9})
+	fw, err := c.StartForwarding([]byte("{}"), true)
+	if err != nil || fw != core.ForwardingOn || dc.imported == nil || dc.imported.Generation != 9 {
+		t.Fatalf("forwarding start with state: %q %v %+v", fw, err, dc.imported)
 	}
 }
 

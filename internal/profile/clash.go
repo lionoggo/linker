@@ -3,9 +3,11 @@ package profile
 import (
 	"fmt"
 	"maps"
+	"net"
 	"net/netip"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/chenhg5/linker/internal/node"
@@ -16,6 +18,8 @@ import (
 type ImportWarning struct {
 	Item   string `json:"item"`
 	Reason string `json:"reason"`
+	// Code: as node.SkippedItem's, for a line Linker cannot connect with.
+	Code string `json:"code,omitempty"`
 }
 
 // FromClash converts a Clash / mihomo config into a Linker profile. Parts
@@ -42,7 +46,7 @@ func ClashForImport(body []byte) (*Profile, []ImportWarning, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	if len(c.Proxies) == 0 && len(c.ProxyGroups) == 0 {
+	if len(c.Proxies) == 0 && len(c.ProxyGroups) == 0 && len(c.ProxyProviders) == 0 {
 		return nil, nil, fmt.Errorf("clash config has no proxies or proxy-groups")
 	}
 	p := Default()
@@ -61,11 +65,19 @@ func ClashForImport(body []byte) (*Profile, []ImportWarning, error) {
 		p.Mode = ModeDirect
 	}
 	known := map[string]bool{PolicyDirect: true, PolicyReject: true}
+	subs, swarns := clashProviders(c.ProxyProviders, c.GlobalUA)
+	warns = append(warns, swarns...)
+	p.Subscriptions = subs
+	isSub := map[string]bool{}
+	for _, s := range subs {
+		isSub[s.Name] = true
+	}
 	via := map[string]string{}
 	for _, cp := range c.Proxies {
 		n, err := node.FromClash(cp)
 		if err != nil {
-			warns = append(warns, ImportWarning{Item: "proxy " + fmt.Sprint(cp["name"]), Reason: err.Error()})
+			reason, code := node.ClashReason(fmt.Sprint(cp["name"]), err)
+			warns = append(warns, ImportWarning{Item: "proxy " + fmt.Sprint(cp["name"]), Reason: reason, Code: code})
 			continue
 		}
 		if known[n.Name] {
@@ -84,9 +96,15 @@ func ClashForImport(body []byte) (*Profile, []ImportWarning, error) {
 			known[name] = true
 		}
 	}
+	var relays []clashRelay
 	for _, g := range c.ProxyGroups {
 		cg := node.ClashProxy(g)
 		grp, gw := clashGroup(g)
+		if fmt.Sprint(g["type"]) == "relay" {
+			// Decided below, once every dialer-proxy is known.
+			relays = append(relays, clashRelay{at: len(p.Groups), warns: gw})
+			gw = nil
+		}
 		warns = append(warns, gw...)
 		name := grp.Name
 		for _, m := range stringList(cg["proxies"]) {
@@ -96,6 +114,13 @@ func ClashForImport(body []byte) (*Profile, []ImportWarning, error) {
 				continue
 			}
 			grp.Proxies = append(grp.Proxies, m)
+		}
+		for _, u := range stringList(cg["use"]) {
+			if !isSub[u] {
+				warns = append(warns, ImportWarning{Item: "group " + name, Reason: fmt.Sprintf("proxy-provider %q dropped (not imported)", u)})
+				continue
+			}
+			grp.Use = append(grp.Use, u)
 		}
 		p.Groups = append(p.Groups, grp)
 	}
@@ -110,6 +135,13 @@ func ClashForImport(body []byte) (*Profile, []ImportWarning, error) {
 		}
 		p.Via[n] = d
 	}
+	nodes := map[string]bool{}
+	for _, e := range p.Proxies {
+		nodes[e.Node.Name] = true
+	}
+	for _, r := range relays {
+		warns = append(warns, r.chain(p, nodes)...)
+	}
 	providers := make([]string, 0, len(c.RuleProviders))
 	for name := range c.RuleProviders {
 		providers = append(providers, name)
@@ -123,27 +155,90 @@ func ClashForImport(body []byte) (*Profile, []ImportWarning, error) {
 		}
 		p.RuleSets = append(p.RuleSets, rs)
 	}
-	for _, line := range c.Rules {
+	listeners, lwarns := clashListeners(c.Listeners)
+	warns = append(warns, lwarns...)
+	listenerNames := map[string]bool{}
+	for _, l := range listeners {
+		listenerNames[l.Name] = true
+	}
+	// checkLine imports one rule line, of the rules or of a sub-rule table
+	// (item names it in warnings), if Linker can carry it over.
+	checkLine := func(item, line string) bool {
 		r, err := ParseRule(line)
 		if err != nil {
-			warns = append(warns, ImportWarning{Item: "rule " + line, Reason: err.Error()})
-			continue
+			warns = append(warns, ImportWarning{Item: item + line, Reason: err.Error()})
+			return false
 		}
-		if !known[r.Policy] {
-			warns = append(warns, ImportWarning{Item: "rule " + line, Reason: fmt.Sprintf("policy %q not imported", r.Policy)})
-			continue
+		if r.Type == RuleSubRule {
+			if _, ok := c.SubRules[r.Sub]; !ok {
+				warns = append(warns, ImportWarning{Item: item + line, Reason: fmt.Sprintf("sub-rule %q not in the config", r.Sub)})
+				return false
+			}
+		} else if !known[r.Policy] {
+			warns = append(warns, ImportWarning{Item: item + line, Reason: fmt.Sprintf("policy %q not imported", r.Policy)})
+			return false
 		}
-		missing := ""
+		missing, listener := "", ""
 		r.Walk(func(c Rule) {
 			if c.Type == RuleRuleSet && missing == "" && !slices.ContainsFunc(p.RuleSets, func(rs RuleSet) bool { return rs.Name == c.Value }) {
 				missing = c.Value
 			}
+			if c.Type == RuleInboundName && !listenerNames[c.Value] {
+				listener = c.Value
+			}
 		})
-		if missing != "" {
-			warns = append(warns, ImportWarning{Item: "rule " + line, Reason: fmt.Sprintf("rule-provider %q not imported", missing)})
+		switch {
+		case missing != "":
+			warns = append(warns, ImportWarning{Item: item + line, Reason: fmt.Sprintf("rule-provider %q not imported", missing)})
+			return false
+		case listener != "":
+			warns = append(warns, ImportWarning{Item: item + line, Reason: fmt.Sprintf("listener %q not imported", listener)})
+			return false
+		}
+		return true
+	}
+	for _, name := range slices.Sorted(maps.Keys(c.SubRules)) {
+		if !listenerName.MatchString(name) || known[name] {
+			warns = append(warns, ImportWarning{Item: "sub-rule " + name, Reason: "name must be letters, digits, - or _, and not a proxy or group's"})
 			continue
 		}
-		p.Rules = append(p.Rules, r.Line)
+		lines := []string{}
+		for _, line := range c.SubRules[name] {
+			if checkLine("sub-rule "+name+": ", line) {
+				r, _ := ParseRule(line)
+				lines = append(lines, r.Line)
+			}
+		}
+		if len(lines) == 0 && len(c.SubRules[name]) > 0 {
+			continue // every line was dropped (and listed)
+		}
+		if p.SubRules == nil {
+			p.SubRules = map[string][]string{}
+		}
+		p.SubRules[name] = lines
+	}
+	// A SUB-RULE whose table was not imported goes with it.
+	dropMissingTables(p, &warns)
+	for _, line := range c.Rules {
+		if checkLine("rule ", line) {
+			r, _ := ParseRule(line)
+			if r.Type == RuleSubRule && p.SubRules[r.Sub] == nil {
+				warns = append(warns, ImportWarning{Item: "rule " + line, Reason: fmt.Sprintf("sub-rule %q not imported", r.Sub)})
+				continue
+			}
+			p.Rules = append(p.Rules, r.Line)
+		}
+	}
+	for _, l := range listeners {
+		switch {
+		case l.Rules != "" && p.SubRules[l.Rules] == nil:
+			warns = append(warns, ImportWarning{Item: "listener " + l.Name, Reason: fmt.Sprintf("sub-rule %q not imported: it uses the main rules", l.Rules)})
+			l.Rules = ""
+		case l.Policy != "" && !known[l.Policy]:
+			warns = append(warns, ImportWarning{Item: "listener " + l.Name, Reason: fmt.Sprintf("proxy %q not imported: it uses the main rules", l.Policy)})
+			l.Policy = ""
+		}
+		p.Listeners = append(p.Listeners, l)
 	}
 	warns = append(warns, importClashDNS(p, c, known)...)
 	if len(p.Rules) == 0 {
@@ -209,8 +304,127 @@ func yamlPairs(n *yaml.Node) []yamlStringPair {
 	return out
 }
 
-// importClashDNS carries over hosts, dns.nameserver-policy and
-// dns.fake-ip-filter.
+// clashPolicyMatches splits a mihomo nameserver-policy key into Linker
+// matches. A key may list several, separated by commas; a bare word after
+// "geosite:" or "rule-set:" takes that prefix ("geosite:cn,private" is
+// geosite:cn and geosite:private), while domains stay domains
+// ("geosite:cn,+.example.com"). A "*" is one label in mihomo, so any key
+// with one becomes a WILDCARD match ("*.example.com" matches
+// a.example.com only), never a domain suffix.
+// Each result is the match as written (with its inherited prefix) and
+// Linker's spelling of it.
+func clashPolicyMatches(key string) [][2]string {
+	var out [][2]string
+	prefix := ""
+	for _, m := range strings.Split(key, ",") {
+		m = strings.TrimSpace(m)
+		if m == "" {
+			continue
+		}
+		switch k, _, ok := strings.Cut(m, ":"); {
+		case ok:
+			prefix = k + ":"
+		case prefix != "" && !strings.ContainsAny(m, ".*"):
+			m = prefix + m
+		}
+		if !strings.Contains(m, ":") && strings.Contains(strings.TrimPrefix(m, "+."), "*") {
+			out = append(out, [2]string{m, "WILDCARD:" + strings.TrimSuffix(strings.ToLower(m), ".")})
+			continue
+		}
+		out = append(out, [2]string{m, NormalizeDNSMatch(m)})
+	}
+	return out
+}
+
+// clashListeners converts Clash Meta's listeners: mixed, socks and http
+// ones, on ports Linker does not use itself (Default); the other kinds
+// are dropped with a warning.
+func clashListeners(items []map[string]any) ([]Listener, []ImportWarning) {
+	var out []Listener
+	var warns []ImportWarning
+	taken := Default().builtinPorts()
+	names := map[string]bool{}
+	for i, m := range items {
+		name, _ := m["name"].(string)
+		item := "listener " + name
+		if name == "" {
+			item = fmt.Sprintf("listeners[%d]", i)
+		}
+		typ, _ := m["type"].(string)
+		typ = strings.ToLower(typ)
+		if !slices.Contains(ListenerTypes, typ) {
+			warns = append(warns, ImportWarning{Item: item, Reason: fmt.Sprintf("type %q is not supported: Linker's listeners are mixed, socks or http (enhanced mode replaces tun, redir and tproxy)", typ)})
+			continue
+		}
+		if !listenerName.MatchString(name) || names[name] {
+			warns = append(warns, ImportWarning{Item: item, Reason: "needs a unique name of letters, digits, - or _"})
+			continue
+		}
+		port := 0
+		switch v := m["port"].(type) {
+		case int:
+			port = v
+		case string:
+			port, _ = strconv.Atoi(v)
+		}
+		if port <= 0 || port > 65535 {
+			warns = append(warns, ImportWarning{Item: item, Reason: "needs a port"})
+			continue
+		}
+		if other, ok := taken[port]; ok {
+			warns = append(warns, ImportWarning{Item: item, Reason: fmt.Sprintf("port %d is Linker's %s", port, other)})
+			continue
+		}
+		host, _ := m["listen"].(string)
+		if host == "" {
+			host = "0.0.0.0" // Clash Meta's default
+		}
+		l := Listener{Name: name, Type: typ, Listen: net.JoinHostPort(host, strconv.Itoa(port))}
+		l.Rules, _ = m["rule"].(string)
+		l.Policy, _ = m["proxy"].(string)
+		if l.Rules != "" && l.Policy != "" {
+			l.Policy = "" // Clash Meta: proxy wins over rule; Linker takes one
+			warns = append(warns, ImportWarning{Item: item, Reason: "has rule and proxy: kept the sub-rule"})
+		}
+		users, _ := m["users"].([]any)
+		for _, u := range users {
+			um, _ := u.(map[string]any)
+			user, _ := um["username"].(string)
+			pass := fmt.Sprint(um["password"])
+			if user == "" || um["password"] == nil {
+				continue
+			}
+			l.Users = append(l.Users, ListenerUser{Username: user, Password: pass})
+		}
+		names[name] = true
+		taken[port] = item
+		out = append(out, l)
+	}
+	return out, warns
+}
+
+// dropMissingTables removes, from p's sub-rule tables, SUB-RULE rules
+// that enter a table p does not have, until none is left.
+func dropMissingTables(p *Profile, warns *[]ImportWarning) {
+	for again := true; again; {
+		again = false
+		for _, name := range slices.Sorted(maps.Keys(p.SubRules)) {
+			kept := p.SubRules[name][:0]
+			for _, line := range p.SubRules[name] {
+				if r, err := ParseRule(line); err == nil && r.Type == RuleSubRule && p.SubRules[r.Sub] == nil {
+					*warns = append(*warns, ImportWarning{Item: "sub-rule " + name + ": " + line, Reason: fmt.Sprintf("sub-rule %q not imported", r.Sub)})
+					again = true
+					continue
+				}
+				kept = append(kept, line)
+			}
+			p.SubRules[name] = kept
+		}
+	}
+}
+
+// importClashDNS carries over hosts, dns.nameserver-policy,
+// dns.fake-ip-filter and dns.proxy-server-nameserver.
 func importClashDNS(p *Profile, c *node.ClashConfig, policies map[string]bool) []ImportWarning {
 	var warns []ImportWarning
 	if c.DNS.RespectRules {
@@ -219,7 +433,7 @@ func importClashDNS(p *Profile, c *node.ClashConfig, policies map[string]bool) [
 	if c.DNS.PreferH3 {
 		warns = append(warns, ImportWarning{Item: "dns.prefer-h3", Reason: "HTTP/3 preference is not imported; configure an explicit h3 endpoint if needed"})
 	}
-	for _, field := range []string{"nameserver", "default-nameserver", "proxy-server-nameserver", "proxy-server-nameserver-policy", "direct-nameserver", "direct-nameserver-follow-policy", "fallback", "fallback-filter", "fake-ip-filter-mode"} {
+	for _, field := range []string{"nameserver", "default-nameserver", "proxy-server-nameserver-policy", "direct-nameserver", "direct-nameserver-follow-policy", "fallback", "fallback-filter", "fake-ip-filter-mode"} {
 		if _, ok := c.DNS.Other[field]; ok {
 			warns = append(warns, ImportWarning{Item: "dns." + field, Reason: "not imported; check DNS settings before using this configuration"})
 		}
@@ -270,18 +484,10 @@ func importClashDNS(p *Profile, c *node.ClashConfig, policies map[string]bool) [
 			}
 			warn("only the first server is used")
 		}
-		// mihomo allows several matches in one key, separated by commas;
-		// "geosite:cn,private" means geosite:cn and geosite:private.
-		prefix := ""
 		var matches []string
-		for _, m := range strings.Split(key, ",") {
-			m = strings.TrimSpace(m)
-			if k, _, ok := strings.Cut(m, ":"); ok {
-				prefix = k + ":"
-			} else {
-				m = prefix + m
-			}
-			pol := DNSPolicy{Match: NormalizeDNSMatch(m)}
+		for _, pm := range clashPolicyMatches(key) {
+			m := pm[0] // as the config writes it, for warnings
+			pol := DNSPolicy{Match: pm[1]}
 			kind, v := pol.SplitMatch()
 			switch {
 			case kind == DNSMatchRuleSet && !ruleSets[v]:
@@ -291,8 +497,13 @@ func importClashDNS(p *Profile, c *node.ClashConfig, policies map[string]bool) [
 					warns = append(warns, ImportWarning{Item: "nameserver-policy " + m, Reason: fmt.Sprintf("rule-provider %q not imported", v)})
 				}
 				continue
-			case kind == DNSMatchSuffix && !validDomain(v):
-				warn("only domain suffixes, geosite: and rule-set: are supported")
+			case kind == DNSMatchSuffix && !validDomain(v), kind == DNSMatchWildcard && !validWildcard(v):
+				reason := "only domains (example.com, +.example.com), wildcards (*.example.com, www.*.example.com), geosite: and rule-set: are supported"
+				if strings.Contains(m, "://") {
+					warn(reason)
+				} else {
+					warns = append(warns, ImportWarning{Item: "nameserver-policy " + m, Reason: reason})
+				}
 				continue
 			}
 			matches = append(matches, pol.Match)
@@ -322,6 +533,18 @@ func importClashDNS(p *Profile, c *node.ClashConfig, policies map[string]bool) [
 		default:
 			p.FakeIPFilter = append(p.FakeIPFilter, strings.TrimSpace(e))
 		}
+	}
+	for _, e := range c.DNS.ProxyServerNameserver {
+		// mihomo's options after # (#PROXY, #h3=true, ...) do not carry over.
+		addr, opts, _ := strings.Cut(strings.TrimSpace(e), "#")
+		if err := CheckDNSServer(addr); err != nil || strings.HasPrefix(addr, "dhcp://") {
+			warns = append(warns, ImportWarning{Item: "proxy-server-nameserver " + shownServers([]string{addr}), Reason: "not a DNS server Linker uses (udp, tcp, tls, https, quic, h3 or system)"})
+			continue
+		}
+		if opts != "" {
+			warns = append(warns, ImportWarning{Item: "proxy-server-nameserver " + shownServers([]string{addr}), Reason: "its options after # are not imported"})
+		}
+		p.DNS.ProxyServer = append(p.DNS.ProxyServer, addr)
 	}
 	return warns
 }
@@ -365,6 +588,7 @@ func importClashResolver(p *Profile, addr string, policies map[string]bool, resp
 	// final rule, so validate just the outbound graph here.
 	trial := *p
 	trial.Mode, trial.Rules, trial.DNS = ModeRule, nil, DNS{Servers: []DNSServer{s}}
+	trial.SubRules, trial.Listeners = nil, nil
 	if _, err := trial.Resolve(nil); err != nil {
 		return DNSPolicy{}, fmt.Errorf("DNS detour cannot be preserved with the imported policies (check its members and DIRECT paths); entry not imported")
 	}
@@ -446,10 +670,63 @@ func clashGroup(g map[string]any) (Group, []ImportWarning) {
 	if f, ok := g["filter"].(string); ok && f != "" {
 		grp.Filter = f
 	}
-	if _, ok := g["use"]; ok {
-		warns = append(warns, ImportWarning{Item: "group " + name, Reason: "proxy-providers (use) are not imported; add them as subscriptions"})
-	}
 	return grp, warns
+}
+
+// clashRelay is a relay group (mihomo: the connection goes through its
+// proxies in order, the first one first), imported as a chain where it can
+// be: relay [A, B, C] becomes C via B and B via A, and the group a select
+// group of C alone, so rules naming it still work.
+type clashRelay struct {
+	at    int             // the group's index in Profile.Groups
+	warns []ImportWarning // clashGroup's, for the select fallback
+}
+
+// chain makes r a chain in p, or leaves it the select group clashGroup
+// made, with the reason, when its members are not all nodes (groups, a
+// provider, DIRECT), are too few, appear twice or already connect through
+// something (a dialer-proxy, or another relay).
+func (r clashRelay) chain(p *Profile, nodes map[string]bool) []ImportWarning {
+	g := &p.Groups[r.at]
+	fallback := func(why string) []ImportWarning {
+		for i := range r.warns {
+			r.warns[i].Reason += "; it is not imported as a chain: " + why
+		}
+		return r.warns
+	}
+	m := g.Proxies
+	switch {
+	case len(g.Use) > 0:
+		return fallback("it takes lines from a proxy-provider")
+	case len(m) < 2:
+		return fallback("it has fewer than two proxies")
+	}
+	seen := map[string]bool{}
+	for _, n := range m {
+		switch {
+		case !nodes[n]:
+			return fallback(fmt.Sprintf("%q is not a proxy", n))
+		case seen[n]:
+			return fallback(fmt.Sprintf("%q is in it twice", n))
+		case p.Via[n] != "":
+			return fallback(fmt.Sprintf("%q already connects through %q", n, p.Via[n]))
+		}
+		seen[n] = true
+	}
+	if p.Via == nil {
+		p.Via = map[string]string{}
+	}
+	for i := 1; i < len(m); i++ {
+		p.Via[m[i]] = m[i-1]
+	}
+	last := m[len(m)-1]
+	g.Proxies, g.Type, g.Filter = []string{last}, GroupSelect, ""
+	g.URL, g.Interval, g.Tolerance, g.Timeout = "", "", 0, 0
+	hops := make([]string, len(m))
+	for i, n := range m {
+		hops[i] = fmt.Sprintf("%q", n)
+	}
+	return []ImportWarning{{Item: "group " + g.Name, Reason: fmt.Sprintf("relay imported as a chain: %s, then the site; %q connects this way wherever it is used", strings.Join(hops, " → "), last)}}
 }
 
 // clashRuleSet converts a Clash rule-provider; a warning says why it

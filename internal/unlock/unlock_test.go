@@ -136,12 +136,32 @@ func TestFailuresAreKindsOnly(t *testing.T) {
 	e := fast(p)
 	e.Timeout = 200 * time.Millisecond
 	got := run(t, e, &unlock.List{Version: 1, Targets: []*unlock.Target{l.Target("chatgpt")}}, "slow", "gone")
-	if r := got["slow"]["chatgpt"]; r.Status != "error" || r.Error != api.UnlockTimeout {
+	if r := got["slow"]["chatgpt"]; r.Status != "error" || r.Error != api.UnlockTimeout || r.Cause != "" {
 		t.Fatalf("slow: %+v", r)
 	}
-	if r := got["gone"]["chatgpt"]; r.Status != "error" || r.Error != api.UnlockFailed {
+	if r := got["gone"]["chatgpt"]; r.Status != "error" || r.Error != api.UnlockFailed || r.Cause != api.UnlockCauseConnect {
 		t.Fatalf("gone: %+v", r)
 	}
+}
+
+// A prober that answers only once the request's time is up (an empty
+// page, as a server can when the client hangs up) gets a timeout, not a
+// check of that page.
+func TestAnswerAfterTheDeadlineIsATimeout(t *testing.T) {
+	l := builtin(t)
+	e := fast(lateProber{})
+	e.Timeout = 20 * time.Millisecond
+	got := run(t, e, &unlock.List{Version: 1, Targets: []*unlock.Target{l.Target("chatgpt")}}, "late")
+	if r := got["late"]["chatgpt"]; r.Status != "error" || r.Error != api.UnlockTimeout {
+		t.Fatalf("late: %+v", r)
+	}
+}
+
+type lateProber struct{}
+
+func (lateProber) Probe(ctx context.Context, _ string, _ core.ProbeRequest) (core.ProbeResponse, error) {
+	<-ctx.Done()
+	return core.ProbeResponse{Status: http.StatusOK}, nil
 }
 
 // A service that answers 429, or whose own rule says to slow down, is not

@@ -114,6 +114,9 @@ func publicNode(n node.Node) node.Node {
 		for i := range n.WireGuard.Peers {
 			n.WireGuard.Peers[i].PreSharedKey = ""
 		}
+		if n.WireGuard.Amnezia != nil {
+			n.WireGuard.Amnezia.HeaderProtectionKey = ""
+		}
 	}
 	if n.ShadowTLS != nil {
 		n.ShadowTLS.Password = ""
@@ -203,6 +206,9 @@ func urlFields(p *profile.Profile) map[string]*string {
 	for i := range p.DNS.Direct {
 		m[fmt.Sprintf("dns.direct.%d", i)] = &p.DNS.Direct[i]
 	}
+	for i := range p.DNS.ProxyServer {
+		m[fmt.Sprintf("dns.proxy_server.%d", i)] = &p.DNS.ProxyServer[i]
+	}
 	for i := range p.DNS.Policy {
 		m[fmt.Sprintf("dns.policy.%d", i)] = &p.DNS.Policy[i].Server
 	}
@@ -249,6 +255,10 @@ func Export(p *profile.Profile, selected map[string]string, mods []Module, secre
 		cp.Proxies[i].Node = publicNode(n)
 	}
 	redactOverrides(d, cp)
+	if a := cp.LANAuth; a != nil && a.Password != "" {
+		d.Omitted = append(d.Omitted, Omission{Kind: "lan_auth", Name: a.Username, Identity: digest(d.Salt, a.Password)})
+		a.Password = ""
+	}
 	for i := range cp.Subscriptions {
 		s := &cp.Subscriptions[i]
 		d.Omitted = append(d.Omitted, Omission{Kind: "subscription", Name: s.Name, Identity: digest(d.Salt, s.URL)})
@@ -421,6 +431,23 @@ func prepareProfile(d *Document, current *profile.Profile) (*profile.Profile, []
 			issues = append(issues, "rule set: "+s.Name)
 		} else {
 			s.URL = cur.RuleSets[idx].URL
+		}
+	}
+	if a := p.LANAuth; a != nil {
+		// The LAN password comes only from this computer, for the same
+		// username (as a node's secret, for the same node); else it stays
+		// missing and devices on the network cannot connect until it is
+		// set again.
+		o, ok := omissions["lan_auth:"+a.Username]
+		if a.Password != "" {
+			return nil, nil, nil, errors.New("public backup contains a LAN password")
+		}
+		if ok && o.Identity != "" {
+			if c := cur.LANAuth; c != nil && c.Username == a.Username && c.Password != "" {
+				a.Password = c.Password
+			} else {
+				issues = append(issues, "setting: lan_auth")
+			}
 		}
 	}
 	ovIssues, err := prepareOverrides(d, &p, cur, omissions)

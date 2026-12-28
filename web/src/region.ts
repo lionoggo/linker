@@ -45,11 +45,13 @@ function flagOf(code: string) {
   return [...code.toUpperCase()].map((c) => String.fromCodePoint(0x1f1e6 + c.charCodeAt(0) - 65)).join("");
 }
 
+const regionName = (r: Region, lang: Lang) => ({ en: r.en, zh: r.zh, "zh-TW": r.tw })[lang];
+
 export function countryName(code: string, lang: Lang) {
   const known = regions.find((r) => r.code === code.toUpperCase());
-  if (known) return lang === "zh" ? known.zh : lang === "zh-TW" ? known.tw : known.en;
+  if (known) return regionName(known, lang);
   try {
-    return new Intl.DisplayNames([dateLocale(lang)], { type: "region" }).of(code.toUpperCase()) ?? code;
+    return new Intl.DisplayNames([dateLocale(lang)], { type: "region", style: "long" }).of(code.toUpperCase()) ?? code;
   } catch {
     return code;
   }
@@ -74,19 +76,22 @@ const cityTW: Record<string, string> = {
   "Toronto": "多倫多", "Vancouver": "溫哥華", "Mumbai": "孟買", "Istanbul": "伊斯坦堡", "Moscow": "莫斯科",
 };
 
+const cities: Partial<Record<Lang, Record<string, string>>> = { zh: cityZh, "zh-TW": cityTW };
+const elsewhere: Record<Lang, string> = { en: "Elsewhere", zh: "其他地区", "zh-TW": "其他地區" };
+
 // placeOf prefers the country (and city) measured through the node, from
 // Linker's exit check, and falls back to guessing from the node's name.
 export function placeOf(name: string, lang: Lang, country?: string, city?: string): Place {
   const label = name.replace(flagEmoji, "").replace(/\s+/g, " ").trim() || name;
   if (country && /^[A-Za-z]{2}$/.test(country)) {
     const c = countryName(country, lang);
-    const town = city ? ((lang === "zh" ? cityZh[city] : lang === "zh-TW" ? cityTW[city] : undefined) ?? city) : "";
+    const town = city ? (cities[lang]?.[city] ?? city) : "";
     return { code: country.toUpperCase(), flag: flagOf(country), place: town && town !== c ? `${c} · ${town}` : c, label, measured: true };
   }
   const r = regions.find((x) => x.keys.test(name.replace(/[-_|·]/g, " ")));
   // A name never gives a city: only the measured exit does.
-  if (!r) return { code: "", flag: "🌐", place: lang === "zh" ? "其他地区" : lang === "zh-TW" ? "其他地區" : "Elsewhere", label, measured: false };
-  return { code: r.code, flag: r.flag, place: lang === "zh" ? r.zh : lang === "zh-TW" ? r.tw : r.en, label, measured: false };
+  if (!r) return { code: "", flag: "🌐", place: elsewhere[lang], label, measured: false };
+  return { code: r.code, flag: r.flag, place: regionName(r, lang), label, measured: false };
 }
 
 export type Quality = "great" | "ok" | "slow" | "down" | "unknown";

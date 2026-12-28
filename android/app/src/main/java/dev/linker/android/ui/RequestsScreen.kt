@@ -12,18 +12,14 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -92,66 +88,104 @@ private fun durationOf(r: Request): Duration? = runCatching {
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun RequestsScreen(state: AppState, labels: AppLabels) {
+fun RequestsScreen(state: AppState, labels: AppLabels, onBack: (() -> Unit)? = null) {
     val scope = rememberCoroutineScope()
     var filter by rememberSaveable { mutableStateOf("all") } // all | active | failed
     var query by rememberSaveable { mutableStateOf("") }
     var searching by rememberSaveable { mutableStateOf(false) }
     var list by remember { mutableStateOf<List<Request>?>(null) }
+    // Why the list could not be read, until it can; "Try again" reads it now.
+    var failed by remember { mutableStateOf<String?>(null) }
+    var attempt by remember { mutableStateOf(0) }
+    var refreshing by remember { mutableStateOf(false) }
     var open by remember { mutableStateOf<Request?>(null) }
     val running = state.status?.running == true
 
-    LaunchedEffect(filter, query) {
+    LaunchedEffect(filter, query, attempt) {
         while (true) {
-            list = state.requests(filter.takeIf { it != "all" }, query)
+            state.requests(filter.takeIf { it != "all" }, query)
+                .onSuccess { list = it; failed = null }
+                .onFailure { failed = it.message ?: it.toString() }
+            refreshing = false
             delay(2000)
         }
     }
 
-    LazyColumn(contentPadding = PaddingValues(bottom = 24.dp)) {
-        item {
-            Column(Modifier.padding(horizontal = 20.dp, vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text(stringResource(R.string.nav_requests), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
-                        Text(stringResource(R.string.req_subtitle), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    val c = linkerColors
+    // Pull down to read the requests again now.
+    Refreshable(refreshing, { refreshing = true; attempt++ }) {
+        LazyColumn(contentPadding = PaddingValues(bottom = 24.dp)) {
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    PageHeader(stringResource(R.string.nav_requests), subtitle = stringResource(R.string.req_subtitle), onBack = onBack) {
+                        SearchButton(stringResource(R.string.req_filter)) { searching = true }
+                        if (list.orEmpty().any { it.active }) {
+                            LinkButton(stringResource(R.string.req_close_all), { scope.launch { state.act { closeConnection(null) } } })
+                        }
                     }
-                    SearchButton(stringResource(R.string.req_filter)) { searching = true }
-                    if (list.orEmpty().any { it.active }) {
-                        TextButton(onClick = { scope.launch { state.act { closeConnection(null) } } }) { Text(stringResource(R.string.req_close_all)) }
+                    Segmented(
+                        listOf(
+                            "all" to stringResource(R.string.all),
+                            "active" to stringResource(R.string.req_active),
+                            "failed" to stringResource(R.string.req_failed),
+                        ),
+                        filter,
+                        { filter = it },
+                        Modifier.padding(horizontal = PageGutter),
+                    )
+                    if (searching || query.isNotEmpty()) {
+                        SearchField(query, { query = it }, stringResource(R.string.req_filter), onClose = { query = ""; searching = false }, Modifier.padding(horizontal = PageGutter))
                     }
+                    Spacer(Modifier.size(2.dp))
                 }
-                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                    val opts = listOf("all" to R.string.all, "active" to R.string.req_active, "failed" to R.string.req_failed)
-                    opts.forEachIndexed { i, (key, label) ->
-                        SegmentedButton(selected = filter == key, onClick = { filter = key }, shape = SegmentedButtonDefaults.itemShape(i, opts.size)) {
-                            Text(stringResource(label))
+            }
+            val rows = list
+            // Loading: one muted line; failed: the reason and Try again (the desktop's PageLoad).
+            if (rows == null) {
+                item {
+                    val why = failed
+                    if (why == null) {
+                        Text(stringResource(R.string.page_loading), style = MaterialTheme.typography.bodyMedium, color = c.muted, modifier = Modifier.padding(horizontal = PageGutter + 4.dp, vertical = 8.dp))
+                    } else {
+                        LinkerCard(Modifier.fillMaxWidth().padding(horizontal = PageGutter)) {
+                            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Text(stringResource(R.string.page_load_failed, why), style = MaterialTheme.typography.bodyMedium)
+                                GhostButton(stringResource(R.string.page_retry), { attempt++ })
+                            }
                         }
                     }
                 }
-                if (searching || query.isNotEmpty()) {
-                    SearchField(query, { query = it }, stringResource(R.string.req_filter), onClose = { query = ""; searching = false })
+            }
+            if (rows != null && rows.isEmpty()) {
+                item {
+                    val filtered = query.isNotBlank() || filter != "all"
+                    EmptyState(
+                        if (filtered) R.drawable.lc_search else R.drawable.lc_radio,
+                        stringResource(if (filtered) R.string.req_no_match else R.string.req_empty),
+                        Modifier.padding(horizontal = PageGutter, vertical = 4.dp),
+                        body = if (filtered) null else stringResource(if (running) R.string.req_empty_on else R.string.req_empty_off),
+                    )
                 }
             }
-        }
-        val rows = list
-        if (rows != null && rows.isEmpty()) {
-            item {
-                Column(Modifier.fillMaxWidth().padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (query.isNotBlank() || filter != "all") {
-                        Text(stringResource(R.string.req_no_match), style = MaterialTheme.typography.titleMedium)
-                    } else {
-                        Text(stringResource(R.string.req_empty), style = MaterialTheme.typography.titleMedium)
-                        Text(stringResource(if (running) R.string.req_empty_on else R.string.req_empty_off), color = MaterialTheme.colorScheme.onSurfaceVariant)
+            val shown = rows.orEmpty()
+            itemsIndexed(shown, key = { _, r -> r.id }) { i, r ->
+                Column(Modifier.padding(horizontal = PageGutter).cardItem(i == 0, i == shown.lastIndex, c.panel, c.line)) {
+                    // Swipe an open connection left to close it, as the details' button does.
+                    SwipeRow(
+                        end = if (r.active) SwipeAction(stringResource(R.string.req_close), R.drawable.lc_x, c.bad) {
+                            scope.launch { state.act { closeConnection(r.id) } }
+                        } else null,
+                    ) {
+                        RequestRow(r, labels) { open = r }
                     }
+                    if (i != shown.lastIndex) RowDivider(64.dp)
                 }
             }
         }
-        items(rows.orEmpty(), key = { it.id }) { r -> RequestRow(r, labels) { open = r } }
     }
 
     open?.let { r ->
-        ModalBottomSheet(onDismissRequest = { open = null }) {
+        ModalBottomSheet(onDismissRequest = { open = null }, containerColor = c.panel, tonalElevation = 0.dp) {
             RequestDetails(r, labels) {
                 scope.launch { state.act { closeConnection(r.id) } }
                 open = null
@@ -167,8 +201,8 @@ private fun AppIcon(pkg: String?, label: String, labels: AppLabels) {
     if (icon != null) {
         Image(icon, contentDescription = null, modifier = Modifier.size(36.dp).clip(RoundedCornerShape(8.dp)))
     } else {
-        Box(Modifier.size(36.dp).clip(RoundedCornerShape(8.dp)).background(MaterialTheme.colorScheme.surfaceContainer), contentAlignment = Alignment.Center) {
-            Text(label.take(1).uppercase(), style = MaterialTheme.typography.titleSmall)
+        Box(Modifier.size(36.dp).clip(RoundedCornerShape(8.dp)).background(linkerColors.wash(0.06f)), contentAlignment = Alignment.Center) {
+            Text(label.take(1).uppercase(), style = MaterialTheme.typography.titleSmall, color = linkerColors.muted)
         }
     }
 }
@@ -182,7 +216,7 @@ private fun RequestRow(r: Request, labels: AppLabels, onClick: () -> Unit) {
     val tones = LocalTones.current
     val app = appName(r, labels)
     Row(
-        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 20.dp, vertical = 10.dp),
+        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 14.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -190,11 +224,11 @@ private fun RequestRow(r: Request, labels: AppLabels, onClick: () -> Unit) {
         Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 if (r.active) Box(Modifier.size(7.dp).clip(CircleShape).background(tones.good))
-                Text(r.target, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(r.target, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             Text(
                 "$app · ${r.line ?: stringResource(R.string.req_via_direct)}",
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodySmall, color = linkerColors.muted,
                 maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
         }
@@ -202,7 +236,7 @@ private fun RequestRow(r: Request, labels: AppLabels, onClick: () -> Unit) {
         if (reason != null) {
             Text(stringResource(reason), style = MaterialTheme.typography.bodySmall, color = tones.bad, maxLines = 2)
         } else {
-            Text(bytes(r.upload + r.download), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(bytes(r.upload + r.download), style = MaterialTheme.typography.bodySmall.merge(Numeric), color = linkerColors.muted)
         }
     }
 }
@@ -211,7 +245,7 @@ private fun RequestRow(r: Request, labels: AppLabels, onClick: () -> Unit) {
 private fun RequestDetails(r: Request, labels: AppLabels, onClose: () -> Unit) {
     val tones = LocalTones.current
     Column(Modifier.padding(horizontal = 24.dp).padding(bottom = 32.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        Text(stringResource(R.string.req_details), style = MaterialTheme.typography.titleMedium)
+        Text(stringResource(R.string.req_details), style = MaterialTheme.typography.titleLarge)
         Detail(stringResource(R.string.req_target), listOfNotNull(r.target, r.destIp?.takeIf { it != r.host }).joinToString("\n"))
         Detail(stringResource(R.string.req_app), appName(r, labels))
         Detail(stringResource(R.string.req_rule), r.rule.ifEmpty { "—" })
@@ -221,14 +255,14 @@ private fun RequestDetails(r: Request, labels: AppLabels, onClose: () -> Unit) {
             Detail(stringResource(R.string.req_started), stringResource(if (r.active) R.string.req_open_for else R.string.req_closed_after, shortDuration(it)))
         }
         reasonText(r.errorCode)?.let { Detail(stringResource(R.string.req_error), stringResource(it), tones.bad) }
-        if (r.active) Button(onClick = onClose, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.req_close)) }
+        if (r.active) GhostButton(stringResource(R.string.req_close), onClose, Modifier.fillMaxWidth(), tone = tones.bad, icon = R.drawable.lc_x)
     }
 }
 
 @Composable
 private fun Detail(label: String, value: String, color: androidx.compose.ui.graphics.Color = MaterialTheme.colorScheme.onSurface) {
-    Column {
-        Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        SectionLabel(label)
         Text(value, style = MaterialTheme.typography.bodyLarge, color = color)
     }
 }

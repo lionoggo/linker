@@ -3,7 +3,9 @@ package dev.linker.android
 import android.app.Application
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.content.res.Resources
 import android.os.SystemClock
+import android.telephony.TelephonyManager
 import android.util.Log
 import dev.linker.linkerkit.Linkerkit
 import dev.linker.linkerkit.Manager
@@ -26,6 +28,11 @@ class LinkerApplication : Application() {
     val manager: Deferred<Manager> by lazy {
         scope.async {
             val t = SystemClock.elapsedRealtime()
+            // A new profile starts with this country's rules: the SIM's, else
+            // the one set on the phone, else the app language's.
+            val sim = getSystemService(TelephonyManager::class.java)?.simCountryIso.orEmpty()
+            val country = sim.ifEmpty { Resources.getSystem().configuration.locales[0].country }
+            Linkerkit.setSystemRegion(country, resources.configuration.locales.toLanguageTags())
             Linkerkit.newManager(filesDir.absolutePath, LinkerHost(this@LinkerApplication)).also { m ->
                 Log.i(TAG, "daemon ready in ${SystemClock.elapsedRealtime() - t} ms")
                 // Linker reads the network again when it changes (it no longer

@@ -329,3 +329,48 @@ func TestMoveTaildropFileGivesUpOnAStuckHelper(t *testing.T) {
 		t.Fatal("a stuck Helper holds up the move")
 	}
 }
+
+// elevatedCore is enhanced mode's core on Windows: in this process, with
+// the daemon's own tailnet folders and nothing to hand over.
+type elevatedCore struct {
+	namedTestCore
+	core.Taildrop
+}
+
+func (*elevatedCore) LinkerVersion() string                                { return version.Version }
+func (*elevatedCore) SupportsTailnetContext(context.Context) (bool, error) { return true, nil }
+
+// With the enhanced-mode core in this process, received files stay where
+// the core put them: they are not moved onto themselves, and the list is
+// the core's.
+func TestTailnetInProcessCoreKeepsItsFiles(t *testing.T) {
+	box := &tailnetHelper{files: map[string]string{"note.txt": "hello"}, senders: map[string]string{"note.txt": "phone"}}
+	c := &elevatedCore{Taildrop: box}
+	home := t.TempDir()
+	if err := os.WriteFile(filepath.Join(home, "profile.yaml"), []byte(tailnetTUNProfile), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	old := externalTailnet
+	externalTailnet = func() string { return "" }
+	t.Cleanup(func() { externalTailnet = old })
+	both := dual.New(&namedTestCore{}, c)
+	s, err := New(Config{Home: home, Core: both, SystemProxy: nopProxy{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Start(api.StartRequest{}); err != nil || !both.Remoted() || !c.running {
+		t.Fatalf("start: %v", err)
+	}
+	s.bg.wg.Wait()
+	s.tsync.sync(t.Context(), c, true)
+	in, err := s.Taildrop(t.Context())
+	if err != nil || len(in.Files) != 1 || in.Files[0].Sender != "phone" {
+		t.Fatalf("inbox: %+v %v", in, err)
+	}
+	if _, err := s.Stop(); err != nil {
+		t.Fatal(err)
+	}
+	if len(box.deleted) != 0 || len(box.files) != 1 {
+		t.Fatalf("received files were moved: left %v, deleted %v", box.files, box.deleted)
+	}
+}

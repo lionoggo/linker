@@ -109,23 +109,27 @@ Surge, Wi-Fi, DNS, TLS) as they are.
 ## Which language is used
 
 - **The app's pages** follow Settings › Language: System, 简体中文,
-  繁體中文 or English. *System* uses the first English or Chinese entry
-  in the system's preferred languages: Chinese for Taiwan, Hong Kong or
-  Macau, or in the Hant script (zh-TW, zh-HK, zh-MO, zh-Hant), is
-  Traditional; other Chinese is Simplified; anything else is English.
+  繁體中文 or English. *System* uses the first entry in one of
+  these languages in the system's preferred languages: Chinese for
+  Taiwan, Hong Kong or Macau, or in the Hant script (zh-TW, zh-HK, zh-MO,
+  zh-Hant), is Traditional; other Chinese is Simplified; without one it is
+  English.
 - **The tray menu, system notifications and the helper's password prompt**
-  always follow the system language, by the same rule
+  use the language chosen in Settings too, else the system language, by
+  the same rule
   (`internal/i18n.Detect`): macOS's preferred languages, Windows' display
   languages, or `LANGUAGE`, `LC_ALL`, `LC_MESSAGES` and `LANG` on Linux.
 - **Release notes** in the update dialog show a `**繁體中文**` section to
   Traditional readers when the release has one, otherwise the `**中文**`
-  section.
+  section. English readers see the English text.
 
 ## Checks
 
 - Every key exists in all three dictionaries (`internal/i18n/webdict`), and
   every summary, reason, notification and module code has a text in each
   (`internal/api`, `internal/notify`, `internal/profile` tests).
+- Every translated text has the English text's `{placeholders}`, and
+  counts have the plural forms the language needs (`internal/i18n/webdict`).
 - Traditional texts must not contain Simplified-only characters; the list
   is `internal/i18n/simplified.txt`, used by the Go tests and by
   `make ui-smoke`, which also walks every page in Traditional Chinese.

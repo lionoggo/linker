@@ -212,6 +212,7 @@ const (
 	smartFirst               // the group had no member yet: the first that tested good
 	smartTested              // the current member is not tested yet; another tested good
 	smartConnected           // nothing tested yet: the first member a connection got through
+	smartSpeedTest           // the fastest member of a speed test the user ran (tested.go)
 )
 
 // smartDecide picks the member to use: cur is the current one (-1: none
@@ -292,6 +293,8 @@ func smartReason(move smartMove, from, to string, fs, ts smartScore) string {
 		return fmt.Sprintf("%s tested good; %s is not tested yet", ts.describe(to), from)
 	case smartConnected:
 		return fmt.Sprintf("%s was first to connect at start; nothing was tested yet", to)
+	case smartSpeedTest:
+		return fmt.Sprintf("%s was fastest in a speed test", to)
 	}
 	return ""
 }

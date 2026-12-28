@@ -90,7 +90,11 @@ func isFake(s string) bool {
 func TestDNSHostsAndPolicyWithFakeIP(t *testing.T) {
 	direct := dnsStub(t, "10.2.2.2")
 	corp := dnsStub(t, "10.9.8.7")
-	y := fmt.Sprintf(`
+	// Packages test at the same time: a port FreePort found can be taken
+	// before the core binds it; then it tries other ports.
+	var c *Core
+	for try := 0; ; try++ {
+		y := fmt.Sprintf(`
 mode: rule
 tun: true
 listen: 127.0.0.1:%d
@@ -107,19 +111,25 @@ dns:
   policy:
     - {match: corp.example, server: "%s"}
     - {match: "+.direct.example", server: direct}
+    - {match: "WILDCARD:*.wild.example", server: "%s"}
 groups:
   - {name: Proxy, type: select, proxies: [DIRECT]}
 rules:
   - IP-CIDR,10.1.1.0/24,DIRECT
   - MATCH,Proxy
-`, freePort(t), direct, corp)
-	cfg := compileProfile(t, y, compile.Options{Controller: fmt.Sprintf("127.0.0.1:%d", freePort(t)), Secret: "s", TUNIPv4Only: false})
-	c := New()
-	if err := c.Check(cfg); err != nil {
-		t.Fatalf("check: %v\n%s", err, cfg)
-	}
-	if err := c.Start(withoutTUN(t, cfg)); err != nil {
-		t.Fatalf("start: %v\n%s", err, cfg)
+`, freePort(t), direct, corp, corp)
+		cfg := compileProfile(t, y, compile.Options{Controller: fmt.Sprintf("127.0.0.1:%d", freePort(t)), Secret: "s", TUNIPv4Only: false})
+		c = New()
+		if err := c.Check(cfg); err != nil {
+			t.Fatalf("check: %v\n%s", err, cfg)
+		}
+		err := c.Start(withoutTUN(t, cfg))
+		if err == nil {
+			break
+		}
+		if try >= 3 || !portBusy(err) {
+			t.Fatalf("start: %v\n%s", err, cfg)
+		}
 	}
 	defer c.Stop()
 
@@ -141,6 +151,9 @@ rules:
 		{"corp.example", "A", []string{"10.9.8.7"}},
 		{"git.corp.example", "A", []string{"10.9.8.7"}},
 		{"www.direct.example", "A", []string{"10.2.2.2"}},
+		{"a.wild.example", "A", []string{"10.9.8.7"}}, // a wildcard is one label
+		{"wild.example", "A", nil},
+		{"a.b.wild.example", "A", nil},
 		{"old.test", "A", nil}, // an alias: fake, the route redirects it
 		{"proxied.example", "A", nil},
 	} {
@@ -172,28 +185,33 @@ func TestHostsKeepRuleMatching(t *testing.T) {
 	}))
 	defer backend.Close()
 	_, port, _ := net.SplitHostPort(strings.TrimPrefix(backend.URL, "http://"))
+	// The alias target is resolved by the direct DNS server: a stub here.
+	// It once was localhost through the system resolver, which on Windows
+	// (no localhost in its hosts file) asks the network's DNS server and
+	// could outlast the client's timeout.
+	direct := dnsStub(t, "127.0.0.1")
 	mixed := freePort(t)
 	y := fmt.Sprintf(`
 mode: rule
 listen: 127.0.0.1:%d
 dns:
   remote: []
-  direct: [system]   # resolves the alias target, localhost, offline
+  direct: ["%s"]   # resolves the alias target, backend.test
   hosts:
     svc.test: 127.0.0.1
     "*.wild.test": 127.0.0.1
-    old.test: localhost
+    old.test: backend.test
     chain.test: svc.test
 groups:
   - {name: Proxy, type: select, proxies: [REJECT]}
 rules:
-  - DOMAIN,localhost,REJECT
+  - DOMAIN,backend.test,REJECT
   - AND,((SRC-IP-CIDR,127.0.0.1/32),(DOMAIN,svc.test)),DIRECT
   - DOMAIN-SUFFIX,wild.test,DIRECT
   - DOMAIN,old.test,DIRECT
   - DOMAIN,chain.test,DIRECT
   - MATCH,Proxy
-`, mixed)
+`, mixed, direct)
 	cfg := compileProfile(t, y, compile.Options{})
 	c := New()
 	if err := c.Start(cfg); err != nil {

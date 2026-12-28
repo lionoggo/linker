@@ -27,8 +27,9 @@ type NetworkPolicy struct {
 // select may also name the tailnet (tailnet, its policy name; "" without
 // one): its value is the exit node there, a peer name or "" for none,
 // which only the running tailnet can check.
-func validatePolicies(ps []NetworkPolicy, groups []ResolvedGroup, tailnet string) []error {
-	var errs []error
+// A pick of a member that is gone now (a line a subscription dropped) is
+// not an error: it is listed in gone, and the group keeps its own choice.
+func validatePolicies(ps []NetworkPolicy, groups []ResolvedGroup, names map[string]string, tailnet string, refused func(string) bool) (errs []error, gone []GoneRef) {
 	seen := map[string]bool{}
 	for i, p := range ps {
 		what := fmt.Sprintf("network_policies[%d]", i)
@@ -66,11 +67,15 @@ func validatePolicies(ps []NetworkPolicy, groups []ResolvedGroup, tailnet string
 			case groups[i].Type != GroupSelect:
 				errs = append(errs, fmt.Errorf("%s: group %q is %s; only select groups can be picked", what, g, groups[i].Type))
 			case !slices.Contains(groups[i].Members, m):
-				errs = append(errs, fmt.Errorf("%s: group %q has no member %q", what, g, m))
+				if _, ok := names[m]; ok || refused(m) {
+					errs = append(errs, fmt.Errorf("%s: group %q has no member %q", what, g, m))
+				} else {
+					gone = append(gone, GoneRef{Where: "network_policy", Name: p.Name, Policy: m})
+				}
 			}
 		}
 	}
-	return errs
+	return errs, gone
 }
 
 // PolicyFor returns the first policy matching the network, or nil. A

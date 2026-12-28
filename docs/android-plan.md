@@ -210,7 +210,7 @@ Android adds:
 
 The UI keeps the desktop's design and words.
 
-**Tabs.** The same four tabs as iOS: **首页 Home · 线路 Lines · 请求 Requests · 设置 Settings**. On Android they sit in a Material 3 bottom `NavigationBar`. Per-app VPN, Subscriptions, Rules and Profile are under Settings, as on iOS.
+**Tabs.** The desktop's main pages, in its order ([design/ui-standard.md](design/ui-standard.md) §5.2): **首页 Home · 线路 Lines · 应用 Apps · 设置 Settings**, in a Material 3 bottom `NavigationBar` styled as the desktop's sidebar. Requests, Rules and Modules are Advanced on the desktop, so they are rows under Settings → Advanced; per-app VPN and Subscriptions are in Settings too. The look follows [design/ui-standard.md](design/ui-standard.md).
 
 **Words**
 - They come from `docs/terminology.md` and `web/src/i18n.tsx`: 线路 / 节点 / 策略组 / 规则 / 订阅 / 配置文件 / 应用; 规则 / 全局 / 直连; 已连接 / 连接.
@@ -221,7 +221,7 @@ The UI keeps the desktop's design and words.
 
 **Colours.** The desktop's latency colours (green, yellow, red) and the desktop's accent. On Android 12+, dynamic colour is off by default to keep the brand look; it can be a setting later.
 
-**Layout.** Compose with Material 3, single activity, Navigation Compose, and edge-to-edge.
+**Layout.** Compose with Material 3, single activity, and edge-to-edge. Tabs and subpages are state in the activity (no Navigation Compose); the system's back, with predictive back, leaves a subpage or returns to Home.
 
 The iOS and Android screens show the same things in the same order, so a person switching phones finds everything in the same place.
 
@@ -250,6 +250,12 @@ scripts/android-aar.sh      gomobile bind -target android/arm64,android/amd64 -a
 - `arm64-v8a` for phones and `x86_64` for emulators and CI.
 - `armeabi-v7a` only if users ask; it adds about 30 MB to a universal APK.
 - Release APKs are split per ABI, plus one universal APK.
+- JNI libraries are compressed in the APK (`useLegacyPackaging = true`). The
+  `minSdk` stays 26; AGP supplies `extractNativeLibs` in the packaged manifest,
+  so Android extracts the libraries at install time. The source manifest
+  deliberately leaves that attribute to AGP. Downloads are smaller, while
+  installed size grows. CI checks the APK ZIP entries and packaged manifest,
+  then loads the library in the emulator VPN test.
 
 **Go**
 - Upstream gomobile at the same pinned `MOBILE_VERSION` as `scripts/ios-framework.sh`, added only for the build so `go.mod` stays as the desktop needs it.
@@ -361,7 +367,7 @@ Phase 2 runs in parallel with iOS phase 2. Both UIs speak the same API, so a dae
 | Routing loops (a socket not protected, DNS through the tunnel) | No connectivity, or high CPU | `protect` in `AutoDetectInterfaceControl` for every outbound socket; platform DNS on the underlying network; emulator smoke test in CI catches regressions |
 | Two Go runtimes (app and VPN process) | About 25 MB more memory | Acceptable on Android; can fall back to one process with the same code |
 | gomobile and NDK versions with Go 1.26 | Build breaks | Pin gomobile (shared with iOS) and the NDK version; CI job |
-| Per-app VPN must see other apps (Android 11+ package visibility) | Apps Linker cannot see cannot be put on the list | Decided: a `<queries>` entry for launchable apps (MAIN/LAUNCHER), which covers the apps people pick. `QUERY_ALL_PACKAGES` would also show apps without a launcher entry (services, system components), but Google Play restricts it and may refuse it; if the APK release wants it, it goes in a separate `apk` build flavor, never the Play build. Debug builds also see `com.android.shell` for the emulator test |
+| Per-app VPN must see other apps (Android 11+ package visibility) | Apps Linker cannot see cannot be put on the list | Decided: a `<queries>` entry for launchable apps (MAIN/LAUNCHER), which covers the apps people pick. The GitHub APKs also declare `QUERY_ALL_PACKAGES`, so "Show system apps" lists services and system components (V2EX #307). Google Play restricts it and may refuse it: a Play build (`-PlinkerPlay`) removes it with a release manifest overlay, and CI checks both builds. Debug builds also see `com.android.shell` for the emulator test |
 | APK sideloading in China: "unknown source" warnings, browsers flagging APKs | Fewer installs | Signed APK, checksums in the release notes; Play later |
 | Conflicts with the iOS work in shared files | Merge pain | Interface agreed and in PR #52; iOS owns the shared linkerkit code, Android owns the compiler's Android branch, `android-aar` and `android/`; shared changes are announced on myco first; PRs reviewed by each other |
 | No emulator in the cloud container | Slower feedback for me | CI emulator job; device runs by the owner |

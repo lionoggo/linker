@@ -93,6 +93,13 @@ async function fixture(browser, options = {}) {
         case "/v1/traffic": body = { down_bps: 0, up_bps: 0 }; break;
         case "/v1/app": body = { app: state.nativeBrowser, open_url: state.browserSupported }; break;
         case "/v1/app/action": body = null; break;
+        case "/v1/subscriptions": body = []; break;
+        case "/v1/regions": body = {}; break; // by line name: none measured
+        case "/v1/listeners": body = { listeners: [], sub_rules: [] }; break;
+        case "/v1/app/clash-links": body = { supported: false, on: false }; break;
+        case "/v1/rules/types": body = { types: [{ type: "DOMAIN", kind: "domain", example: "example.com" }, { type: "MATCH", kind: "final" }], policies: ["DIRECT", "REJECT", "PRIVATE"], groups: [], rule_sets: [] }; break;
+        // A shape made up by accident can crash the page or hide a crash.
+        default: throw new Error(`no fixture for GET ${url.pathname}`);
       }
     }
     return route.fulfill({ json: body });

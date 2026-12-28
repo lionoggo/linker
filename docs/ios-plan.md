@@ -250,7 +250,7 @@ Still to verify on a device in 1b: the utun fd and tunnel settings from `OpenTun
 
 Wording follows `web/src/i18n.tsx`: 首页 / 线路 / 请求 / 规则 / 订阅 / 策略组 / 配置文件 / 设置; 已连接 / 连接; 规则 / 全局 / 直连. The beginner/advanced split follows `web/src/simple.ts`: the main select group is "the line", and everything else sits under Advanced.
 
-Tab bar: **首页 Home · 线路 Lines · 请求 Requests · 设置 Settings**
+Tab bar (superseded by [design/ui-standard.md](design/ui-standard.md) §5.2: Home · Lines · Sites · Settings, Requests in Settings > Advanced): **首页 Home · 线路 Lines · 请求 Requests · 设置 Settings**
 
 ```
 首页 Home                        线路 Lines
@@ -301,7 +301,7 @@ Makefile                   ios-framework (gomobile bind), ios-build (xcodebuild,
 **Xcode project**
 - `xcodegen` generates the project.
 
-### CI: a new `ios` job on `macos-latest`
+### CI: a new `ios` job on a hosted Mac (`macos-15-intel` since 2026-12)
 
 - It builds the xcframework.
 - It runs `xcodebuild build` for the simulator with `CODE_SIGNING_ALLOWED=NO`.

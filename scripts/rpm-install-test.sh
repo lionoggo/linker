@@ -8,14 +8,14 @@
 #
 # With a version (v0.4.0) the CLI must report it. Needs Docker and the
 # network (Fedora's mirrors). The rpm must be for this machine's CPU.
-# FEDORA_IMAGE picks the image (default fedora:42). Behind a proxy with its
+# FEDORA_IMAGE picks the image (default fedora:45). Behind a proxy with its
 # own CA, set RPM_TEST_CA to that CA's file: it is added to the container's
 # trust store, and HTTP(S)_PROXY are passed on with the host's network.
 # Prints PASS/FAIL per check and "RESULT pass=N fail=M"; exits 1 on a FAIL.
 set -u
 RPM=${1:?usage: scripts/rpm-install-test.sh <rpm> [version]}
 WANT=${2:-}
-IMAGE=${FEDORA_IMAGE:-fedora:42}
+IMAGE=${FEDORA_IMAGE:-fedora:45}
 [ -f "$RPM" ] || { echo "no package at $RPM" >&2; exit 2; }
 command -v docker > /dev/null || { echo "needs docker" >&2; exit 2; }
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -35,7 +35,11 @@ pass=0; fail=0
 ok()  { echo "PASS $1"; pass=$((pass+1)); }
 bad() { echo "FAIL $1"; fail=$((fail+1)); }
 if [ -f /extra-ca.crt ]; then cp /extra-ca.crt /etc/pki/ca-trust/source/anchors/ && update-ca-trust; fi
-if dnf install -y -q "/dist/$NAME" > /tmp/dnf.log 2>&1; then ok "dnf install (pulls in its dependencies)"; else bad "dnf install"; tail -20 /tmp/dnf.log; echo "RESULT pass=$pass fail=$fail"; exit 1; fi
+# Fedora mirrors sometimes fail a metadata download (seen on the arm64
+# runners: curl error 23); try three times before calling it a failure.
+tries=0
+until dnf install -y -q "/dist/$NAME" > /tmp/dnf.log 2>&1; do tries=$((tries+1)); [ $tries -ge 3 ] && break; echo "dnf install failed, retrying ($tries)"; tail -3 /tmp/dnf.log; dnf clean all > /dev/null 2>&1; sleep 20; done
+if [ $tries -lt 3 ]; then ok "dnf install (pulls in its dependencies)"; else bad "dnf install"; tail -20 /tmp/dnf.log; echo "RESULT pass=$pass fail=$fail"; exit 1; fi
 rpm -q gtk4 webkitgtk6.0 > /dev/null && ok "GTK 4 and WebKitGTK 6.0 installed with it" || bad "dependencies not installed"
 v=$(linker --json version | sed -n "s/.*\"version\": \"\(.*\)\".*/\1/p")
 if [ -z "$WANT" ] || [ "$v" = "$WANT" ]; then ok "linker CLI runs ($v)"; else bad "linker version $v, want $WANT"; fi

@@ -20,12 +20,31 @@ const (
 	UnlockCanceled    = "canceled"     // the run was stopped
 )
 
+// Causes of a failed check (UnlockResult.Cause, with Error "failed"):
+// the stage where the request broke down, sorted from the error itself.
+// A cause is one of these words only: never an address, a host name, a
+// URL or the error's text.
+const (
+	UnlockCauseCore    = "core"    // Linker's core is not running, or the line is not in it
+	UnlockCauseDNS     = "dns"     // a name could not be looked up (usually the node's server)
+	UnlockCauseConnect = "connect" // no connection to the node: refused, unreachable, no network
+	UnlockCauseTLS     = "tls"     // a TLS handshake failed (certificate or protocol): the node's or the service's
+	UnlockCauseClosed  = "closed"  // the connection was closed or reset before an answer (often the node refused it)
+	UnlockCauseHTTP    = "http"    // an answer came but could not be read as HTTP
+	UnlockCauseRequest = "request" // the service list asks for a request a check may not make
+	UnlockCauseHelper  = "helper"  // the Linker Helper runs the core but cannot make checks (update Linker)
+	UnlockCauseOther   = "other"   // none of the above
+)
+
 // UnlockResult is the last check of one service through one line.
 type UnlockResult struct {
 	Status    string    `json:"status"`
 	Region    string    `json:"region,omitempty"` // ISO 3166 code in capitals
 	CheckedAt time.Time `json:"checked_at"`
 	Error     string    `json:"error,omitempty"`
+	// Cause says where a failed check broke down (UnlockCause*), with
+	// Error "failed" only. Clients that do not know it still read Error.
+	Cause string `json:"cause,omitempty"`
 }
 
 // UnlockTarget is a service the list checks.

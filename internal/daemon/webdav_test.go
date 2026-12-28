@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -58,6 +59,75 @@ func TestWebDAVURLRules(t *testing.T) {
 		if err == nil && plain != strings.HasPrefix(raw, "http:") {
 			t.Errorf("%s: plain %v", raw, plain)
 		}
+	}
+}
+
+// The root of 坚果云 takes no files: Linker uses a linker folder inside it,
+// and saves that address. Other addresses are kept as given.
+func TestWebDAVJianguoyunRoot(t *testing.T) {
+	s, _ := webdavService(t)
+	for _, raw := range []string{"https://dav.jianguoyun.com/dav/", "https://dav.jianguoyun.com/dav"} {
+		w, err := s.SetWebDAV(api.WebDAVPatch{URL: ptr(raw), DryRun: true})
+		if err != nil || w.URL != "https://dav.jianguoyun.com/dav/linker/" {
+			t.Fatalf("%s: %q %v", raw, w.URL, err)
+		}
+	}
+	w, err := s.SetWebDAV(api.WebDAVPatch{URL: ptr("https://dav.jianguoyun.com/dav/")})
+	if err != nil || w.URL != "https://dav.jianguoyun.com/dav/linker/" || s.WebDAV().URL != w.URL {
+		t.Fatalf("saved %q %v", w.URL, err)
+	}
+	if w, _ := s.SetWebDAV(api.WebDAVPatch{URL: ptr("https://dav.jianguoyun.com/dav/backups")}); w.URL != "https://dav.jianguoyun.com/dav/backups" {
+		t.Fatalf("a folder inside: %q", w.URL)
+	}
+	// An address saved before (the root) is used as its linker folder.
+	s.mu.Lock()
+	s.st.WebDAV.URL = "https://dav.jianguoyun.com/dav/"
+	ws := s.webdavSetupLocked()
+	s.mu.Unlock()
+	c, err := s.webdavClient(ws)
+	if err != nil || c.Base.String() != "https://dav.jianguoyun.com/dav/linker/" {
+		t.Fatalf("client for the saved root: %v %v", c, err)
+	}
+}
+
+// A 401 is told as the user name or password; a 403 (a folder that takes
+// no files) is not, and says what to do instead.
+func TestWebDAVUnauthorizedAndForbidden(t *testing.T) {
+	s, srv := webdavService(t)
+	if _, err := s.SetWebDAV(api.WebDAVPatch{URL: ptr(srv.URL + "/dav"), Username: ptr("alice"), Password: ptr("account-password")}); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	_, err := s.TestWebDAV(ctx, api.WebDAVTestRequest{})
+	var ae *api.Error
+	if !errors.As(err, &ae) || ae.Code != api.CodeUnauthorized || ae.ReasonCode != api.ReasonWebDAVUnauthorized || !strings.Contains(ae.Suggestion, "app password") {
+		t.Fatalf("401: %+v", err)
+	}
+	// A server that knows the user but takes no files here.
+	refuse := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == "MKCOL" {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	defer refuse.Close()
+	if _, err := s.SetWebDAV(api.WebDAVPatch{URL: ptr(refuse.URL + "/dav"), Password: ptr(davPassword)}); err != nil {
+		t.Fatal(err)
+	}
+	for _, call := range []func() error{
+		func() error { _, err := s.TestWebDAV(ctx, api.WebDAVTestRequest{}); return err },
+		func() error { _, err := s.UploadWebDAV(ctx, api.WebDAVUploadRequest{}); return err },
+		func() error { _, err := s.WebDAVFiles(ctx); return err },
+	} {
+		err := call()
+		if !errors.As(err, &ae) || ae.Code == api.CodeUnauthorized || ae.ReasonCode != api.ReasonWebDAVForbidden || ae.Retryable ||
+			!strings.Contains(ae.Message, "403") || strings.Contains(ae.Message, "password") || !strings.Contains(ae.Suggestion, "https://dav.jianguoyun.com/dav/linker/") {
+			t.Fatalf("403: %+v", err)
+		}
+	}
+	if last := s.WebDAV().LastError; !strings.Contains(last, "403") || strings.Contains(last, "password") {
+		t.Fatalf("last error %q", last)
 	}
 }
 

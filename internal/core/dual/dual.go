@@ -8,12 +8,18 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"io/fs"
+	"log"
+	"net"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/chenhg5/linker/internal/core"
+	"github.com/chenhg5/linker/internal/helperrev"
 )
 
 // Remote is the helper side: a core that can say whether it is reachable.
@@ -125,13 +131,31 @@ func (d *Core) Remoted() bool {
 	return d.remote
 }
 
-// HelperVersion is the Linker version the helper runs ("" when it does
-// not answer or cannot say).
-func (d *Core) HelperVersion() string {
-	if v, ok := d.Remote.(interface{ LinkerVersion() string }); ok {
-		return v.LinkerVersion()
+// HelperFeatures are what the helper can do (core.HelperFeatures).
+func (d *Core) HelperFeatures() []string {
+	if v, ok := d.Remote.(interface{ HelperFeatures() []string }); ok {
+		return v.HelperFeatures()
+	}
+	return nil
+}
+
+// HelperRevision is the revision of the helper (internal/helperrev; ""
+// when it does not answer or predates revisions).
+func (d *Core) HelperRevision() string {
+	if v, ok := d.Remote.(interface{ HelperRevision() string }); ok {
+		return v.HelperRevision()
 	}
 	return ""
+}
+
+// HelperLogs returns the ends of the Linker Helper's own logs; ErrNoHelper
+// where there is no Helper that keeps any (the Windows app runs its
+// privileged core in its own process).
+func (d *Core) HelperLogs(ctx context.Context) (core.HelperLogs, error) {
+	if r, ok := d.Remote.(core.HelperLogReader); ok {
+		return r.HelperLogs(ctx)
+	}
+	return core.HelperLogs{}, ErrNoHelper
 }
 
 // HelperReady reports whether the helper answers now.
@@ -176,6 +200,24 @@ func (d *Core) helperCompatible(ctx context.Context) (bool, error) {
 		strings.TrimPrefix(d.Remote.Version(), "v") == strings.TrimPrefix(d.Local.Version(), "v"), nil
 }
 
+// HelperStatus is whether the Helper can be used and whether an update of it
+// is due (core.HelperStatus), read at once.
+func (d *Core) HelperStatus(ctx context.Context) (core.HelperStatus, error) {
+	if h, ok := d.Remote.(interface {
+		StatusContext(context.Context, string, string) (core.HelperStatus, error)
+	}); ok {
+		return h.StatusContext(ctx, d.Local.Name(), d.Local.Version())
+	}
+	compatible, release, err := d.HelperCompatibility(ctx)
+	if err != nil {
+		return core.HelperStatus{}, err
+	}
+	// The core in this process (Windows) is always this build's.
+	st := core.HelperStatus{Compatible: compatible, Linker: release, Revision: d.HelperRevision()}
+	st.Outdated = !compatible || st.Revision != helperrev.Revision
+	return st, nil
+}
+
 func (d *Core) HelperSupportsNamedDNS(ctx context.Context) bool {
 	supported, err := d.HelperSupportsNamedDNSContext(ctx)
 	return err == nil && supported
@@ -216,12 +258,18 @@ func (d *Core) HelperSupportsIPv6ULAContext(ctx context.Context) (bool, error) {
 }
 
 func (d *Core) cur() core.Core {
+	c, _ := d.current()
+	return c
+}
+
+// current is the current core, and whether it is the Helper's.
+func (d *Core) current() (core.Core, bool) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.remote && d.Remote != nil {
-		return d.Remote
+		return d.Remote, true
 	}
-	return d.Local
+	return d.Local, false
 }
 
 func (d *Core) Name() string              { return d.cur().Name() }
@@ -244,28 +292,108 @@ func (d *Core) CheckRules(config []byte) ([]string, error) {
 // served (the proxy port, say) can stay busy that long.
 var SwitchRetry = 45 * time.Second
 
+// HelperRestartWait is how long a start on the Linker Helper waits for a
+// Helper that is not there to come back. While it restarts (into a new
+// build after an app update, or launchd starting it again) its socket is
+// there with nothing listening, or not there at all, for a few seconds.
+var HelperRestartWait = 20 * time.Second
+
+// ErrHelperRestarting begins the error of a start given up on after
+// HelperRestartWait.
+var ErrHelperRestarting = errors.New("the Linker Helper is restarting; try again in a moment")
+
 // Start runs config on the current core, retrying a busy address for up
-// to SwitchRetry right after a switch.
+// to SwitchRetry right after a switch, and waiting for a restarting
+// Helper (see startLoop).
 func (d *Core) Start(config []byte) error {
-	if h := d.helperHooks(); h != nil {
-		h.BeforeHelperStart(d.Remote, config)
-		err := d.start(config)
-		h.AfterHelperStart(d.Remote, config, err)
-		return err
-	}
-	return d.start(config)
+	return d.withHooks(config, func() error {
+		return d.startLoop(func(c core.Core) error { return c.Start(config) })
+	})
 }
 
-func (d *Core) start(config []byte) error {
-	err := d.cur().Start(config)
-	d.mu.Lock()
-	deadline := d.switched.Add(SwitchRetry)
-	d.mu.Unlock()
-	for err != nil && busy(err) && time.Now().Before(deadline) {
-		time.Sleep(500 * time.Millisecond)
-		err = d.cur().Start(config)
+// withHooks runs a start of config between the Helper's hooks, when it goes
+// to the Helper's core: every way to start it must hand the tailnet over.
+func (d *Core) withHooks(config []byte, start func() error) error {
+	h := d.helperHooks()
+	if h == nil {
+		return start()
 	}
+	h.BeforeHelperStart(d.Remote, config)
+	err := start()
+	h.AfterHelperStart(d.Remote, config, err)
 	return err
+}
+
+// StartForwarding implements core.ForwardingStarter on the Helper's core;
+// on the local core it starts config and says forwarding is not the
+// Helper's to do ("local").
+func (d *Core) StartForwarding(config []byte, forward bool) (string, error) {
+	if _, ok := d.cur().(core.ForwardingStarter); !ok {
+		return "local", d.Start(config)
+	}
+	fw := "local"
+	err := d.withHooks(config, func() error {
+		return d.startLoop(func(c core.Core) (err error) {
+			if f, ok := c.(core.ForwardingStarter); ok {
+				fw, err = f.StartForwarding(config, forward)
+				return err
+			}
+			fw = "local"
+			return c.Start(config)
+		})
+	})
+	return fw, err
+}
+
+// startLoop runs start on the current core, and again while it fails:
+//   - on an address still busy, up to SwitchRetry after a switch;
+//   - on the Helper's core, while the Helper refuses the connection or its
+//     socket is not there (helperAway), up to HelperRestartWait, with a
+//     short backoff. A start right after an app update meets the Helper
+//     restarting into the new build. That is safe to repeat: the
+//     connection failed, so the Helper never had the request. An answer
+//     from the Helper, an error included, is not tried again.
+func (d *Core) startLoop(start func(core.Core) error) error {
+	c, remote := d.current()
+	err := start(c)
+	d.mu.Lock()
+	busyUntil := d.switched.Add(SwitchRetry)
+	d.mu.Unlock()
+	var awayUntil time.Time
+	wait := 100 * time.Millisecond
+	for err != nil {
+		switch {
+		case busy(err) && time.Now().Before(busyUntil):
+			time.Sleep(500 * time.Millisecond)
+		case remote && helperAway(err):
+			if awayUntil.IsZero() {
+				awayUntil = time.Now().Add(HelperRestartWait)
+				log.Printf("linkerd: the Linker Helper is not answering (%v); waiting up to %s for it to come back", err, HelperRestartWait)
+			}
+			if time.Until(awayUntil) < wait {
+				return fmt.Errorf("%w (%w)", ErrHelperRestarting, err)
+			}
+			time.Sleep(wait)
+			wait = min(wait*2, time.Second)
+		default:
+			return err
+		}
+		c, remote = d.current() // the core in use now, should it have changed
+		err = start(c)
+	}
+	return nil
+}
+
+// helperAway reports whether err is a connection to the Helper that could
+// not be made because nothing listens on its socket or the socket is not
+// there: the Helper is between processes. Its answers are not, nor any
+// other network error.
+func helperAway(err error) bool {
+	var oe *net.OpError
+	if !errors.As(err, &oe) || oe.Op != "dial" {
+		return false
+	}
+	return errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, fs.ErrNotExist)
 }
 
 func busy(err error) bool {
@@ -369,6 +497,15 @@ func (d *Core) Connections() ([]core.Connection, error) {
 	return nil, core.ErrNotRunning
 }
 
+// ConnectionCount implements core.ConnCounter for the current core.
+func (d *Core) ConnectionCount() (int, error) {
+	if cc, ok := d.cur().(core.ConnCounter); ok {
+		return cc.ConnectionCount()
+	}
+	list, err := d.Connections()
+	return len(list), err
+}
+
 // ClosedConnections implements core.History for the current core. Each
 // core numbers its own cursor; one from the other core gets everything the
 // current one remembers.
@@ -414,6 +551,14 @@ func (d *Core) QueryDNS(ctx context.Context, name, qtype string) (*core.DNSRespo
 		return r.QueryDNS(ctx, name, qtype)
 	}
 	return nil, errors.New("this core cannot answer DNS queries")
+}
+
+// DNSHealth implements core.DNSHealthReporter on the core in use.
+func (d *Core) DNSHealth() (core.DNSHealth, error) {
+	if r, ok := d.cur().(core.DNSHealthReporter); ok {
+		return r.DNSHealth()
+	}
+	return core.DNSHealth{}, nil
 }
 
 // NetworkState remains readable after stopping enhanced mode.

@@ -1,3 +1,5 @@
+import { GoneBadge } from "../components/GoneLine";
+import { RouteCheckCard } from "../components/RouteCheck";
 import { TempTag, useTempRules } from "../components/Duration";
 import { useState, type ReactNode } from "react";
 import {
@@ -23,6 +25,7 @@ import { changeText } from "../errors";
 import { useApp } from "../state";
 import { useT } from "../i18n";
 import { ago, PageHeader, PageLoad, usePoll, useToast } from "../components/ui";
+import { checksFor, useUnlock, type LineChecks } from "../components/Unlock";
 import { RouteControl, useRouteChoices, type RouteSeg } from "./Apps";
 
 const icons: Record<string, ReactNode> = {
@@ -37,6 +40,8 @@ const icons: Record<string, ReactNode> = {
   games: <Gamepad2 size={17} />,
   ads: <Ban size={17} />,
   cn: <Landmark size={17} />,
+  ru: <Landmark size={17} />,
+  ir: <Landmark size={17} />,
 };
 
 function Tile({ children }: { children: ReactNode }) {
@@ -63,10 +68,13 @@ export default function Sites() {
   const { t } = useT();
   const toast = useToast();
   const { data, error, reload } = usePoll(api.sites, 8000);
-  const { countries, lines } = useRouteChoices();
+  const { countries, lines, groups } = useRouteChoices();
   const [domain, setDomain] = useState("");
   const [listURL, setListURL] = useState("");
   const [busy, setBusy] = useState<string>();
+  // The AI tools row's menu shows which lines work with the AI services.
+  const unl = useUnlock(!!status?.features?.unlock, !!status?.running);
+  const aiChecks = checksFor(unl, "ai", !!status?.running);
   // Like per-app choices, these are rules: Global and Direct set them aside.
   const setAside = !!status?.running && status.mode !== "rule";
 
@@ -106,6 +114,7 @@ export default function Sites() {
     if (via === "direct") return t("apps.direct");
     if (via === "reject") return t("sites.r.reject");
     if (via.startsWith("node:")) return lines.find((l) => `node:${l.name}` === via)?.label ?? via.slice(5);
+    if (via.startsWith("group:")) return via.slice(6);
     return countries.find((c) => c.code === via)?.place ?? via;
   };
 
@@ -114,11 +123,12 @@ export default function Sites() {
   const offSeg = seg("off", t("sites.r.off"));
   const rejectExtra = [{ value: "reject", label: t("sites.r.rejectLong") }];
 
-  const control = (r: SiteRoute, set: (via: string) => void, kind: "category" | "site" | "list" | "final" | "ads", setTemp?: (via: string, tmp: Temporary) => void) => {
+  const control = (r: SiteRoute, set: (via: string) => void, kind: "category" | "site" | "list" | "final" | "ads", setTemp?: (via: string, tmp: Temporary) => void, checks?: LineChecks) => {
     const change = (via: string) => via !== r.route && set(via);
     if (kind === "ads")
       return (
         <RouteControl
+          wrap
           route={r.route}
           countries={[]}
           lines={[]}
@@ -131,15 +141,18 @@ export default function Sites() {
       );
     return (
       <RouteControl
+        wrap
         route={r.route}
         countries={countries}
         lines={lines}
+        groups={groups}
         onChange={change}
         onTemporary={setTemp}
         noTemporary={["off"]}
         before={kind === "final" || kind === "site" ? proxySegs : [offSeg, ...proxySegs]}
         after={[seg("direct", t("apps.direct"))]}
         extras={kind === "final" ? [] : rejectExtra}
+        checks={checks}
       />
     );
   };
@@ -147,11 +160,12 @@ export default function Sites() {
   const custom = (r: SiteRoute) => (
     <>
       {r.overridden_by && (
-        <span className="mr-1.5 rounded bg-accent/15 px-1.5 py-px text-[11px] text-accent-ink" title={t("sites.byModuleHint")}>
+        <span className="me-1.5 rounded bg-accent/15 px-1.5 py-px text-[11px] text-accent-ink" title={t("sites.byModuleHint")}>
           {t("sites.byModule", { name: r.overridden_by })}
         </span>
       )}
-      {r.route === "custom" && <span className="mr-1.5 rounded bg-warn/15 px-1.5 py-px text-[11px] text-warn">{t("sites.custom")}</span>}
+      {r.route === "custom" && <span className="me-1.5 rounded bg-warn/15 px-1.5 py-px text-[11px] text-warn">{t("sites.custom")}</span>}
+      <GoneBadge gone={r.gone} className="me-1.5" />
     </>
   );
 
@@ -180,7 +194,7 @@ export default function Sites() {
       <PageHeader title={t("sites.title")} subtitle={t("sites.subtitle")} />
       <div className="flex-1 space-y-7 overflow-y-auto px-10 pb-10">
         {setAside && (
-          <div className="card flex items-center gap-4 border-l-2 border-warn px-5 py-3.5">
+          <div className="card flex items-center gap-4 border-s-2 border-warn px-5 py-3.5">
             <p className="flex-1 text-[13px] leading-relaxed">{t(`sites.modeNotice.${status!.mode as "global" | "direct"}`)}</p>
             <button className="btn-ghost shrink-0" onClick={() => api.setMode("rule").then(() => (refresh(), toast.ok(t("apps.backToRuleDone"))), toast.fail)}>
               {t("apps.backToRule")}
@@ -218,6 +232,7 @@ export default function Sites() {
                       ),
                     c.id === "ads" ? "ads" : "category",
                     (via, tmp) => runTemp(c.id, () => api.routeSite({ category: c.id, via, ...tmp })),
+                    c.id === "ai" ? aiChecks : undefined,
                   )}
                 </div>
               ))}
@@ -280,7 +295,7 @@ export default function Sites() {
                   </Tile>
                   <div className="min-w-[10rem] flex-1">
                     <div className="flex min-w-0 items-center text-[14px] font-medium">
-                      <span className="truncate">{s.domain}</span>
+                      <span dir="auto" className="truncate">{s.domain}</span>
                     </div>
                     <div className="truncate text-[12px] text-muted">
                       {custom(s)}
@@ -354,7 +369,7 @@ export default function Sites() {
                   </Tile>
                   <div className="min-w-[10rem] flex-1">
                     <div className="flex min-w-0 items-center text-[14px] font-medium" title={l.url}>
-                      <span className="truncate">{l.name}</span>
+                      <span dir="auto" className="truncate">{l.name}</span>
                     </div>
                     <div className={`truncate text-[12px] ${l.error ? "text-bad" : "text-muted"}`} title={l.url}>
                       {custom(l)}
@@ -407,6 +422,11 @@ export default function Sites() {
           </Section>
           <p className="px-1 text-[12px] leading-relaxed text-muted">{t("sites.note")}</p>
         </div>
+        {data && (
+          <Section title={t("rcheck.section")}>
+            <RouteCheckCard running={!!status?.running} direct={data.categories.filter((c) => c.route === "direct").map((c) => c.id).join()} />
+          </Section>
+        )}
       </div>
     </>
   );

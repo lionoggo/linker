@@ -36,25 +36,29 @@ func singleInstance(home string, links *linkHandler, jumps *jumpRunner) *applica
 	return &application.SingleInstanceOptions{
 		// D-Bus (the lock on Linux) refuses a name element that starts
 		// with a digit, and Wails then stops the app: the hash is prefixed.
-		UniqueID: "dev.linker.app.h" + hex.EncodeToString(sum[:6]),
-		OnSecondInstanceLaunch: func(d application.SecondInstanceData) {
-			// A jump list task (Windows taskbar) comes first and runs at
-			// once, without asking; why that is safe: jumpRunner.
-			if a, ok := secondLaunchJump(d.Args); ok {
-				jumps.handle(a)
-				return
-			}
-			opened := false
-			for _, arg := range d.Args {
-				if links.isLink(arg) {
-					links.handle(arg)
-					opened = true
-				}
-			}
-			if !opened {
-				links.show("") // opened again: bring the window up
-			}
-		},
+		UniqueID:               "dev.linker.app.h" + hex.EncodeToString(sum[:6]),
+		OnSecondInstanceLaunch: func(d application.SecondInstanceData) { secondLaunch(links, jumps, d.Args) },
+	}
+}
+
+// secondLaunch handles Linker opened again while it runs: by Wails'
+// single-instance check, or by the instance lock (POST /v1/app/show).
+func secondLaunch(links *linkHandler, jumps *jumpRunner, args []string) {
+	// A jump list task (Windows taskbar) comes first and runs at once,
+	// without asking; why that is safe: jumpRunner.
+	if a, ok := secondLaunchJump(args); ok {
+		jumps.handle(a)
+		return
+	}
+	opened := false
+	for _, arg := range args {
+		if links.isLink(arg) {
+			links.handle(arg)
+			opened = true
+		}
+	}
+	if !opened {
+		links.show("") // opened again: bring the window up
 	}
 }
 

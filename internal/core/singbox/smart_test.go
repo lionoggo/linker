@@ -1,8 +1,10 @@
 package singbox
 
 import (
+	"bufio"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -132,6 +134,37 @@ rules:
 	if dcur == "" {
 		t.Fatalf("destination %s has no member", key)
 	}
+
+	// An open connection's chain ends with the member it went through,
+	// not with the group (which picks per destination).
+	tunnel, err := net.Dial("tcp", fmt.Sprintf("127.0.0.1:%d", mixed))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fmt.Fprintf(tunnel, "CONNECT %s HTTP/1.1\r\nHost: %s\r\n\r\n", bu.Host, bu.Host)
+	if line, err := bufio.NewReader(tunnel).ReadString('\n'); err != nil || !strings.Contains(line, " 200") {
+		t.Fatalf("CONNECT: %q %v", line, err)
+	}
+	// The mixed inbound answers CONNECT before it dials: wait for the dial.
+	var chain []string
+	ended := func() bool { return len(chain) > 1 && chain[len(chain)-2] == "Smart" }
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline) && !ended(); time.Sleep(50 * time.Millisecond) {
+		conns, err := c.Connections()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, x := range conns {
+			if x.DestPort == bu.Port() && len(x.Chain) > 0 && slices.Contains(x.Chain, "Smart") {
+				chain = x.Chain
+			}
+		}
+	}
+	// Its own race decides which (usually dcur; the other when dcur was
+	// slow to connect).
+	if len(chain) < 2 || chain[len(chain)-2] != "Smart" || (chain[len(chain)-1] != "A" && chain[len(chain)-1] != "B") {
+		t.Fatalf("chain %v, want it to end Smart, then A or B", chain)
+	}
+	_ = tunnel.Close()
 
 	// A starts refusing connections. Each request still gets through: the
 	// destination leaves A at its first failure (and that connection

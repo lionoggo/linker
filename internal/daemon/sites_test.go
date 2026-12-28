@@ -2,12 +2,14 @@ package daemon
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/chenhg5/linker/internal/api"
 	"github.com/chenhg5/linker/internal/compile"
@@ -201,6 +203,64 @@ func TestRuleLists(t *testing.T) {
 	}
 }
 
+// TestNewProfileRegion: the first start writes the rules of the region it
+// is given; a profile that exists stays as it is.
+func TestNewProfileRegion(t *testing.T) {
+	for _, c := range []struct{ region, direct, off string }{
+		{"", "cn", "ru"}, {"cn", "cn", "ir"}, {"ru", "ru", "cn"}, {"ir", "ir", "cn"},
+	} {
+		home := t.TempDir()
+		open := func(id string) *Service {
+			var on bool
+			cfg := Config{Home: home, Core: fakeCore{on: &on}, SystemProxy: nopProxy{}}
+			if id != "" {
+				cfg.Region = func() string { return id }
+			}
+			s, err := New(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return s
+		}
+		s := open(c.region)
+		if got := category(s, c.direct); got.Route != "direct" {
+			t.Errorf("%q: %s is %+v", c.region, c.direct, got)
+		}
+		if got := category(s, c.off); got.Route != "off" {
+			t.Errorf("%q: %s is %+v", c.region, c.off, got)
+		}
+		before, err := os.ReadFile(home + "/profile.yaml")
+		if err != nil {
+			t.Fatal(err)
+		}
+		open("ir") // moved: an existing profile does not change
+		if after, _ := os.ReadFile(home + "/profile.yaml"); string(after) != string(before) {
+			t.Errorf("%q: the profile changed:\n%s", c.region, after)
+		}
+	}
+}
+
+// TestRegionCategories: switching from one country's sites to another's
+// puts the new ones where every new rule goes, before the final rule and
+// after the rules that are there.
+func TestRegionCategories(t *testing.T) {
+	s := siteService(t)
+	for _, req := range []api.SiteRouteRequest{{Category: "ir", Via: "direct"}, {Category: "ru", Via: "direct"}, {Category: "ai", Via: "US"}, {Category: "cn", Via: "off"}} {
+		if _, err := s.RouteSite(req); err != nil {
+			t.Fatalf("%+v: %v", req, err)
+		}
+	}
+	rules := s.prof.Rules
+	n := len(rules)
+	want := []string{"GEOSITE,category-ir,DIRECT", "GEOIP,ir,DIRECT", "GEOSITE,category-ru,DIRECT", "GEOIP,ru,DIRECT", "GEOSITE,category-ai-!cn,Auto US"}
+	if n < 6 || !slices.Equal(rules[n-6:n-1], want) || !strings.HasPrefix(rules[n-1], "MATCH,") {
+		t.Fatalf("rules: %v", rules)
+	}
+	if got := localDirect(s.prof); !slices.Equal(got, []string{"ru", "ir"}) {
+		t.Fatalf("direct: %v", got)
+	}
+}
+
 func TestListPlaceholderBeforeDownload(t *testing.T) {
 	p := profile.Default()
 	p.RuleSets = []profile.RuleSet{{Name: "Ads", URL: "https://example.com/ads.list", Format: profile.RuleSetList}}
@@ -212,5 +272,41 @@ func TestListPlaceholderBeforeDownload(t *testing.T) {
 	res, err := compile.SingBox(r, compile.Options{})
 	if err != nil || !strings.Contains(string(res.JSON()), `"type": "inline"`) {
 		t.Fatalf("%v\n%s", err, res.JSON())
+	}
+}
+
+// TestSitesManyRules: Sites resolves the profile once, not once per rule.
+// With 4,000 rules the per-rule resolve was ~16 million rule parses on every
+// tray refresh, holding the daemon lock (#206).
+func TestSitesManyRules(t *testing.T) {
+	home := t.TempDir()
+	var b strings.Builder
+	b.WriteString("mode: rule\nlisten: 127.0.0.1:27997\nproxies:\n  - {name: us-1, type: socks, server: 10.0.0.1, port: 1080}\ngroups:\n  - {name: Proxy, type: select, proxies: [us-1]}\nrules:\n")
+	const n = 4000
+	for i := range n {
+		fmt.Fprintf(&b, "  - DOMAIN-SUFFIX,site%d.example,us-1\n", i)
+	}
+	b.WriteString("  - MATCH,Proxy\n")
+	if err := os.WriteFile(home+"/profile.yaml", []byte(b.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var on bool
+	s, err := New(Config{Home: home, Core: fakeCore{on: &on}, SystemProxy: nopProxy{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	sites := s.Sites()
+	took := time.Since(start)
+	if len(sites.Sites) != n {
+		t.Fatalf("got %d sites, want %d", len(sites.Sites), n)
+	}
+	for _, x := range sites.Sites {
+		if x.Route != "node:us-1" {
+			t.Fatalf("%s: route %q, want node:us-1", x.Domain, x.Route)
+		}
+	}
+	if took > 3*time.Second {
+		t.Fatalf("Sites with %d rules took %v", n, took)
 	}
 }

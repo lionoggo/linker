@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { AlertTriangle, CheckCircle2, ChevronRight, Copy, Info, RefreshCw } from "lucide-react";
 import { api, type NetworkAuditReport, type NetworkSnapshot } from "../api";
-import { useT } from "../i18n";
+import { chain, dateLocale, isZh, useT } from "../i18n";
 import { PageHeader, useToast } from "../components/ui";
 
 const findingKeys = {
@@ -26,7 +26,7 @@ const routeKey = (r: Route) => [r.family, r.destination, r.gateway, r.interface,
 // traffic (other VPNs, Tailscale) and what enhanced mode changed. It runs
 // when the page opens: it changes nothing.
 export default function NetworkAudit() {
-  const { t } = useT();
+  const { t, lang } = useT();
   const toast = useToast();
   const [report, setReport] = useState<NetworkAuditReport>();
   const [targets, setTargets] = useState("");
@@ -90,7 +90,7 @@ export default function NetworkAudit() {
   const removed = (session?.before?.routes ?? []).filter((r) => !active.has(routeKey(r)));
   const routes = report?.snapshot.routes?.filter((r) => r.interface.startsWith("utun") || r.destination === "default") ?? [];
   const tunnels = (report?.snapshot.interfaces ?? []).filter((i) => i.name.startsWith("utun"));
-  const software = report?.known_software?.length ? report.known_software.join("、") : t("audit.unknown");
+  const software = report?.known_software?.length ? report.known_software.join(isZh(lang) ? "、" : ", ") : t("audit.unknown");
 
   return (
     <>
@@ -116,7 +116,7 @@ export default function NetworkAudit() {
               <div className="min-w-0">
                 <div className="text-[18px] font-semibold">{incomplete ? t("audit.incomplete") : warnings.length ? t("audit.issues", { n: warnings.length }) : t("audit.ok")}</div>
                 <div className="mt-1 text-[13px] text-muted">
-                  {t("audit.seen", { list: software, time: new Date(report.snapshot.at).toLocaleTimeString() })}
+                  {t("audit.seen", { list: software, time: new Date(report.snapshot.at).toLocaleTimeString(dateLocale(lang)) })}
                 </div>
                 <div className="mt-0.5 text-[12px] text-muted">{t("audit.boundary")}</div>
               </div>
@@ -192,7 +192,7 @@ export default function NetworkAudit() {
                   {!dns && !session && <div className="py-2 text-muted">{t("audit.noJournal")}</div>}
                   {session && (
                     <div className="pb-2 text-[12px] text-muted">
-                      {new Date(session.started_at).toLocaleString()} → {session.stopped_at ? new Date(session.stopped_at).toLocaleString() : t("audit.active")}
+                      {new Date(session.started_at).toLocaleString(dateLocale(lang))} → {session.stopped_at ? new Date(session.stopped_at).toLocaleString(dateLocale(lang)) : t("audit.active")}
                     </div>
                   )}
                   {dns &&
@@ -201,7 +201,7 @@ export default function NetworkAudit() {
                         key={name}
                         left={name}
                         right={<span className={e.status === "failed" ? "text-bad" : ""}>{e.status in statusKeys ? t(statusKeys[e.status as keyof typeof statusKeys]) : e.status}</span>}
-                        sub={`${e.before?.join(", ") || "DHCP"} → ${e.installed?.join(", ") || "—"}${e.error ? " · " + e.error : ""}`}
+                        sub={`${chain([e.before?.join(", ") || "DHCP", e.installed?.join(", ") || "—"])}${e.error ? " · " + e.error : ""}`}
                       />
                     ))}
                   {session?.active && (
@@ -253,7 +253,7 @@ function Line({ left, right, sub }: { left: React.ReactNode; right?: React.React
     <div className="border-t border-line/60 py-2.5 text-[13px]">
       <div className="flex items-baseline justify-between gap-3">
         <span className="min-w-0 break-all">{left}</span>
-        <span className="min-w-0 break-all text-right text-muted">{right}</span>
+        <span className="min-w-0 break-all text-end text-muted">{right}</span>
       </div>
       {sub && <div className="selectable mt-0.5 break-all font-mono text-[12px] text-muted">{sub}</div>}
     </div>

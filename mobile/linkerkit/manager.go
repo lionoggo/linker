@@ -61,8 +61,10 @@ func newManagerWithCore(dir string, host Host, platform string, c core.Core) (*M
 		Home:     filepath.Join(dir, HomeDir),
 		Core:     c,
 		Platform: platform,
+		Region:   startRegion,
 	}
 	if host != nil {
+		cfg.Secrets = newHostSecrets(host, cfg.Home)
 		cfg.ReadNetwork = func(context.Context) (netinfo.Snapshot, error) {
 			var n netinfo.Snapshot
 			j := host.NetworkJSON()

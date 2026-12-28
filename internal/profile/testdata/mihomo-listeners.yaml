@@ -1,0 +1,34 @@
+# A typical Clash Meta (mihomo) config with listeners and sub-rules.
+mode: rule
+mixed-port: 7890
+allow-lan: true
+proxies:
+  - {name: HK, type: ss, server: hk.example.com, port: 8388, cipher: aes-128-gcm, password: pw}
+  - {name: JP, type: trojan, server: jp.example.com, port: 443, password: pw}
+proxy-groups:
+  - {name: Proxy, type: select, proxies: [HK, JP, DIRECT]}
+  - {name: Media, type: select, proxies: [JP, HK]}
+listeners:
+  - {name: work-in, type: mixed, port: 7900, rule: work}
+  - {name: media-in, type: socks, port: 7901, listen: 127.0.0.1, proxy: Media, users: [{username: me, password: s3cret}]}
+  - {name: http-in, type: http, port: 7902, rule: missing}
+  - {name: tun-in, type: tun, stack: system}
+  - {name: redir-in, type: redir, port: 7903}
+  - {name: ss-in, type: shadowsocks, port: 7904, cipher: aes-128-gcm, password: x}
+  - {name: browser, type: mixed, port: 7891}
+sub-rules:
+  work:
+    - DOMAIN-SUFFIX,corp.example.com,DIRECT
+    - SUB-RULE,(NETWORK,udp),udp-only
+    - MATCH,Proxy
+  udp-only:
+    - DST-PORT,443,REJECT
+    - MATCH,DIRECT
+  broken:
+    - DOMAIN,x.example.com,Nowhere
+rules:
+  - SUB-RULE,(DOMAIN-SUFFIX,example.io),work
+  - IN-NAME,media-in,Media
+  - IN-NAME,tun-in,DIRECT
+  - DOMAIN-SUFFIX,google.com,Proxy
+  - MATCH,DIRECT

@@ -3,6 +3,7 @@ package daemon
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -121,5 +122,70 @@ func TestSetSubscriptionDropWarns(t *testing.T) {
 	}
 	if _, err := s.SetSubscription(api.SubscriptionSet{Name: "air", Interval: ptr("0")}); err != nil || s.prof.Subscriptions[0].Interval != "" {
 		t.Fatalf("manual interval: %v %q", err, s.prof.Subscriptions[0].Interval)
+	}
+}
+
+// A source turned off stays off when its subscription is renamed, is
+// forgotten when the subscription is removed, and is off again when either
+// is undone. Renaming a group leaves it alone.
+func TestLinesOffFollowsSubscription(t *testing.T) {
+	s, _ := newSubService(t)
+	s.mu.Lock()
+	p := s.prof.Clone()
+	p.Subscriptions = append(p.Subscriptions, profile.Subscription{Name: "other", URL: "https://sub.example.com/other"})
+	p.Groups[0].Use = append(p.Groups[0].Use, "other")
+	err := s.saveSub("other", &subCache{Nodes: []node.Node{{Name: "other-1", Type: "socks", Server: "10.0.0.3", Port: 1080}}})
+	if err == nil {
+		_, err = s.apply(p, false, sum(api.SumSubChanged, "fixture"))
+	}
+	s.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SetLinesFrom(api.LinesFromRequest{Source: "subscription:other", Enabled: ptr(false)}); err != nil {
+		t.Fatal(err)
+	}
+	off := func(want ...string) {
+		t.Helper()
+		if !slices.Equal(s.prof.LinesOff, want) {
+			t.Fatalf("lines_off = %v, want %v", s.prof.LinesOff, want)
+		}
+		r, err := s.resolve(s.prof)
+		if err != nil {
+			t.Fatal(err)
+		}
+		main := mainGroupOf(s.prof)
+		if g, _ := r.Group(main); slices.Contains(g.Members, "other-1") {
+			t.Fatalf("the line of a source turned off is in %s: %v", main, g.Members)
+		}
+	}
+	off("subscription:other")
+	rename := api.SubscriptionSet{Name: "other", NewName: ptr("renamed")}
+	rename.DryRun = true
+	if _, err := s.SetSubscription(rename); err != nil {
+		t.Fatal(err)
+	}
+	off("subscription:other")
+	rename.DryRun = false
+	if _, err := s.SetSubscription(rename); err != nil {
+		t.Fatal(err)
+	}
+	off("subscription:renamed")
+	if _, err := s.renameGroup("Proxy", profile.Group{Name: "Lines", Type: profile.GroupSelect, Use: slices.Clone(s.prof.Groups[0].Use)}, false); err != nil {
+		t.Fatal(err)
+	}
+	off("subscription:renamed")
+
+	ch, err := s.RemoveSubscription(api.NamesRequest{Names: []string{"renamed"}})
+	if err != nil || ch.BackupID == "" {
+		t.Fatalf("remove: %+v %v", ch, err)
+	}
+	off()
+	// The recovery point holds the source as it was: off.
+	s.mu.Lock()
+	doc, err := s.backupStore().Read(ch.BackupID)
+	s.mu.Unlock()
+	if err != nil || !slices.Equal(doc.Profile.LinesOff, []string{"subscription:renamed"}) {
+		t.Fatalf("recovery point: %v", err)
 	}
 }

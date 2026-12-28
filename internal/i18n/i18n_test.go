@@ -21,6 +21,10 @@ func TestDetect(t *testing.T) {
 		{[]string{"zh"}, Zh},
 		{[]string{"en-US", "zh-TW"}, En},
 		{[]string{"ja-JP", "zh-TW", "en"}, ZhTW}, // the first English or Chinese decides
+		// Not among our languages: the next one we have decides.
+		{[]string{"ru-RU", "zh-CN"}, Zh},
+		{[]string{"fa-IR", "zh-TW"}, ZhTW},
+		{[]string{"ru_RU.UTF-8"}, En},
 		{[]string{"fr-FR", "de"}, En},
 		{[]string{"C.UTF-8"}, En},
 		{[]string{"zhx"}, En},

@@ -133,7 +133,7 @@ func TestStatusAndLANCoreProbeDoNotHoldProfileLock(t *testing.T) {
 		run  func(*Service)
 	}{
 		{name: "Status", run: func(service *Service) { _ = service.Status() }},
-		{name: "LAN", run: func(service *Service) { _, _ = service.LAN() }},
+		{name: "LAN", run: func(service *Service) { _, _ = service.LAN(false) }},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			coreOn := true

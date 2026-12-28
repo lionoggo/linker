@@ -676,6 +676,7 @@ func (s *Service) ImportCVR(req api.OverrideImportCVR) (api.OverrideCVRResult, e
 		return api.OverrideCVRResult{}, errorf(api.CodeBadRequest, "give a shorter name (--name)", "override name of %d bytes, at most 64", len(name))
 	}
 	var imp *profile.CVRImport
+	var uaSet []string
 	ch, err := s.changeOverrides(sum(api.SumOverrideSet, "override %s saved", "name", name), req.DryRun, req.ExpectRevision, func(p *profile.Profile) error {
 		// What the profile has without the override this one replaces:
 		// re-importing a file must not clash with its own last import.
@@ -704,7 +705,21 @@ func (s *Service) ImportCVR(req api.OverrideImportCVR) (api.OverrideCVRResult, e
 			return errorf(api.CodeBadRequest, "export the override file from Clash Verge Rev as it is (a Script cannot be imported)", "%v", err)
 		}
 		o := imp.Override
-		if o.Nodes == nil && o.Groups == nil && o.Rules == nil {
+		uaSet = nil
+		if imp.UserAgent != "" {
+			// global-ua: mihomo downloads the config's providers with it;
+			// here they are subscriptions.
+			for i, sub := range p.Subscriptions {
+				if (scope == profile.OverrideScopeAll || o.Subscription() == sub.Name) && sub.UserAgent == "" {
+					p.Subscriptions[i].UserAgent = imp.UserAgent
+					uaSet = append(uaSet, sub.Name)
+				}
+			}
+			if len(uaSet) == 0 {
+				imp.Skipped = append(imp.Skipped, profile.ImportWarning{Item: "global-ua", Reason: "every subscription in the scope has its own User-Agent"})
+			}
+		}
+		if o.Nodes == nil && o.Groups == nil && o.Rules == nil && len(uaSet) == 0 {
 			var why []string
 			for _, w := range imp.Skipped {
 				why = append(why, w.Item+": "+w.Reason)
@@ -725,7 +740,7 @@ func (s *Service) ImportCVR(req api.OverrideImportCVR) (api.OverrideCVRResult, e
 	o := imp.Override
 	shown := overrideCopy(o)
 	maskOverride(&shown)
-	return api.OverrideCVRResult{OverrideChange: ch, Override: shown, RuleSets: imp.RuleSets, Skipped: imp.Skipped}, nil
+	return api.OverrideCVRResult{OverrideChange: ch, Override: shown, RuleSets: imp.RuleSets, Skipped: imp.Skipped, UserAgentSet: uaSet}, nil
 }
 
 // maxCVRBytes bounds a CVR file.

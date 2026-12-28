@@ -200,11 +200,26 @@ The new fields are declared in `commands.go`, so they show up in
 3. **IPv6 off in enhanced mode.** The TUN keeps its IPv6 address and
    route. Without it, IPv6 traffic would leave through the real interface,
    around the proxy. A route rule refuses connections to public IPv6
-   addresses: `and{ip_version: 6, ip_is_private: false}`, action `reject`.
-   It is placed after DNS hijacking and the gateway's `exclude_mac`
-   devices, and before any other rule. So public IPv6 is dropped, never
-   sent direct, while private and ULA IPv6 (the LAN, a tailnet) go by the
-   rules. With strict route on, the system also cannot route IPv6 around
+   addresses: `and{ip_version: 6, ip_is_private: false}`, action `reject`,
+   never for the gateway's `exclude_mac` devices. It comes first, before
+   sniffing, for every port but 53 (left to DNS hijacking), and again
+   after DNS hijacking and the `exclude_mac` devices, before any other
+   rule. So public IPv6 is dropped, never sent direct, while private and
+   ULA IPv6 (the LAN, a tailnet) go by the rules.
+   First matters (#359): the TUN checks a new connection against the
+   rules before its stack answers the handshake (sing-box's pre-match),
+   but a sniff rule ends that check for TCP. A refusal behind it let the
+   stack accept the connection and reset it on the first data, which apps
+   do not treat as a reason to fall back to IPv4. Refused first, the SYN
+   gets a reset (UDP an ICMP unreachable) and the app falls back at once.
+   The alternatives were worse: leaving IPv6 out of the TUN
+   (`inet6_address`, or `route_exclude_address` for public IPv6) sends
+   public IPv6 around the proxy, the leak the refusal exists to prevent.
+   The router gateway's TCP goes through nftables auto-redirect, whose
+   pre-match needs nfqueue in the kernel; without it, sing-box logs
+   "pre-match disabled" and refuses after the handshake as before. The
+   core records each refusal as a refused request (`conn.ipv6_off`),
+   since sing-box tracks only connections that reach an outbound. With strict route on, the system also cannot route IPv6 around
    the interface. Tailscale's own connections to public IPv6 are refused
    too, and it falls back to IPv4; the tailnet ranges are not affected.
    The phone apps have no IPv6 switch, so on iOS and Android `ipv6: false`

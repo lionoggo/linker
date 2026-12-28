@@ -63,5 +63,5 @@ The address may carry a token: like subscription addresses it is masked in the a
 ## Where it shows
 
 - Rules page: the Modules section lists each module with its switch, rules, skipped parts and waiting update.
-- Sites page: a site, kind of site or rule list a module decides instead of your route is marked "Decided by module X".
+- `linker site list` / `GET /v1/sites`: a site, kind of site or rule list a module decides instead of your route has `overridden_by`.
 - `linker route explain` / `explain_route`: `layer` is `module:<name>` when a module's rule matched.

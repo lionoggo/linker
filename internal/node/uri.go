@@ -13,11 +13,36 @@ import (
 // ParseURI parses one share link: ss://, vmess://, vless://, trojan://,
 // hysteria2:// (hy2://), hysteria://, tuic://, anytls://, wireguard://
 // (wg://), ssh://, socks5://, http(s)://.
+//
+// It is for links coming in: one that parses but can never connect is
+// refused, with the reason. A profile's own links go through
+// ParseSavedURI.
 func ParseURI(raw string) (*Node, error) {
+	n, err := ParseSavedURI(raw)
+	if err != nil {
+		return nil, err
+	}
+	if n.Type == TypeVLESS {
+		if u, err := url.Parse(plainVLESS(strings.TrimSpace(raw))); err == nil {
+			if enc := u.Query().Get("encryption"); enc != "" && enc != "none" {
+				// Xray's VLESS encryption (mlkem768x25519plus...): without
+				// it the server refuses every connection. Only the scheme
+				// is named: the rest is a key.
+				return nil, fmt.Errorf("vless link: VLESS encryption %q is not supported by the sing-box core", strings.SplitN(enc, ".", 2)[0])
+			}
+		}
+	}
+	return n, nil
+}
+
+// ParseSavedURI is ParseURI for a link already in the profile. It never
+// refuses what an earlier Linker took: one line that cannot connect must
+// not make the whole profile invalid.
+func ParseSavedURI(raw string) (*Node, error) {
 	raw = strings.TrimSpace(raw)
 	scheme, _, ok := strings.Cut(raw, "://")
 	if !ok {
-		return nil, fmt.Errorf("not a share link: %q", truncate(raw))
+		return nil, fmt.Errorf("not a share link (they start with vless://, ss://, trojan:// …)")
 	}
 	var (
 		n   *Node
@@ -42,6 +67,8 @@ func ParseURI(raw string) (*Node, error) {
 		n, err = parseStdURI(raw, TypeWireGuard)
 	case "ssh":
 		n, err = parseStdURI(raw, TypeSSH)
+	case "vpn":
+		return nil, unsupported(SkipAmneziaKey, "this is an Amnezia app key (vpn://), which Linker can't read; in the Amnezia app, share the connection as an AmneziaWG configuration file (.conf) and import that")
 	case "naive+https", "naive+quic", "naive":
 		return nil, fmt.Errorf("naive links are not supported yet")
 	case "tuic":
@@ -51,6 +78,10 @@ func ParseURI(raw string) (*Node, error) {
 	case "http", "https":
 		n, err = parseStdURI(raw, TypeHTTP)
 	default:
+		if !schemeLike(scheme) {
+			// Whatever stands before :// is not named: it may be a secret.
+			return nil, fmt.Errorf("not a share link (they start with vless://, ss://, trojan:// …)")
+		}
 		return nil, fmt.Errorf("unsupported link scheme %q", scheme)
 	}
 	if err != nil {
@@ -230,6 +261,8 @@ func parseVMess(raw string) (*Node, error) {
 		n.Transport = &Transport{Type: "grpc", ServiceName: v.Path}
 	case "h2", "http":
 		n.Transport = &Transport{Type: "http", Host: v.Host, Path: v.Path}
+	case "xhttp", "splithttp":
+		return nil, unsupported(SkipXHTTP, "vmess link uses the XHTTP transport, which Linker can't connect with yet")
 	default:
 		return nil, fmt.Errorf("vmess link: unsupported network %q", v.Net)
 	}
@@ -265,8 +298,11 @@ func boolQ(q url.Values, keys ...string) bool {
 // vless, trojan, hysteria2, tuic, socks and http.
 func parseStdURI(raw, typ string) (*Node, error) {
 	var hops []string
-	if typ == TypeHysteria2 || typ == TypeHysteria {
+	switch typ {
+	case TypeHysteria2, TypeHysteria:
 		raw, hops = splitHopPorts(raw)
+	case TypeVLESS:
+		raw = plainVLESS(raw)
 	}
 	u, err := url.Parse(raw)
 	if err != nil {
@@ -288,6 +324,12 @@ func parseStdURI(raw, typ string) (*Node, error) {
 		}
 	}
 	q := u.Query()
+	if typ == TypeVLESS {
+		if err := vlessQuery(q); err != nil {
+			return nil, err
+		}
+		n.Name = firstNonEmpty(n.Name, q.Get("remarks"))
+	}
 	user := ""
 	pass, hasPass := "", false
 	if u.User != nil {
@@ -360,7 +402,7 @@ func parseStdURI(raw, typ string) (*Node, error) {
 
 	// Transport (vless/vmess/trojan).
 	switch netType := q.Get("type"); netType {
-	case "", "tcp":
+	case "", "tcp", "raw": // raw: Xray's newer name for tcp
 		if q.Get("headerType") == "http" {
 			n.Transport = &Transport{Type: "http", Host: q.Get("host"), Path: q.Get("path")}
 		}
@@ -370,14 +412,32 @@ func parseStdURI(raw, typ string) (*Node, error) {
 		n.Transport = &Transport{Type: "grpc", ServiceName: q.Get("serviceName")}
 	case "h2", "http":
 		n.Transport = &Transport{Type: "http", Host: q.Get("host"), Path: q.Get("path")}
-	case "xhttp", "splithttp":
-		return nil, fmt.Errorf("%s link: the xhttp transport is not supported by the sing-box core", typ)
+	case "xhttp", "splithttp": // splithttp: XHTTP's older name
+		if typ != TypeVLESS {
+			return nil, unsupported(SkipXHTTP, "%s link uses the XHTTP transport, which Linker supports for VLESS only", typ)
+		}
+		if !XHTTPBuilt {
+			return nil, unsupported(SkipXHTTP, "%s link uses the XHTTP transport, which this build of Linker can't connect with", typ)
+		}
+		tr := &Transport{Type: "xhttp", Host: q.Get("host"), Path: q.Get("path"), Mode: q.Get("mode")}
+		if e := q.Get("extra"); e != "" {
+			if err := tr.setXHTTPExtra([]byte(e)); err != nil {
+				return nil, fmt.Errorf("%s link: xhttp extra: %w", typ, err)
+			}
+		}
+		n.Transport = tr
 	default:
 		return nil, fmt.Errorf("%s link: unsupported transport %q", typ, netType)
 	}
 
 	// TLS.
 	security := q.Get("security")
+	if (security == "tls" || security == "reality") && !TakesTLS(typ) {
+		if typ == TypeSOCKS {
+			return nil, unsupported(SkipTLS, "socks link is over TLS, which Linker can't connect with")
+		}
+		security = "" // ssh, wireguard: not over TLS
+	}
 	tlsOn := security == "tls" || security == "reality" ||
 		typ == TypeHysteria2 || typ == TypeHysteria || typ == TypeTUIC || typ == TypeAnyTLS ||
 		(typ == TypeTrojan && security != "none") ||
@@ -392,6 +452,14 @@ func parseStdURI(raw, typ string) (*Node, error) {
 		if a := q.Get("alpn"); a != "" {
 			t.ALPN = strings.Split(a, ",")
 		}
+		// A pinned certificate: Hysteria 2's pinSHA256, Xray's pcs (a
+		// comma-separated list; the first SHA-256 is kept).
+		for _, s := range strings.Split(firstNonEmpty(q.Get("pinSHA256"), q.Get("pcs")), ",") {
+			if pin, ok := CertSHA256Of(s); ok {
+				t.CertSHA256 = pin
+				break
+			}
+		}
 		if e := q.Get("ech"); e != "" {
 			t.ECH = &ECH{Enabled: true}
 			if !boolQ(q, "ech") {
@@ -399,7 +467,7 @@ func parseStdURI(raw, typ string) (*Node, error) {
 			}
 		}
 		if security == "reality" {
-			t.Reality = &Reality{PublicKey: q.Get("pbk"), ShortID: q.Get("sid")}
+			t.Reality = realityOf(q.Get("pbk"), q.Get("sid"))
 			if t.Fingerprint == "" {
 				t.Fingerprint = "chrome" // REALITY requires uTLS
 			}
@@ -407,6 +475,89 @@ func parseStdURI(raw, typ string) (*Node, error) {
 		n.TLS = t
 	}
 	return n, nil
+}
+
+// plainVLESS turns Shadowrocket's vless://base64(auto:uuid@host:port)?...
+// into the usual vless://uuid@host:port?...; any other link stays.
+func plainVLESS(raw string) string {
+	scheme, rest, _ := strings.Cut(raw, "://")
+	end := strings.IndexAny(rest, "/?#")
+	if end < 0 {
+		end = len(rest)
+	}
+	if strings.Contains(rest[:end], "@") {
+		return raw
+	}
+	if end < len(rest) && rest[end] == '/' { // a "/" of the base64 itself
+		if e := strings.IndexAny(rest, "?#"); e >= 0 {
+			end = e
+		} else {
+			end = len(rest)
+		}
+	}
+	b, err := decodeB64(strings.TrimSuffix(rest[:end], "/"))
+	if err != nil {
+		return raw
+	}
+	user, host, ok := strings.Cut(string(b), "@")
+	if !ok {
+		return raw
+	}
+	return scheme + "://" + user[strings.LastIndexByte(user, ':')+1:] + "@" + host + rest[end:]
+}
+
+// vlessQuery puts a vless link's parameters into their usual form:
+// Shadowrocket writes tls=1, peer, xtls and obfs, and some panels leave
+// security out of a REALITY link or say tls. Read as written, such a line
+// was imported without REALITY and could never connect.
+func vlessQuery(q url.Values) error {
+	switch security := q.Get("security"); {
+	case q.Get("pbk") != "" && (security == "" || security == "tls"):
+		q.Set("security", "reality") // only REALITY has a public key
+	case security == "" && boolQ(q, "tls"):
+		q.Set("security", "tls")
+	}
+	if q.Get("flow") == "" && q.Get("xtls") == "2" {
+		q.Set("flow", "xtls-rprx-vision")
+	}
+	// vision-udp443 differs only in letting UDP 443 through, as the core does.
+	q.Set("flow", strings.TrimSuffix(q.Get("flow"), "-udp443"))
+	if q.Get("type") != "" {
+		return nil
+	}
+	host := q.Get("obfsParam")
+	if strings.HasPrefix(host, "{") {
+		var h map[string]string
+		if json.Unmarshal([]byte(host), &h) == nil {
+			host = firstNonEmpty(h["Host"], h["host"])
+		}
+	}
+	switch obfs := q.Get("obfs"); obfs {
+	case "", "none":
+	case "websocket", "ws":
+		q.Set("type", "ws")
+	case "grpc":
+		q.Set("type", "grpc")
+		if q.Get("serviceName") == "" {
+			q.Set("serviceName", q.Get("path"))
+		}
+	case "h2", "http":
+		q.Set("type", "h2")
+	default:
+		return fmt.Errorf("vless link: unsupported transport %q", obfs)
+	}
+	if q.Get("host") == "" && host != "" {
+		q.Set("host", host)
+	}
+	return nil
+}
+
+// realityOf is a REALITY key and short id as the core reads them: it
+// refuses a whole config over a padded key or a list of ids.
+func realityOf(key, sid string) *Reality {
+	key = strings.TrimRight(strings.NewReplacer("+", "-", "/", "_", " ", "-").Replace(strings.TrimSpace(key)), "=")
+	sid, _, _ = strings.Cut(sid, ",") // any one of the server's ids works
+	return &Reality{PublicKey: key, ShortID: strings.TrimSpace(sid)}
 }
 
 // splitHopPorts takes the port list out of a hysteria link with port

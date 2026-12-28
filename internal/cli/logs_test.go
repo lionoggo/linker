@@ -58,7 +58,22 @@ func TestLogTail(t *testing.T) {
 	lines = append(lines, api.LogEntry{ID: 3, Level: "warn", Source: "core", Text: "third"})
 	mu.Unlock()
 	wait(3)
-	time.Sleep(30 * time.Millisecond) // a few more polls: nothing printed twice
+	// Wait for a few more polls after "third" (from since=3), so a line
+	// printed twice would show. A fixed sleep was too short on slow CI.
+	polledAfter := func() int {
+		mu.Lock()
+		defer mu.Unlock()
+		n := 0
+		for _, q := range queries {
+			if strings.Contains(q, "since=3") {
+				n++
+			}
+		}
+		return n
+	}
+	for i := 0; i < 400 && polledAfter() < 2; i++ {
+		time.Sleep(5 * time.Millisecond)
+	}
 	cancel()
 	if err := <-done; err != nil {
 		t.Fatal(err)

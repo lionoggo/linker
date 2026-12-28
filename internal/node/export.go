@@ -19,6 +19,7 @@ const (
 	PlaceholderPrivateKey   = "YOUR_PRIVATE_KEY"
 	PlaceholderPassphrase   = "YOUR_PASSPHRASE"
 	PlaceholderPreSharedKey = "YOUR_PRE_SHARED_KEY"
+	PlaceholderHeaderKey    = "YOUR_HEADER_PROTECTION_KEY"
 	PlaceholderObfsPassword = "YOUR_OBFS_PASSWORD"
 	PlaceholderHeader       = "YOUR_HEADER_VALUE"
 )
@@ -44,6 +45,11 @@ func (n Node) WithPlaceholders() Node {
 		w.Peers = append([]WireGuardPeer(nil), w.Peers...)
 		for i := range w.Peers {
 			w.Peers[i].PreSharedKey = ph(w.Peers[i].PreSharedKey, PlaceholderPreSharedKey)
+		}
+		if w.Amnezia != nil {
+			a := *w.Amnezia
+			a.HeaderProtectionKey = ph(a.HeaderProtectionKey, PlaceholderHeaderKey)
+			w.Amnezia = &a
 		}
 		n.WireGuard = &w
 	}
@@ -119,6 +125,13 @@ func ShareURI(n Node) (string, []string, error) {
 		if t.Fingerprint != "" {
 			q.Set("fp", t.Fingerprint)
 		}
+		if t.CertSHA256 != "" {
+			if n.Type == TypeHysteria2 {
+				q.Set("pinSHA256", t.CertSHA256)
+			} else {
+				q.Set("pcs", t.CertSHA256)
+			}
+		}
 		if len(t.ALPN) > 0 {
 			q.Set("alpn", strings.Join(t.ALPN, ","))
 		}
@@ -152,6 +165,25 @@ func ShareURI(n Node) (string, []string, error) {
 			if tr.ServiceName != "" {
 				q.Set("serviceName", tr.ServiceName)
 			}
+		case "xhttp":
+			q.Set("type", "xhttp")
+			if tr.Host != "" {
+				q.Set("host", tr.Host)
+			}
+			if tr.Path != "" {
+				q.Set("path", tr.Path)
+			}
+			if tr.Mode != "" {
+				q.Set("mode", tr.Mode)
+			}
+			extra, err := xhttpExtraJSON(tr)
+			if err != nil {
+				return err
+			}
+			if extra != "" {
+				q.Set("extra", extra)
+			}
+			return nil // the headers are in extra
 		default:
 			return fmt.Errorf("transport %q has no share-link form", tr.Type)
 		}
@@ -313,6 +345,9 @@ func ShareURI(n Node) (string, []string, error) {
 		w := n.WireGuard
 		if w == nil || len(w.Peers) == 0 {
 			return "", nil, fmt.Errorf("wireguard node has no peer")
+		}
+		if !w.Amnezia.Plain() {
+			return "", nil, ErrNoShareLink{Type: "AmneziaWG"}
 		}
 		p := w.Peers[0]
 		if len(w.Peers) > 1 {
@@ -522,6 +557,13 @@ func ToClash(n Node) (map[string]any, error) {
 			}
 		}
 		set("mtu", w.MTU)
+		if !w.Amnezia.Plain() {
+			opt, err := clashAmnezia(w.Amnezia)
+			if err != nil {
+				return nil, err
+			}
+			p["amnezia-wg-option"] = opt
+		}
 		peer := func(pp WireGuardPeer, withServer bool) map[string]any {
 			m := map[string]any{"public-key": pp.PublicKey}
 			if withServer {
@@ -595,6 +637,10 @@ func ToClash(n Node) (map[string]any, error) {
 		case "grpc":
 			p["network"] = "grpc"
 			p["grpc-opts"] = map[string]any{"grpc-service-name": tr.ServiceName}
+		case "xhttp":
+			// Settings mihomo has no name for are left out.
+			p["network"] = "xhttp"
+			p["xhttp-opts"], _ = clashXHTTPOpts(tr)
 		case "http":
 			p["network"] = "h2"
 			h2 := map[string]any{}
@@ -621,6 +667,7 @@ func ToClash(n Node) (map[string]any, error) {
 		set("skip-cert-verify", t.Insecure)
 		set("alpn", t.ALPN)
 		set("client-fingerprint", t.Fingerprint)
+		set("fingerprint", t.CertSHA256)
 		if t.Reality != nil {
 			r := map[string]any{"public-key": t.Reality.PublicKey}
 			if t.Reality.ShortID != "" {
@@ -666,4 +713,31 @@ func clashMillis(d string) string {
 		}
 	}
 	return d
+}
+
+// clashAmnezia is mihomo's amnezia-wg-option: versions 1.0 to 2.0. Its
+// 3.x settings have no Clash form, and the line would not connect
+// without them.
+func clashAmnezia(a *Amnezia) (map[string]any, error) {
+	if a.HeaderProtectionKey != "" || a.ContentPaddingAddition != "" || a.RekeyAfterTime != "" || a.RekeyTimeout != "" ||
+		a.RejectAfterTime != "" || a.KeepaliveTimeout != "" || a.MaxHandshakeAttempts != "" || a.RandomTrailers || a.DisableCookies {
+		return nil, fmt.Errorf("AmneziaWG 3 settings have no Clash form; export it as sing-box")
+	}
+	m := map[string]any{}
+	for k, v := range map[string]int{"jc": a.Jc, "jmin": a.Jmin, "jmax": a.Jmax, "s1": a.S1, "s2": a.S2, "s3": a.S3, "s4": a.S4} {
+		if v != 0 {
+			m[k] = v
+		}
+	}
+	for k, v := range map[string]string{"h1": a.H1, "h2": a.H2, "h3": a.H3, "h4": a.H4, "i1": a.I1, "i2": a.I2, "i3": a.I3, "i4": a.I4, "i5": a.I5} {
+		if v == "" {
+			continue
+		}
+		if n, err := strconv.ParseUint(v, 10, 32); err == nil {
+			m[k] = n // a plain number, as older mihomo reads it
+		} else {
+			m[k] = v
+		}
+	}
+	return m, nil
 }

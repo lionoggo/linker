@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The page colour (web/src/index.css, bg), shown before Compose draws. -->
+    <color name="window_background">#FFFFFFFF</color>
+    <color name="launcher_background">#FF121214</color>
+</resources>

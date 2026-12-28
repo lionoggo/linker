@@ -10,7 +10,7 @@ import (
 	"path/filepath"
 	"sync/atomic"
 
-	"github.com/chenhg5/linker/internal/compile"
+	"github.com/chenhg5/linker/internal/core"
 )
 
 // The helper's own name lookups, when it runs a config with the built-in
@@ -171,7 +171,7 @@ func ownsLookupsMap(cfg map[string]any) bool {
 	servers, _ := dns["servers"].([]any)
 	for _, item := range servers {
 		obj, _ := item.(map[string]any)
-		if obj != nil && obj["tag"] == compile.TagDNSDirect {
+		if obj != nil && obj["tag"] == core.TagDNSDirect {
 			return true
 		}
 	}
@@ -193,7 +193,7 @@ func injectOwnDNSRule(cfg map[string]any, paths []string) {
 	for i, p := range paths {
 		values[i] = p
 	}
-	rule := map[string]any{"process_path": values, "server": compile.TagDNSDirect}
+	rule := map[string]any{"process_path": values, "server": core.TagDNSDirect}
 	rules, _ := dns["rules"].([]any)
 	if len(rules) > 0 {
 		if first, ok := rules[0].(map[string]any); ok && sameOwnRule(first, rule) {
