@@ -536,9 +536,6 @@ type Service struct {
 	st              state
 	subs            map[string]*subCache
 	lastErr         string
-	// subsUnapplied: subscription lines were saved that no reload has taken
-	// in yet (UpdateSubscriptions).
-	subsUnapplied bool
 	// lastDiagnosis is the last Diagnose result, for Diagnostics.
 	lastDiagnosis *api.Diagnosis
 	startIssue    *api.StartIssue
@@ -3885,13 +3882,6 @@ func (s *Service) downloadHeader(ctx context.Context, u, ua string, client *http
 	return b, resp.Header, err
 }
 
-// sameNodes reports whether two node lists are stored alike.
-func sameNodes(a, b []node.Node) bool {
-	x, errA := yaml.Marshal(a)
-	y, errB := yaml.Marshal(b)
-	return errA == nil && errB == nil && bytes.Equal(x, y)
-}
-
 // UpdateSubscriptions fetches the named subscriptions (all when empty) and
 // reloads the core if anything changed.
 func (s *Service) UpdateSubscriptions(ctx context.Context, names []string) ([]api.SubscriptionUpdateResult, error) {
@@ -3954,11 +3944,6 @@ func (s *Service) UpdateSubscriptions(ctx context.Context, names []string) ([]ap
 			linesBefore[name] = append(linesBefore[name], n.Name, name+"/"+n.Name)
 		}
 	}
-	for name, c := range fetched {
-		if !sameNodes(s.loadSub(name).Nodes, c.Nodes) {
-			s.subsUnapplied = true
-		}
-	}
 	for _, res := range results {
 		if c, ok := fetched[res.Name]; ok {
 			c.Alerted = s.loadSub(res.Name).Alerted
@@ -4003,17 +3988,12 @@ func (s *Service) UpdateSubscriptions(ctx context.Context, names []string) ([]ap
 				}
 			}
 		}
-		// A reload ends the open connections: leave the core alone when it
-		// already has these lines and nothing else waits for a reload.
-		if p != s.prof || s.subsUnapplied || s.reloadPending != nil || s.lastErr != "" || s.placementStale(p) {
-			if _, err := s.apply(p, false, sum(api.SumSubsUpdated, "subscriptions updated")); err != nil {
-				if protected && !s.dnsReloadSuspended {
-					err = s.failDNSReload(err, true)
-					s.lastErr = err.Error()
-				}
-				return results, err
+		if _, err := s.apply(p, false, sum(api.SumSubsUpdated, "subscriptions updated")); err != nil {
+			if protected && !s.dnsReloadSuspended {
+				err = s.failDNSReload(err, true)
+				s.lastErr = err.Error()
 			}
-			s.subsUnapplied = false
+			return results, err
 		}
 		if r, err := s.resolve(s.prof); err == nil {
 			var fresh []profile.GoneRef
