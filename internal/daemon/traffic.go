@@ -82,8 +82,11 @@ func (s *Service) SampleTraffic(ctx context.Context) {
 // Traffic reports current speeds and totals.
 func (s *Service) Traffic() api.Traffic {
 	t := &s.traffic
+	// Asked before t.mu: in enhanced mode it is a call to the Linker Helper,
+	// which can stall, and the sampler needs t.mu meanwhile.
+	running := s.core.Running()
 	t.mu.Lock()
-	out := api.Traffic{Running: s.core.Running(), UpBPS: t.upBPS, DownBPS: t.downBPS,
+	out := api.Traffic{Running: running, UpBPS: t.upBPS, DownBPS: t.downBPS,
 		UpTotal: t.upTotal, DownTotal: t.downTotal, History: append([]api.TrafficPoint{}, t.history...)}
 	t.mu.Unlock()
 	if st, ok := s.core.(core.Stats); ok && out.Running {
