@@ -520,7 +520,7 @@ func (s *Service) viaLinker() *http.Client {
 		return nil
 	}
 	pu := &url.URL{Scheme: "http", Host: net.JoinHostPort(host, strconv.Itoa(port))}
-	return &http.Client{Timeout: s.http.Timeout, Transport: &http.Transport{Proxy: http.ProxyURL(pu)}}
+	return &http.Client{Timeout: s.http.Timeout, Transport: &http.Transport{Proxy: http.ProxyURL(pu), IdleConnTimeout: oneOffIdle}}
 }
 
 // storeRuleList writes a converted list; it reports whether the file changed.
@@ -558,6 +558,8 @@ func compactRuleList(name string, l *ruleset.List) *ruleset.List {
 	if l.Format != ruleset.FormatSource || rulematch.CompileSource == nil || profile.IsASNRuleSet(name) {
 		return l
 	}
+	bigListMu.Lock()
+	defer bigListMu.Unlock()
 	if len(l.Data) > 1<<20 {
 		// As in ruleset.Convert: parsing a large set is mostly short-lived
 		// garbage.

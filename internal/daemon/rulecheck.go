@@ -12,6 +12,7 @@ import (
 	"runtime/debug"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/chenhg5/linker/internal/profile"
@@ -47,6 +48,12 @@ func (e *ruleListHeld) Error() string { return e.msg }
 
 var utf8BOM = []byte("\xef\xbb\xbf")
 
+// bigListMu lets one rule list be converted, compiled or compared at a
+// time. Each lowers the GC target for a large list and restores it after:
+// two at once could restore the lowered one for good, and would add their
+// peaks. Nothing takes s.mu while holding it.
+var bigListMu sync.Mutex
+
 // convertRuleList is ruleset.Convert refusing a web page. The address u may
 // hold a token: the error does not name it.
 func convertRuleList(u string, body []byte) (*ruleset.List, error) {
@@ -58,6 +65,8 @@ func convertRuleList(u string, body []byte) (*ruleset.List, error) {
 		}
 		return nil, &ruleListHeld{heldWebPage, msg}
 	}
+	bigListMu.Lock()
+	defer bigListMu.Unlock()
 	return ruleset.Convert(body)
 }
 
@@ -87,6 +96,8 @@ func checkRuleList(name string, old []byte, oldFormat string, body []byte, l *ru
 	if l.Format == ruleset.FormatBinary && rulematch.ReadBinary == nil {
 		return nil // built without the reader (some tests)
 	}
+	bigListMu.Lock()
+	defer bigListMu.Unlock()
 	if len(old)+len(l.Data) > 1<<20 {
 		// As in ruleset.Convert: reading large sets is mostly short-lived
 		// garbage.
