@@ -422,6 +422,10 @@ type ruleListMeta struct {
 	UpdatedAt time.Time `json:"updated_at,omitempty"`
 	TriedAt   time.Time `json:"tried_at,omitempty"`
 	Error     string    `json:"error,omitempty"`
+	// Held is why the last update was held back (rulecheck.go), with Error.
+	Held string `json:"held,omitempty"`
+	// Source stands for the address the copy came from (ruleListSource).
+	Source string `json:"source,omitempty"`
 }
 
 func (s *Service) ruleListBase(name string) string {
@@ -626,49 +630,38 @@ func writeFileSynced(f string, data []byte) error {
 	return err
 }
 
-// UpdateRuleLists downloads the named lists (all when empty). Like
-// UpdateRuleSets it reloads when a list gets its first copy or changes
-// format, when a set frozen for DNS policy changes, and when a core in the
-// Linker Helper runs on private copies that changed (staleSets).
+// UpdateRuleLists downloads the named lists (all when empty), with the
+// checks of UpdateRuleSets (fetchRuleSet). Like it, it reloads when a list
+// gets its first copy or changes format, when a set frozen for DNS policy
+// changes, and when a core in the Linker Helper runs on private copies that
+// changed (staleSets).
 func (s *Service) UpdateRuleLists(ctx context.Context, names []string) ([]api.RuleListUpdateResult, error) {
 	s.updMu.Lock()
 	defer s.updMu.Unlock()
 	s.mu.Lock()
-	var todo []profile.RuleSet
-	for _, rs := range s.prof.DownloadRuleSets() {
-		if len(names) == 0 || contains(names, rs.Name) {
-			todo = append(todo, rs)
-		}
-	}
+	todo := slices.DeleteFunc(s.ruleSetTargets(s.prof), func(t ruleSetTarget) bool {
+		return t.kind == "geoip" || t.kind == "geosite" || len(names) > 0 && !contains(names, t.key)
+	})
 	s.mu.Unlock()
 	if len(todo) == 0 && len(names) > 0 {
 		return nil, errorf(api.CodeNotFound, "`linker site list` shows rule lists", "no matching rule list")
 	}
 	results := make([]api.RuleListUpdateResult, 0, len(todo))
 	changed := map[string]bool{}
-	for _, rs := range todo {
-		res := api.RuleListUpdateResult{Name: rs.Name}
-		body, err := s.downloadAny(ctx, rs.URL)
-		var l *ruleset.List
-		if err == nil && profile.IsASNRuleSet(rs.Name) {
-			_, err = ruleset.ASNPrefixes(body)
-		}
+	for _, t := range todo {
+		res := api.RuleListUpdateResult{Name: t.key}
+		l, err := s.fetchRuleSet(ctx, t)
 		if err == nil {
-			l, err = ruleset.Convert(body)
-		}
-		if err == nil {
-			res.Changed, err = s.storeFetchedRuleList(rs.Name, l)
+			res.Changed, err = s.storeFetchedRuleList(t.key, l)
 			res.Kind, res.Rules, res.Skipped = l.Kind, l.Rules, l.Skipped
 		}
 		if err != nil {
-			res.Error = scrubURLs(ruleListError(err), rs.URL)
-			m := s.ruleListMeta(rs.Name)
-			m.Error, m.TriedAt = res.Error, time.Now().UTC()
-			s.saveRuleListMeta(rs.Name, m)
-			s.event("rules", "rule list %s: update failed: %s", rs.Name, res.Error)
+			res.Error = s.noteRuleListFailure(t, err)
+			s.event("rules", "rule list %s: update failed: %s", t.key, res.Error)
 		} else {
-			changed[rs.Name] = res.Changed
-			s.event("rules", "rule list %s updated: %d rules (%s)", rs.Name, l.Rules, l.Kind)
+			changed[t.key] = res.Changed
+			s.noteRuleListStored(t)
+			s.event("rules", "rule list %s updated: %d rules (%s)", t.key, l.Rules, l.Kind)
 		}
 		results = append(results, res)
 	}
@@ -740,7 +733,10 @@ func (s *Service) AddRuleList(ctx context.Context, req api.RuleListAdd) (api.Cha
 	if err != nil {
 		return api.Change{}, reason(errorf(api.CodeUnavailable, "check the address, or turn Linker on so it can download through a line", "download: %s", shortError(err)), api.ReasonRuleListFetch)
 	}
-	l, err := ruleset.Convert(body)
+	l, err := convertRuleList(u, body)
+	if err == nil {
+		err = checkRuleList("", nil, "", body, l) // no copy to compare with yet
+	}
 	if err != nil {
 		return api.Change{}, errorf(api.CodeInvalid, "Linker reads Surge lists, Clash rule-providers and sing-box rule sets", "%v", err)
 	}
@@ -788,6 +784,7 @@ func (s *Service) AddRuleList(ctx context.Context, req api.RuleListAdd) (api.Cha
 		if _, err := s.storeRuleList(name, compactRuleList(name, l)); err != nil {
 			return api.Change{}, errorf(api.CodeInternal, "", "%v", err)
 		}
+		s.noteRuleListSource(name, u)
 	}
 	ch, err := s.apply(p, req.DryRun, sm)
 	if err == nil && ch.Applied {

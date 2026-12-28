@@ -750,6 +750,7 @@ func New(cfg Config) (*Service, error) {
 	}
 	s.prof = p
 	s.compactStoredRuleSets(p)
+	s.noteStoredRuleListSources(p)
 	s.gatewayOn.Store(p.GatewayOn())
 	s.rev = revision(p)
 	if b, err := os.ReadFile(s.statePath()); err == nil {

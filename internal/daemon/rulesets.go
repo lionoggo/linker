@@ -272,12 +272,10 @@ func (s *Service) updateRuleSets(ctx context.Context, names []string, dry, expli
 			if fi, serr := os.Stat(ruleListFile(s.ruleListBase(t.key), l.Format)); serr == nil {
 				item.Bytes = fi.Size()
 			}
+			s.noteRuleListStored(t)
 			s.event("rules", "rule set %s updated (%s)", t.name, l.Kind)
 		} else {
-			item.Error = scrubURLs(ruleListError(err), t.url)
-			m := s.ruleListMeta(t.key)
-			m.Error, m.TriedAt = item.Error, time.Now().UTC()
-			s.saveRuleListMeta(t.key, m)
+			item.Error = s.noteRuleListFailure(t, err)
 			s.event("rules", "rule set %s: update failed, the copy from before is kept: %s", t.name, item.Error)
 		}
 		out.Results = append(out.Results, item)
@@ -425,8 +423,10 @@ func (s *Service) staleSets(files map[string]compile.LocalRuleSet) map[string]bo
 }
 
 // fetchRuleSet downloads t and checks it before anything is replaced: not
-// larger than maxRuleSetBytes, a list Linker can read, and for the geo
-// data a whole sing-box binary rule set.
+// larger than maxRuleSetBytes, a list Linker can read, for the geo data a
+// whole sing-box binary rule set, and for a rule list contents that look
+// like that list (checkRuleListUpdate). A rule list comes back in the form
+// it is stored in.
 func (s *Service) fetchRuleSet(ctx context.Context, t ruleSetTarget) (*ruleset.List, error) {
 	body, err := s.downloadAny(ctx, t.url)
 	if err != nil {
@@ -440,12 +440,18 @@ func (s *Service) fetchRuleSet(ctx context.Context, t ruleSetTarget) (*ruleset.L
 			return nil, err
 		}
 	}
-	l, err := ruleset.Convert(body)
+	l, err := convertRuleList(t.url, body)
 	if err != nil {
 		return nil, err
 	}
 	if (t.kind == "geoip" || t.kind == "geosite") && l.Kind != "sing-box binary" {
 		return nil, fmt.Errorf("not a sing-box binary rule set (%s)", l.Kind)
+	}
+	if t.kind == "list" {
+		l = compactRuleList(t.key, l)
+		if err := s.checkRuleListUpdate(t, body, l); err != nil {
+			return nil, err
+		}
 	}
 	return l, nil
 }
@@ -488,7 +494,9 @@ func ruleSetDisplayName(key string) string {
 // dueRuleSets are the rule sets to download now: never downloaded, or
 // older than their interval. A failed try waits ten minutes, or one
 // minute for a set Linker has no copy of yet (its rules match nothing
-// meanwhile; once a line works the next try goes through it).
+// meanwhile; once a line works the next try goes through it). A rule list
+// whose update was held back waits for its interval: the address answered,
+// and will most likely answer the same.
 func (s *Service) dueRuleSets() []string {
 	s.mu.Lock()
 	all := s.ruleSetTargets(s.prof)
@@ -500,6 +508,8 @@ func (s *Service) dueRuleSets() []string {
 		wait := 10 * time.Minute
 		if m.Format == "" {
 			wait = time.Minute
+		} else if m.Held != "" {
+			wait = t.every()
 		}
 		if m.Error != "" && now.Sub(m.TriedAt) < wait {
 			continue
@@ -642,6 +652,10 @@ func ruleListError(err error) string {
 	var rejected *dnsRuleListRejected
 	if errors.As(err, &rejected) {
 		return rejected.msg
+	}
+	var held *ruleListHeld
+	if errors.As(err, &held) {
+		return held.msg
 	}
 	return shortError(err)
 }
