@@ -7,7 +7,7 @@ import (
 )
 
 // A dial ends with its request and with the box; a connection made is left
-// alone when the box goes.
+// alone when they end.
 func TestTiedDialEndsWithTheRequestOrTheBox(t *testing.T) {
 	block := func(ctx context.Context) (net.Conn, error) {
 		<-ctx.Done()
@@ -27,16 +27,18 @@ func TestTiedDialEndsWithTheRequestOrTheBox(t *testing.T) {
 		endRequest()
 		endBox()
 	}
+	request, endRequest := context.WithCancel(context.Background())
 	box, endBox := context.WithCancel(context.Background())
 	var dialed context.Context
-	if _, err := tiedDial(context.Background(), box, func(ctx context.Context) (net.Conn, error) {
+	if _, err := tiedDial(request, box, func(ctx context.Context) (net.Conn, error) {
 		dialed = ctx
 		return nil, nil
 	}); err != nil {
 		t.Fatal(err)
 	}
+	endRequest()
 	endBox()
 	if dialed.Err() != nil {
-		t.Fatal("the box ending canceled a dial that had succeeded")
+		t.Fatal("ending the request and the box canceled a dial that had succeeded")
 	}
 }

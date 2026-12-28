@@ -63,12 +63,15 @@ func (c *Core) get(ctx context.Context, outbound, url string) (*http.Response, e
 // tiedDial dials with a context that ends with the request or with the box,
 // until the connection is there. Without it a dial outlives both: closing a
 // WireGuard box then waits for connections opened on its closed tunnel, two
-// minutes each.
+// minutes each. The context of a dial that succeeded is never canceled:
+// some outbounds keep a session on it that other connections share.
 func tiedDial(request, box context.Context, dial func(context.Context) (net.Conn, error)) (net.Conn, error) {
-	ctx, cancel := context.WithCancel(request)
-	stop := context.AfterFunc(box, cancel)
+	ctx, cancel := context.WithCancel(context.WithoutCancel(request))
+	stopRequest := context.AfterFunc(request, cancel)
+	stopBox := context.AfterFunc(box, cancel)
 	conn, err := dial(ctx)
-	stop()
+	stopRequest()
+	stopBox()
 	if err != nil {
 		cancel()
 	}
