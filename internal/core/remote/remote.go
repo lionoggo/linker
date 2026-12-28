@@ -435,6 +435,7 @@ func Handler(c core.Core) http.Handler {
 		return struct{}{}, t.TailnetLogout(r.Context())
 	})
 	tailnetHandlers(mux, h, dec, c)
+	ruleSetHandler(mux, c)
 	// Read-only: how the direct DNS server's first server answers.
 	h("/dns-health", func(r *http.Request) (any, error) {
 		d, ok := c.(core.DNSHealthReporter)
@@ -479,6 +480,8 @@ func Dial(socket string) *Client {
 			return dialEndpoint(ctx, socket)
 		},
 		MaxIdleConns: 4,
+		// Only for UpdateRuleSet, which asks before it sends the contents.
+		ExpectContinueTimeout: 2 * time.Second,
 	}
 	return &Client{socket: socket, hc: &http.Client{Transport: tr}}
 }
@@ -598,7 +601,7 @@ func (c *Client) StatusContext(ctx context.Context, name, version string) (core.
 	}
 	compatible := compatibleInfo(i, name, version)
 	return core.HelperStatus{Compatible: compatible, Outdated: !compatible || i.Revision != helperrev.Revision,
-		Revision: i.Revision, Linker: i.Linker}, nil
+		Revision: i.Revision, Linker: i.Linker, Features: i.Features}, nil
 }
 
 func compatibleInfo(i infoResp, name, version string) bool {
@@ -873,9 +876,12 @@ const (
 func wireError(err error) errResp {
 	out := errResp{Error: err.Error()}
 	var pe *core.PeerError
+	var re *core.RuleSetError
 	switch {
 	case errors.As(err, &pe):
 		out.Code, out.Peer = pe.Code, pe.Peer
+	case errors.As(err, &re):
+		out.Code = re.Code
 	case errors.Is(err, core.ErrNoTailnet):
 		out.Code = codeNoTailnet
 	case errors.Is(err, core.ErrTailnetUnsupported):
@@ -896,6 +902,9 @@ func (e errResp) err() error {
 		return core.ErrTailnetUnsupported
 	case codeNotRunning:
 		return core.ErrNotRunning
+	}
+	if core.RuleSetErrorCode(e.Code) {
+		return &core.RuleSetError{Code: e.Code, Detail: e.Error}
 	}
 	return errors.New(e.Error)
 }

@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"errors"
 	"io"
 )
 
@@ -22,6 +23,10 @@ type RuleSetUpdater interface {
 	// nothing was replaced.
 	UpdateRuleSet(ctx context.Context, tag, format string, size int64, body io.Reader) error
 }
+
+// ErrRuleSetUpdateUnsupported: the core, or the Linker Helper it runs in,
+// has no UpdateRuleSet.
+var ErrRuleSetUpdateUnsupported = errors.New("this Linker Helper is older than Linker and cannot replace a running rule set")
 
 // Codes of a RuleSetError.
 const (

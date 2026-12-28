@@ -21,4 +21,6 @@ type HelperStatus struct {
 	Revision string
 	// Linker is the release the Helper comes from, "" when it does not say.
 	Linker string
+	// Features are what the Helper can do (HelperFeatures).
+	Features []string
 }

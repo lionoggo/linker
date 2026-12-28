@@ -30,18 +30,19 @@ func TestServeRefusesOtherUsers(t *testing.T) {
 	}
 	py := `import socket,sys
 s=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM); s.connect(sys.argv[1])
-s.sendall(b"POST /info HTTP/1.1\r\nHost: h\r\nContent-Length: 2\r\n\r\n{}")
+s.sendall(b"POST "+sys.argv[2].encode()+b" HTTP/1.1\r\nHost: h\r\nContent-Length: 2\r\n\r\n{}")
 s.settimeout(3)
 try:
     d=s.recv(100)
 except Exception:
     d=b""
-sys.exit(0 if d.startswith(b"HTTP/1.1 200") else 3)`
-	cmd := exec.Command("python3", "-c", py, sock)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: 65534, Gid: 65534}}
-	err := cmd.Run()
-	if err == nil {
-		t.Fatal("uid 65534 got an answer from a helper owned by uid 4242")
+sys.exit(0 if d.startswith(b"HTTP/1.1") else 3)`
+	for _, path := range []string{"/info", "/ruleset/update?tag=a&format=binary"} {
+		cmd := exec.Command("python3", "-c", py, sock, path)
+		cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: 65534, Gid: 65534}}
+		if err := cmd.Run(); err == nil {
+			t.Fatalf("%s: uid 65534 got an answer from a helper owned by uid 4242", path)
+		}
 	}
 	// Root (the test itself) is allowed.
 	if !remote.Dial(sock).Running() && remote.Dial(sock).Ping(context.Background()) != nil {

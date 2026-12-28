@@ -11,12 +11,16 @@ import (
 	"strings"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/chenhg5/linker/internal/core"
 )
 
 const (
 	maxInputFiles      = 64
-	maxInputBytes      = 32 << 20
-	maxTotalInputBytes = 128 << 20
+	maxInputBytes      = core.MaxInputBytes
+	maxTotalInputBytes = core.MaxTotalInputBytes
+	// inputsPrefix starts the names of the folders with private copies.
+	inputsPrefix = "config-inputs-"
 )
 
 // A directory capability, not a previously checked pathname. Every child is
@@ -166,7 +170,9 @@ func validateInputPath(path, home string) (string, error) {
 	return path, nil
 }
 
-func privateInputDirectory(dir string) (string, error) {
+// inputStorage is dir without symbolic links, once it and its ancestors are
+// found to be the Helper's alone to change.
+func inputStorage(dir string) (string, error) {
 	if !filepath.IsAbs(dir) {
 		return "", errors.New("helper input storage must be absolute")
 	}
@@ -186,77 +192,141 @@ func privateInputDirectory(dir string) (string, error) {
 	if st.Uid != uint32(os.Geteuid()) || st.Mode&0022 != 0 {
 		return "", errors.New("helper input storage must be helper-owned and not writable by other users")
 	}
-	return os.MkdirTemp(real, "config-inputs-")
+	return real, nil
+}
+
+func privateInputDirectory(dir string) (string, error) {
+	real, err := inputStorage(dir)
+	if err != nil {
+		return "", err
+	}
+	return os.MkdirTemp(real, inputsPrefix)
+}
+
+// removeLeftInputs removes the private copies of a Helper that was killed.
+// Only this Helper may be using dir: call it once the socket is taken.
+func removeLeftInputs(dir string) error {
+	real, err := inputStorage(dir)
+	if err != nil {
+		return err
+	}
+	entries, err := os.ReadDir(real)
+	if err != nil {
+		return err
+	}
+	var result error
+	for _, e := range entries {
+		// IsDir is false for a symbolic link.
+		if e.IsDir() && strings.HasPrefix(e.Name(), inputsPrefix) {
+			result = errors.Join(result, os.RemoveAll(filepath.Join(real, e.Name())))
+		}
+	}
+	return result
+}
+
+// inputCopies makes the private copies of one config's files.
+type inputCopies struct {
+	home, dir  string
+	owner      int
+	h          *inputHome
+	generation string // their folder, made for the first one
+	n          int
+	total      int64
+}
+
+// add copies path. A rule set's copy gets a folder of its own, since the
+// core watches the whole folder a rule set lies in. Names are numbers: tags
+// come from the names people give their lists.
+func (c *inputCopies) add(path string, ruleSet bool) (dest string, size int64, err error) {
+	if c.n >= maxInputFiles {
+		return "", 0, errors.New("too many helper input files")
+	}
+	if c.h == nil {
+		if c.h, err = openInputHome(c.home, c.owner); err != nil {
+			return "", 0, err
+		}
+	}
+	src, err := c.h.open(path)
+	if err != nil {
+		return "", 0, err
+	}
+	defer src.Close()
+	st, err := src.Stat()
+	if err != nil {
+		return "", 0, err
+	}
+	if st.Size() > maxInputBytes {
+		return "", 0, errors.New("helper input file size limit exceeded")
+	}
+	if c.generation == "" {
+		if c.generation, err = privateInputDirectory(c.dir); err != nil {
+			return "", 0, err
+		}
+	}
+	folder := c.generation
+	if ruleSet {
+		folder = filepath.Join(folder, "rs", fmt.Sprint(c.n))
+		if err := os.MkdirAll(folder, 0700); err != nil {
+			return "", 0, err
+		}
+	}
+	// Preserve extensions because a local rule set may infer its format.
+	dest = filepath.Join(folder, fmt.Sprintf("%d%s", c.n, filepath.Ext(path)))
+	out, err := os.OpenFile(dest, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return "", 0, err
+	}
+	size, copyErr := io.Copy(out, io.LimitReader(src, maxInputBytes+1))
+	if err := errors.Join(copyErr, out.Close()); err != nil {
+		return "", 0, err
+	}
+	c.total += size
+	if size > maxInputBytes || c.total > maxTotalInputBytes {
+		return "", 0, errors.New("helper input file size limit exceeded")
+	}
+	c.n++
+	return dest, size, nil
 }
 
 func prepareConfig(config []byte, home, dir string, owner int) (result preparedConfig, err error) {
-	var h *inputHome
-	var generation string
-	var total int64
+	copies := &inputCopies{home: home, dir: dir, owner: owner}
 	files := make(map[string]string)
+	sets := make(map[string]*ruleSetCopy)
 	defer func() {
-		if h != nil {
-			unix.Close(h.fd)
+		if copies.h != nil {
+			unix.Close(copies.h.fd)
 		}
-		if err != nil && generation != "" {
-			_ = os.RemoveAll(generation)
+		if err != nil && copies.generation != "" {
+			_ = os.RemoveAll(copies.generation)
 		}
 	}()
-	result.data, err = sanitizeConfig(config, dir, owner, func(path string) (string, error) {
+	result.data, err = sanitizeConfigSets(config, dir, owner, func(path string) (string, error) {
 		if path == "" {
 			return path, nil
 		}
 		if copy, ok := files[path]; ok {
 			return copy, nil
 		}
-		if len(files) >= maxInputFiles {
-			return "", errors.New("too many helper input files")
-		}
-		if h == nil {
-			var err error
-			h, err = openInputHome(home, owner)
-			if err != nil {
-				return "", err
-			}
-		}
-		src, err := h.open(path)
+		dest, _, err := copies.add(path, false)
 		if err != nil {
 			return "", err
-		}
-		defer src.Close()
-		st, err := src.Stat()
-		if err != nil {
-			return "", err
-		}
-		if st.Size() > maxInputBytes {
-			return "", errors.New("helper input file size limit exceeded")
-		}
-		if generation == "" {
-			generation, err = privateInputDirectory(dir)
-			if err != nil {
-				return "", err
-			}
-		}
-		// Preserve extensions because a local rule set may infer its format.
-		dest := filepath.Join(generation, fmt.Sprintf("%d%s", len(files), filepath.Ext(path)))
-		out, err := os.OpenFile(dest, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
-		if err != nil {
-			return "", err
-		}
-		n, copyErr := io.Copy(out, io.LimitReader(src, maxInputBytes+1))
-		closeErr := out.Close()
-		if err := errors.Join(copyErr, closeErr); err != nil {
-			return "", err
-		}
-		total += n
-		if n > maxInputBytes || total > maxTotalInputBytes {
-			return "", errors.New("helper input file size limit exceeded")
 		}
 		files[path] = dest
 		return dest, nil
+	}, func(tag, format, path string) (string, error) {
+		// Never shared, not even with a certificate read from the same
+		// file: UpdateRuleSet replaces this copy and nothing else.
+		dest, size, err := copies.add(path, true)
+		if err != nil {
+			return "", err
+		}
+		sets[tag] = &ruleSetCopy{path: dest, format: format, size: size, updating: make(chan struct{}, 1)}
+		return dest, nil
 	})
-	if err == nil && generation != "" {
+	if err == nil && copies.generation != "" {
+		generation := copies.generation
 		result.release = func() error { return os.RemoveAll(generation) }
+		result.sets, result.total = sets, copies.total
 	}
 	return result, err
 }

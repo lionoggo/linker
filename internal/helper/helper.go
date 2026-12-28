@@ -11,6 +11,8 @@
 //     only, and any file the config names (rule sets, certificates, keys)
 //     must lie inside the owner's home folder, so the helper cannot be used
 //     to read or write other files as root.
+//   - new contents for a running rule set come as bytes, never as a path: they
+//     replace the helper's own copy of that file, within the same size limits.
 package helper
 
 import (
@@ -92,6 +94,10 @@ func Serve(ctx context.Context, o Options) error {
 	}
 	defer cleanup()
 	defer ln.Close()
+	// Private copies of a config's files, left by a helper that was killed.
+	if err := removeLeftInputs(o.Dir); err != nil {
+		log.Printf("linker helper: removing leftover inputs: %v", err)
+	}
 	// Routing rules left by a helper that was killed (Linux; the interface
 	// and its routes went with it, its policy rules did not).
 	if err := cleanupRoutes(o.Dir); err != nil {
@@ -192,6 +198,14 @@ type filtered struct {
 	own *ownDNS
 	// dnsRestore is an isolated test seam; production uses the DNS journal.
 	dnsRestore func() error
+	// sets are the running core's rule-set copies by tag, which
+	// UpdateRuleSet replaces, and inputBytes the size of all its copies.
+	sets       map[string]*ruleSetCopy
+	inputBytes int64
+	// receiving bounds the updates that hold a file not yet in place.
+	receiving chan struct{}
+	// flushTimer flushes the DNS cache after a batch of updates.
+	flushTimer *time.Timer
 }
 
 func (f *filtered) SupportsNamedDNS() bool {
@@ -420,6 +434,7 @@ func (f *filtered) start(ctx context.Context, config []byte, st *core.TailnetSta
 	if err := f.releaseInputs(); err != nil {
 		log.Printf("linker helper: input cleanup: %v", err)
 	}
+	f.sets, f.inputBytes = p.sets, p.total
 	if p.release != nil {
 		f.inputs = append(f.inputs, p.release)
 		p.release = nil
@@ -525,8 +540,12 @@ func hasNamedDNSTransport(config []byte) bool {
 	return false
 }
 
-// Failed removals remain queued for a later Stop/reload rather than orphaned.
+// releaseInputs removes the private copies of a core that is gone; nothing
+// updates them, or flushes DNS for them, any more. Failed removals remain
+// queued for a later Stop/reload rather than orphaned.
 func (f *filtered) releaseInputs() error {
+	f.sets, f.inputBytes = nil, 0
+	f.cancelFlushLocked()
 	var pending []func() error
 	var result error
 	for _, release := range f.inputs {
@@ -698,6 +717,7 @@ var (
 	_ core.History           = (*filtered)(nil)
 	_ core.DNSResolver       = (*filtered)(nil)
 	_ core.DNSHealthReporter = (*filtered)(nil)
+	_ core.RuleSetUpdater    = (*filtered)(nil)
 	_ core.LogSource         = (*filtered)(nil)
 	_ core.LogLeveler        = (*filtered)(nil)
 )
@@ -712,6 +732,12 @@ func Sanitize(config []byte, home, dir string) ([]byte, error) {
 }
 
 func sanitizeConfig(config []byte, dir string, owner int, input func(string) (string, error)) ([]byte, error) {
+	return sanitizeConfigSets(config, dir, owner, input, func(_, _, path string) (string, error) { return input(path) })
+}
+
+// sanitizeConfigSets is sanitizeConfig with a callback of its own for the
+// file of a local rule set with one tag.
+func sanitizeConfigSets(config []byte, dir string, owner int, input func(string) (string, error), ruleSet func(tag, format, path string) (string, error)) ([]byte, error) {
 	var cfg map[string]any
 	if err := json.Unmarshal(config, &cfg); err != nil {
 		return nil, fmt.Errorf("config: %w", err)
@@ -806,7 +832,14 @@ func sanitizeConfig(config []byte, dir string, owner int, input func(string) (st
 					if !ok {
 						return nil, errors.New("local rule-set path must be a string")
 					}
-					path, err := input(p)
+					var path string
+					var err error
+					if tag := ruleSetTag(m["tag"]); tag != "" && p != "" {
+						format, _ := m["format"].(string)
+						path, err = ruleSet(tag, format, p)
+					} else {
+						path, err = input(p)
+					}
 					if err != nil {
 						return nil, err
 					}
@@ -853,6 +886,16 @@ func sanitizeConfig(config []byte, dir string, owner int, input func(string) (st
 	// take the direct resolver, like the endpoint's control-plane lookups.
 	injectOwnDNSRule(cfg, ownPaths())
 	return json.Marshal(cfg)
+}
+
+// ruleSetTag is the tag of a rule set in a config, which may also list it;
+// "" when it is not just one.
+func ruleSetTag(v any) string {
+	if list, ok := v.([]any); ok && len(list) == 1 {
+		v = list[0]
+	}
+	tag, _ := v.(string)
+	return tag
 }
 
 // routeRange is the routing table and first rule priority a helper keeping

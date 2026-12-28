@@ -103,8 +103,12 @@ const FeatureXHTTP = "xhttp"
 // server's certificate.
 const FeatureCertificatePin = "certificate_sha256"
 
+// FeatureRuleSetUpdate: the Helper takes new contents for a rule set while
+// its core runs (RuleSetUpdater).
+const FeatureRuleSetUpdate = "ruleset_update"
+
 // HelperFeatures are the features of this build's Helper.
-var HelperFeatures = append([]string{FeatureLimits, FeatureDeviceMAC, FeatureUnboundDial, FeatureSystemDNS, FeatureCertificatePin}, xhttpFeature...)
+var HelperFeatures = append([]string{FeatureLimits, FeatureDeviceMAC, FeatureUnboundDial, FeatureSystemDNS, FeatureCertificatePin, FeatureRuleSetUpdate}, xhttpFeature...)
 
 // Limit is a listener's speed limit in bytes per second, each direction
 // shared by all its connections (TCP and UDP); 0 is none. Down is toward
