@@ -34,25 +34,25 @@ extension Color {
 /// The neutral base, as the desktop's CSS variables (--bg, --panel, ...).
 enum Palette {
     /// The page behind cards and lists (--bg).
-    static let bg = Color(light: RGB(246, 246, 247), dark: RGB(10, 10, 11))
+    static let bg = Color(light: RGB(255, 255, 255), dark: RGB(26, 26, 28))
     /// Cards, list rows, sheets (--panel).
-    static let panel = Color(light: RGB(255, 255, 255), dark: RGB(22, 22, 24))
+    static let panel = Color(light: RGB(255, 255, 255), dark: RGB(26, 26, 28))
     /// A recessed surface: the segmented control's track, idle chips (--sidebar).
-    static let inset = Color(light: RGB(239, 239, 241), dark: RGB(15, 15, 17))
+    static let inset = Color(light: RGB(238, 238, 240), dark: RGB(17, 17, 19))
     /// Hairlines and card borders (--line).
-    static let line = Color(light: RGB(226, 226, 230), dark: RGB(40, 40, 44))
+    static let line = Color(light: RGB(229, 229, 233), dark: RGB(50, 50, 55))
     /// Text (--fg).
     static let fg = Color(light: RGB(18, 18, 20), dark: RGB(236, 236, 238))
     /// Secondary text (--muted).
-    static let muted = Color(light: RGB(113, 113, 122), dark: RGB(142, 142, 150))
+    static let muted = Color(light: RGB(92, 92, 100), dark: RGB(164, 164, 172))
     /// A neutral highlight, used at low opacity (--soft).
     static let soft = Color(light: RGB(161, 161, 170), dark: RGB(90, 90, 98))
     /// Fast, connected, working (--good).
-    static let good = Color(light: RGB(92, 150, 112), dark: RGB(132, 186, 150))
+    static let good = Color(light: RGB(45, 112, 73), dark: RGB(132, 186, 150))
     /// Slower, expiring, on a backup (--warn).
-    static let warn = Color(light: RGB(190, 146, 80), dark: RGB(218, 182, 118))
+    static let warn = Color(light: RGB(135, 91, 18), dark: RGB(218, 182, 118))
     /// Down, failed, an error (--bad).
-    static let bad = Color(light: RGB(192, 98, 88), dark: RGB(222, 136, 124))
+    static let bad = Color(light: RGB(166, 62, 52), dark: RGB(222, 136, 124))
 }
 
 /// The accent colour, chosen in Linker's settings (status.accent) and shared

@@ -99,8 +99,8 @@ data class LinkerColors(
             LinkerColors(
                 dark = true,
                 accentChoice = accent,
-                bg = Color(10, 10, 11), panel = Color(22, 22, 24), sidebar = Color(15, 15, 17), line = Color(40, 40, 44),
-                fg = DarkFg, muted = Color(142, 142, 150), soft = Color(90, 90, 98),
+                bg = Color(26, 26, 28), panel = Color(26, 26, 28), sidebar = Color(17, 17, 19), line = Color(50, 50, 55),
+                fg = DarkFg, muted = Color(164, 164, 172), soft = Color(90, 90, 98),
                 good = Color(132, 186, 150), warn = Color(218, 182, 118), bad = Color(222, 136, 124),
                 accent = accent.dark, accent2 = accent.dark2, accentInk = accent.dark,
             )
@@ -108,9 +108,9 @@ data class LinkerColors(
             LinkerColors(
                 dark = false,
                 accentChoice = accent,
-                bg = Color(246, 246, 247), panel = Color.White, sidebar = Color(239, 239, 241), line = Color(226, 226, 230),
-                fg = LightFg, muted = Color(113, 113, 122), soft = Color(161, 161, 170),
-                good = Color(92, 150, 112), warn = Color(190, 146, 80), bad = Color(192, 98, 88),
+                bg = Color.White, panel = Color.White, sidebar = Color(238, 238, 240), line = Color(229, 229, 233),
+                fg = LightFg, muted = Color(92, 92, 100), soft = Color(161, 161, 170),
+                good = Color(45, 112, 73), warn = Color(135, 91, 18), bad = Color(166, 62, 52),
                 accent = accent.light, accent2 = accent.light2, accentInk = accent.light2,
             )
         }
@@ -205,7 +205,7 @@ val linkerColors: LinkerColors
 /** Latency colours: good, warn, bad. */
 data class Tones(val good: Color, val warn: Color, val bad: Color)
 
-val LocalTones = staticCompositionLocalOf { Tones(Color(92, 150, 112), Color(190, 146, 80), Color(192, 98, 88)) }
+val LocalTones = staticCompositionLocalOf { Tones(Color(45, 112, 73), Color(135, 91, 18), Color(166, 62, 52)) }
 
 /** Light, dark or the system's: a choice of this phone, as each desktop window keeps its own. */
 enum class ThemeMode(val id: String) {
