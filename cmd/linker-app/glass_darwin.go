@@ -92,10 +92,13 @@ static NSView *linkerBackdrop(NSRect all) {
 		content.titlePosition = NSNoTitle;
 		content.fillColor = linkerPageColour();
 		content.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
-		NSGlassEffectView *glass = [[[NSGlassEffectView alloc]
+		// NSGlassEffectView by name: an SDK before macOS 26 (CI's) does not
+		// declare it. Its style is NSGlassEffectViewStyleRegular unless set.
+		NSView *glass = [[[NSClassFromString(@"NSGlassEffectView") alloc]
 			initWithFrame:NSMakeRect(0, 0, linkerSidebarWidth, all.size.height)] autorelease];
-		glass.style = NSGlassEffectViewStyleRegular;
-		glass.cornerRadius = 0;
+		if (glass == nil)
+			return nil;
+		[glass setValue:@0 forKey:@"cornerRadius"];
 		glass.autoresizingMask = NSViewHeightSizable;
 		[back addSubview:content];
 		[back addSubview:glass];
