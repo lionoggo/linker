@@ -304,7 +304,9 @@ it, usually within 0.2 seconds, without touching open connections.
   Linker restarts the core once, as it does for a list's first copy, a list
   that a named DNS policy uses, or a rule that changed. `reload_reason` in
   [`POST /v1/rulesets/update`](api.md) and the events say why. Geo data from a
-  background update never restarts the core: it waits for the next reload.
+  background update never restarts the core: what the core cannot take waits
+  for the next reload, and after a helper that did not answer the next update
+  tries again.
 - The system's DNS cache is flushed once after a batch of updates.
 - A helper from before this keeps working: Linker restarts the core for a
   changed list, and new geo data waits for the next reload. `linker ruleset

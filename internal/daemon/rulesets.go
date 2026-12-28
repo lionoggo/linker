@@ -35,7 +35,7 @@ import (
 // Linker hands the Helper the new contents (deliverRuleSets). When that
 // fails, or the Helper is too old to take them, a rule list with new
 // contents reloads the core (#361), while geo data waits for the next
-// reload unless someone asked for the update. A set
+// reload or update (deliverGeoSets) unless someone asked for this one. A set
 // Linker has no copy of yet is an empty stand-in, so the core starts at
 // once whatever the network; Linker fetches it in the background (directly,
 // then through its own proxy) and its first copy reloads the core one time.
@@ -545,30 +545,43 @@ func deliveriesEnd(err error) bool {
 }
 
 // deliverGeoSets hands over geo data that a background update brought. It
-// never restarts the core: what the core did not load waits for its next
-// start, with one event, and the same contents are not tried again until
-// then unless someone asks for an update. Callers hold s.mu.
+// never restarts the core. Contents it cannot take wait for its next start
+// and are not tried again until then, unless someone asks for an update.
+// After trouble with the Helper or its core (deliveriesEnd), which says
+// nothing about the contents, the next update tries again. Callers hold s.mu.
 func (s *Service) deliverGeoSets(ctx context.Context, u core.RuleSetUpdater, sets []*ruleSetDelivery) {
-	if s.deliverRuleSets(ctx, u, sets, false) == nil {
+	err := s.deliverRuleSets(ctx, u, sets, false)
+	if err == nil {
 		return
 	}
-	var left, why []string
+	var refused, why, later []string
+	var trouble error
 	for _, d := range sets {
-		if d.loaded {
-			continue
-		}
-		left = append(left, d.name)
-		if d.err != nil {
+		switch {
+		case d.loaded:
+		case d.err != nil && !deliveriesEnd(d.err):
+			refused = append(refused, d.name)
 			why = append(why, fmt.Sprintf("%s: %v", d.name, d.err))
-		}
-		if d.tried != nil {
 			if s.geoTried == nil {
 				s.geoTried = map[string]os.FileInfo{}
 			}
 			s.geoTried[d.path] = d.tried
+		default:
+			later = append(later, d.name)
+			if trouble == nil && d.err != nil {
+				trouble = fmt.Errorf("%s: %w", d.name, d.err)
+			}
 		}
 	}
-	s.event("rules", "the running core keeps the previous contents of %s until it starts again: %s", strings.Join(left, ", "), strings.Join(why, "; "))
+	if len(refused) > 0 {
+		s.event("rules", "the running core keeps the previous contents of %s until it starts again: %s", strings.Join(refused, ", "), strings.Join(why, "; "))
+	}
+	if len(later) > 0 {
+		if trouble == nil { // out of time before their turn
+			trouble = err
+		}
+		s.event("rules", "the running core keeps the previous contents of %s until the next update tries again: %v", strings.Join(later, ", "), trouble)
+	}
 }
 
 // deliverRuleSet hands over one rule set and returns the file it read,

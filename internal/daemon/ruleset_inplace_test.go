@@ -429,10 +429,11 @@ func TestGeoDataFollowsTheRestart(t *testing.T) {
 }
 
 // A core that does not confirm, or a Helper that does not answer, gets no
-// more geo data; what was not its turn is tried next time.
+// more geo data for now. That is no verdict on the contents: the next update
+// tries all of them again.
 func TestGeoDataStopsAtAHelperInTrouble(t *testing.T) {
 	names := []string{"geoip-de", "geoip-fr", "geoip-gb", "geoip-it", "geoip-jp", "geoip-kr", "geoip-nl", "geoip-se", "geoip-us"}
-	for _, cause := range []error{&core.RuleSetError{Code: core.RuleSetUnconfirmed, Detail: "no reload"}, errors.New("connection refused")} {
+	for _, cause := range []error{&core.RuleSetError{Code: core.RuleSetUnconfirmed, Detail: "no reload"}, core.ErrNotRunning, errors.New("connection refused")} {
 		r := newInPlaceRig(t, names...)
 		all := make(chan struct{})
 		var n atomic.Int32
@@ -443,25 +444,67 @@ func TestGeoDataStopsAtAHelperInTrouble(t *testing.T) {
 			<-all
 			return cause
 		}
-		for _, name := range names {
+		var every []string
+		for _, name := range append([]string{"geoip-cn"}, names...) {
 			r.serve(name, "v2")
+			every = append(every, name+" binary")
 		}
-		r.serve("geoip-cn", "v2")
 		if _, err := r.updateRuleSets(t.Context(), nil, false, false); err != nil {
 			t.Fatal(err)
 		}
-		tried := slices.Clone(r.h.got)
-		if len(tried) != ruleSetDeliveries || len(r.ruleEvents()) != 1 {
-			t.Fatalf("%v: %d deliveries, events %q", cause, len(tried), r.ruleEvents())
+		if ev := r.ruleEvents(); len(r.h.got) != ruleSetDeliveries || len(ev) != 1 || !strings.Contains(ev[0], "until the next update") || !strings.Contains(ev[0], cause.Error()) {
+			t.Fatalf("%v: %d deliveries, events %q", cause, len(r.h.got), ev)
 		}
 		r.h.update = nil
-		var rest []string
-		for _, name := range append([]string{"geoip-cn"}, names...) {
-			if !slices.Contains(tried, name+" binary") {
-				rest = append(rest, name+" binary")
+		r.update("the next update", false, 0, every...)
+		r.update("all loaded", false, 0)
+	}
+}
+
+// Running out of time is such trouble too.
+func TestGeoDataIsTriedAgainAfterATimeout(t *testing.T) {
+	old := ruleSetDeliveryTimeout
+	t.Cleanup(func() { ruleSetDeliveryTimeout = old })
+	r := newInPlaceRig(t)
+	ruleSetDeliveryTimeout = 100 * time.Millisecond
+	r.h.update = func(ctx context.Context, _, _ string) error { <-ctx.Done(); return ctx.Err() }
+	r.serve("geoip-cn", "v2")
+	r.update("a Helper that hangs", false, 0, "geoip-cn binary")
+	if ev := r.ruleEvents(); len(ev) != 1 || !strings.Contains(ev[0], "longer than") {
+		t.Fatalf("events %q", ev)
+	}
+	ruleSetDeliveryTimeout = old
+	r.h.update = nil
+	r.update("the next update", false, 0, "geoip-cn binary")
+}
+
+// What the core cannot take is remembered, also when the Helper fails for
+// another set in the same update.
+func TestRefusedGeoDataIsNotTriedAgain(t *testing.T) {
+	for _, code := range []string{core.RuleSetUnknown, core.RuleSetFixed, core.RuleSetRefused, core.RuleSetTooLarge} {
+		r := newInPlaceRig(t, "geoip-us")
+		both := make(chan struct{})
+		var n atomic.Int32
+		r.h.update = func(_ context.Context, tag, _ string) error {
+			if n.Add(1) == 2 {
+				close(both)
 			}
+			<-both
+			if tag == "geoip-us" {
+				return &core.RuleSetError{Code: code, Detail: "why " + code}
+			}
+			return errors.New("connection reset")
 		}
-		r.update("the others", false, 0, rest...)
+		r.serve("geoip-cn", "v2")
+		r.serve("geoip-us", "v2")
+		r.update("both fail", false, 0, "geoip-cn binary", "geoip-us binary")
+		if ev := r.ruleEvents(); len(ev) != 2 || !strings.Contains(ev[0], "geoip-us until it starts again: geoip-us: why "+code) || !strings.Contains(ev[1], "geoip-cn until the next update tries again: geoip-cn: connection reset") {
+			t.Fatalf("%s: events %q", code, ev)
+		}
+		r.h.update = nil
+		r.update("only the other one", false, 0, "geoip-cn binary")
+		r.serve("geoip-us", "v3")
+		r.update("newer contents", false, 0, "geoip-us binary")
 	}
 }
 
