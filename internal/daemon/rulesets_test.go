@@ -19,7 +19,9 @@ import (
 	"time"
 
 	"github.com/chenhg5/linker/internal/api"
+	"github.com/chenhg5/linker/internal/core/singbox/srsread"
 	"github.com/chenhg5/linker/internal/profile"
+	"github.com/chenhg5/linker/internal/rulematch"
 	"github.com/chenhg5/linker/internal/ruleset"
 )
 
@@ -525,6 +527,18 @@ func TestNamedDNSRuleSetRejectedUpdateKeepsCopyAndCore(t *testing.T) {
 	}
 }
 
+// readableCopy is a stored rule-set copy as text, decoding a binary one.
+func readableCopy(b []byte) string {
+	if !bytes.HasPrefix(b, []byte("SRS")) {
+		return string(b)
+	}
+	rules, err := srsread.Read(b)
+	if err != nil {
+		return err.Error()
+	}
+	return fmt.Sprint(rules)
+}
+
 // A downloaded copy of a set a named DNS policy uses is checked as a
 // candidate file of its own: while it is checked, and after it fails,
 // readers see only the stored copy and its metadata; the error names no
@@ -542,8 +556,8 @@ func TestNamedDNSRuleSetCandidateCheckedBeforePublishing(t *testing.T) {
 		if f := bind.Swap(nil); f != nil {
 			(*f)() // the profile changes while the copy downloads
 		}
-		// A sing-box source rule set is stored as served (a text list may
-		// be compiled to binary), so the copies can be read back as text.
+		// A sing-box source rule set, stored as binary: readableCopy reads
+		// the copies back.
 		fmt.Fprintf(w, `{"version":2,"rules":[{"domain_suffix":["office%d.test"]}]}`, version.Load())
 	}))
 	defer srv.Close()
@@ -559,7 +573,7 @@ func TestNamedDNSRuleSetCandidateCheckedBeforePublishing(t *testing.T) {
 	stored := func() (string, ruleListMeta) {
 		m := s.ruleListMeta("Office")
 		b, _ := os.ReadFile(ruleListFile(s.ruleListBase("Office"), m.Format))
-		return string(b), m
+		return readableCopy(b), m
 	}
 	failCandidate := false
 	c.check = func(cfg []byte) error {
@@ -574,7 +588,7 @@ func TestNamedDNSRuleSetCandidateCheckedBeforePublishing(t *testing.T) {
 		if len(names) == 1 {
 			candidate, _ = os.ReadFile(filepath.Join(s.ruleListCandidateDir(), names[0].Name()))
 		}
-		observed = append(observed, fmt.Sprintf("%s|%s|%s", copyNow, meta.Format, candidate))
+		observed = append(observed, fmt.Sprintf("%s|%s|%s", copyNow, meta.Format, readableCopy(candidate)))
 		if failCandidate {
 			return fmt.Errorf("fixture: cannot use %s: DNS policy rule set must contain only domain matches", secretURL)
 		}
@@ -709,6 +723,11 @@ func TestNamedDNSRuleSetFormatSwitchIsChecked(t *testing.T) {
 	if ruleset.CompileBinary == nil {
 		t.Skip("this build stores rule lists as source only")
 	}
+	// A source download the binary form cannot take, so it is stored in the
+	// other format.
+	compile := rulematch.CompileSource
+	rulematch.CompileSource = nil
+	t.Cleanup(func() { rulematch.CompileSource = compile })
 	srsBody, err := ruleset.CompileBinary(ruleset.Set{Rules: []ruleset.SetRule{{DomainSuffix: []string{"office.test"}}}})
 	if err != nil {
 		t.Fatal(err)

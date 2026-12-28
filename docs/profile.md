@@ -78,6 +78,10 @@ rules:
   - MATCH,Proxy
 ```
 
+Lists and source (`.json`) rule sets are stored in the binary form, which the core
+loads with far less memory. A copy an earlier version stored as JSON gets a
+binary one when Linker starts (the `.json` file stays; IP-ASN data stays JSON).
+
 `ipv6_allow_ula: true` only has an effect with `ipv6: false`: DNS asks for both A and AAAA (strategy `prefer_ipv4`), public IPv6 answers are removed from DNS responses while non-public IPv6 (ULA `fc00::/7`, link-local, loopback) stays, and the route rule that refuses public IPv6 stays in place. Public IPv6 addresses in `dns.hosts` are ignored with a warning (a name left without addresses gets an empty answer and is not looked up elsewhere), and Fake IPv6 is off so AAAA answers stay real (an alias in `dns.hosts` gets an empty AAAA answer). It has no effect while IPv6 is on; in enhanced mode or for a gateway on a system without IPv6 it has no effect either (with a warning). Enhanced mode refuses it when the Linker Helper is too old to filter public IPv6. Phones have no IPv6 switch and ignore both fields.
 
 Using internal IPv6 services with `ipv6_allow_ula`:

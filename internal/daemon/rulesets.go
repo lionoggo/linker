@@ -537,6 +537,7 @@ func sourceURL(raw string) string { return MaskURL(raw) }
 // as they are: no reader sees an unchecked copy, and the running core is
 // not suspended for it. Callers hold s.updMu but not s.mu.
 func (s *Service) storeFetchedRuleList(key string, l *ruleset.List) (bool, error) {
+	l = compactRuleList(key, l) // before s.mu: parsing a large list takes a while
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if !dnsPolicyRuleSets(s.prof)[key] {

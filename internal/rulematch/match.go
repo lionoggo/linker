@@ -30,6 +30,12 @@ type Rule struct {
 // without it a .srs cannot be read for offline checks.
 var ReadBinary func([]byte) ([]Rule, error)
 
+// CompileSource, when set, writes a sing-box source rule set (JSON) as a
+// binary one holding the same rules, the form the daemon stores lists in.
+// Registered with ReadBinary, and for the same reason kept apart from the
+// Helper.
+var CompileSource func([]byte) ([]byte, error)
+
 // Matcher is a local rule-set copy read for offline checks (route
 // explain): which hosts and addresses it contains.
 type Matcher struct {

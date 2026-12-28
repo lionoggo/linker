@@ -749,6 +749,7 @@ func New(cfg Config) (*Service, error) {
 		s.event("config", "DNS policies for %s: removed an ignored #outbound suffix from the server URL; they still resolve directly (use a named resolver to choose an outbound)", strings.Join(fixed, ", "))
 	}
 	s.prof = p
+	s.compactStoredRuleSets(p)
 	s.gatewayOn.Store(p.GatewayOn())
 	s.rev = revision(p)
 	if b, err := os.ReadFile(s.statePath()); err == nil {

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net"
 	"net/http"
 	"net/netip"
@@ -15,6 +16,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
@@ -24,6 +26,7 @@ import (
 	"github.com/chenhg5/linker/internal/compile"
 	"github.com/chenhg5/linker/internal/profile"
 	"github.com/chenhg5/linker/internal/region"
+	"github.com/chenhg5/linker/internal/rulematch"
 	"github.com/chenhg5/linker/internal/ruleset"
 )
 
@@ -542,6 +545,60 @@ func (s *Service) storeRuleList(name string, l *ruleset.List) (bool, error) {
 	return changed, nil
 }
 
+// compactRuleList is the form a downloaded list is stored in: a source
+// (JSON) rule set becomes a binary one. A core parsing a large JSON set
+// allocates hundreds of MB at every start and keeps much of it; the binary
+// form loads in a few. IP-ASN data stays source: Linker reads it itself
+// (asnPrefixes).
+func compactRuleList(name string, l *ruleset.List) *ruleset.List {
+	if l.Format != ruleset.FormatSource || rulematch.CompileSource == nil || profile.IsASNRuleSet(name) {
+		return l
+	}
+	if len(l.Data) > 1<<20 {
+		// As in ruleset.Convert: parsing a large set is mostly short-lived
+		// garbage.
+		defer debug.SetGCPercent(debug.SetGCPercent(10))
+		defer debug.FreeOSMemory()
+	}
+	data, err := rulematch.CompileSource(l.Data)
+	if err != nil {
+		// A rule the binary form cannot hold: keep the source, which the
+		// core reads or refuses as before.
+		return l
+	}
+	c := *l
+	c.Format, c.Data = ruleset.FormatBinary, data
+	return &c
+}
+
+// compactStoredRuleSets gives p's rule lists still stored as source (JSON)
+// a binary copy, which the core loads with a fraction of the memory: copies
+// an earlier Linker stored that way, which may never be downloaded again.
+// The source file is left in place. It runs before the first build.
+func (s *Service) compactStoredRuleSets(p *profile.Profile) {
+	for _, rs := range p.DownloadRuleSets() {
+		m := s.ruleListMeta(rs.Name)
+		if m.Format != ruleset.FormatSource || profile.IsASNRuleSet(rs.Name) {
+			continue
+		}
+		base := s.ruleListBase(rs.Name)
+		data, err := os.ReadFile(ruleListFile(base, m.Format))
+		if err != nil {
+			continue
+		}
+		l := compactRuleList(rs.Name, &ruleset.List{Format: m.Format, Data: data})
+		if l.Format == m.Format {
+			continue
+		}
+		if err := writeFileSynced(ruleListFile(base, l.Format), l.Data); err != nil {
+			log.Printf("linkerd: compact rule list %s: %v", rs.Name, err)
+			continue
+		}
+		m.Format = l.Format
+		s.saveRuleListMeta(rs.Name, m)
+	}
+}
+
 // writeFileSynced writes data to f through a temporary file of its own in
 // the same folder, synced to disk before it is renamed into place.
 func writeFileSynced(f string, data []byte) error {
@@ -728,7 +785,7 @@ func (s *Service) AddRuleList(ctx context.Context, req api.RuleListAdd) (api.Cha
 	sm = sm.newGroup(added)
 	sm = sm.warn(s.tailnetRouteWarning(p, policy))
 	if !req.DryRun {
-		if _, err := s.storeRuleList(name, l); err != nil {
+		if _, err := s.storeRuleList(name, compactRuleList(name, l)); err != nil {
 			return api.Change{}, errorf(api.CodeInternal, "", "%v", err)
 		}
 	}
