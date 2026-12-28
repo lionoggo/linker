@@ -270,8 +270,7 @@ func (c *inputCopies) add(path string, ruleSet bool) (dest string, size int64, e
 			return "", 0, err
 		}
 	}
-	// Preserve extensions because a local rule set may infer its format.
-	dest = filepath.Join(folder, fmt.Sprintf("%d%s", c.n, filepath.Ext(path)))
+	dest = filepath.Join(folder, fmt.Sprintf("%d%s", c.n, copyExt(path)))
 	out, err := os.OpenFile(dest, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
 		return "", 0, err
@@ -286,6 +285,18 @@ func (c *inputCopies) add(path string, ruleSet bool) (dest string, size int64, e
 	}
 	c.n++
 	return dest, size, nil
+}
+
+// copyExt is the extension a copy of path keeps, because a local rule set
+// may infer its format from it. None with a brace: sing-box replaces "{tag}"
+// in a rule set's path with the tag, and one like "/../../x" would lead the
+// core out of the Helper's folder.
+func copyExt(path string) string {
+	ext := filepath.Ext(path)
+	if strings.ContainsAny(ext, "{}") {
+		return ""
+	}
+	return ext
 }
 
 func prepareConfig(config []byte, home, dir string, owner int) (result preparedConfig, err error) {
