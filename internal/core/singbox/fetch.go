@@ -28,11 +28,21 @@ func (c *Core) get(ctx context.Context, outbound, url string) (*http.Response, e
 	if !ok {
 		return nil, fmt.Errorf("outbound %q not found", outbound)
 	}
+	c.mu.Lock()
+	boxCtx := c.ctx
+	c.mu.Unlock()
 	client := &http.Client{Transport: &http.Transport{
-		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			return ob.DialContext(ctx, network, M.ParseSocksaddr(addr))
+		// net/http goes on dialing after its request is over: the dial is
+		// tied to the request and the box again.
+		DialContext: func(_ context.Context, network, addr string) (net.Conn, error) {
+			return tiedDial(ctx, boxCtx, func(ctx context.Context) (net.Conn, error) {
+				return ob.DialContext(ctx, network, M.ParseSocksaddr(addr))
+			})
 		},
-		DisableKeepAlives: true,
+		// A handshake that fails inside the outbound can block for good
+		// (gRPC does), holding the whole box.
+		TLSHandshakeTimeout: 10 * time.Second,
+		DisableKeepAlives:   true,
 	}}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
@@ -48,6 +58,21 @@ func (c *Core) get(ctx context.Context, outbound, url string) (*http.Response, e
 		return nil, fmt.Errorf("HTTP %s", resp.Status)
 	}
 	return resp, nil
+}
+
+// tiedDial dials with a context that ends with the request or with the box,
+// until the connection is there. Without it a dial outlives both: closing a
+// WireGuard box then waits for connections opened on its closed tunnel, two
+// minutes each.
+func tiedDial(request, box context.Context, dial func(context.Context) (net.Conn, error)) (net.Conn, error) {
+	ctx, cancel := context.WithCancel(request)
+	stop := context.AfterFunc(box, cancel)
+	conn, err := dial(ctx)
+	stop()
+	if err != nil {
+		cancel()
+	}
+	return conn, err
 }
 
 // Fetch implements core.Fetcher: a GET through the named outbound, the
