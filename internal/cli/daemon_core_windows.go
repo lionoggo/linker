@@ -84,6 +84,7 @@ var (
 		LinkerVersion() string
 		HelperRevision() string
 		HelperFeatures() []string
+		PrivateRuleSets() bool
 		SupportsNamedDNSContext(context.Context) (bool, error)
 		SupportsIPv6ULAContext(context.Context) (bool, error)
 		SupportsTailnetContext(context.Context) (bool, error)
@@ -100,6 +101,11 @@ func (r inProcessRemote) LinkerVersion() string { return version.Version }
 func (r inProcessRemote) HelperRevision() string { return helperrev.Revision }
 
 func (r inProcessRemote) HelperFeatures() []string { return core.HelperFeatures }
+
+// PrivateRuleSets is false: the core runs in this process, reads the rule
+// set files themselves and loads one that changes by itself, unlike a core in
+// the Linker Helper.
+func (r inProcessRemote) PrivateRuleSets() bool { return false }
 
 // The optional interfaces the daemon and the app use (traffic, requests,
 // exit-IP probes, speed tests) are forwarded to the real core; embedding

@@ -102,6 +102,11 @@ func (r *inPlaceRig) serve(name, body string) {
 
 func newInPlaceRig(t *testing.T, lists ...string) *inPlaceRig {
 	t.Helper()
+	return newInPlaceRigWith(t, func(c updatingHelper) core.Core { return c }, lists...)
+}
+
+func newInPlaceRigWith(t *testing.T, wrap func(updatingHelper) core.Core, lists ...string) *inPlaceRig {
+	t.Helper()
 	old := ruleset.CheckBinary
 	t.Cleanup(func() { ruleset.CheckBinary = old })
 	ruleset.CheckBinary = func([]byte) error { return nil }
@@ -134,7 +139,7 @@ func newInPlaceRig(t *testing.T, lists ...string) *inPlaceRig {
 	var last []byte
 	var err error
 	r.Service, err = New(Config{Home: home, SystemProxy: nopProxy{}, HTTPClient: &http.Client{Transport: toServer{srv}},
-		Core: updatingHelper{loadHelperCore{loadCore{fakeCore{on: &on}, &r.mu, &r.loads, &last}, &r.remote}, r.h}})
+		Core: wrap(updatingHelper{loadHelperCore{loadCore{fakeCore{on: &on}, &r.mu, &r.loads, &last}, &r.remote}, r.h})})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -370,5 +375,27 @@ func TestRuleSetHelperOutdated(t *testing.T) {
 	}
 	if r.ruleEvents() != 0 {
 		t.Error("an older Helper is reported as a failure")
+	}
+}
+
+// ownFilesCore is the core enhanced mode uses on Windows: it is not the
+// normal mode's, but reads the rule set files itself.
+type ownFilesCore struct{ updatingHelper }
+
+func (ownFilesCore) PrivateRuleSets() bool { return false }
+
+// Such a core loads a changed list by itself: no restart and no delivery.
+// A first copy, which replaces an empty stand-in, still restarts it once.
+func TestCoreReadingTheFilesIsNotRestarted(t *testing.T) {
+	r := newInPlaceRigWith(t, func(c updatingHelper) core.Core { return ownFilesCore{c} }, "Ads")
+	for _, features := range [][]string{core.HelperFeatures, nil} {
+		r.h.features = features
+		r.serve("Ads", fmt.Sprintf("v2-%d.example", len(features)))
+		r.serve("geoip-cn", fmt.Sprintf("v2-%d", len(features)))
+		r.update("changed list", false, 0)
+		r.update("asked for", true, 0)
+		if r.RuleSets().HelperOutdated {
+			t.Error("asks for a Helper update that changes nothing")
+		}
 	}
 }

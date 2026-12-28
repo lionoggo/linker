@@ -205,7 +205,7 @@ func (s *Service) RuleSets() api.RuleSetList {
 // that cannot load a changed rule set in place; false when the Helper does
 // not say. It reads only immutable state: callers need not hold s.mu.
 func (s *Service) ruleSetHelperOutdated() bool {
-	if sw, ok := s.core.(switcher); !ok || !sw.Remoted() {
+	if !s.privateRuleSets() {
 		return false
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 400*time.Millisecond)
@@ -568,15 +568,25 @@ func configSetFiles(cfg []byte) map[string]runSetFile {
 	return out
 }
 
+// privateRuleSets reports whether the core runs on private copies of the
+// rule set files, which the Linker Helper made when it started. A core in
+// this process watches the files and reloads them by itself; so does the
+// one enhanced mode uses on Windows.
+func (s *Service) privateRuleSets() bool {
+	if c, ok := s.core.(interface{ PrivateRuleSets() bool }); ok {
+		return c.PrivateRuleSets()
+	}
+	sw, ok := s.core.(switcher)
+	return ok && sw.Remoted()
+}
+
 // staleSets are the sets in files (cache keys) that the running core loaded
-// and whose file was replaced since. Only a core in the Linker Helper has
-// any: it runs on private copies the Helper made when it started, and later
-// contents reach it only through deliverRuleSets, while a core in this
-// process watches the files and reloads them by itself.
+// and whose file was replaced since. Only a core with private copies of the
+// files has any (privateRuleSets): later contents reach it only through
+// deliverRuleSets.
 // Callers hold s.mu.
 func (s *Service) staleSets(files map[string]compile.LocalRuleSet) map[string]bool {
-	sw, ok := s.core.(switcher)
-	if !ok || !sw.Remoted() {
+	if !s.privateRuleSets() {
 		return nil
 	}
 	stale := map[string]bool{}
