@@ -24,7 +24,7 @@ function Plan({ editing }: CardProps) {
       <CardTitle icon={<Gauge size={13} />} action={t("home.subscriptions")} onAction={() => goTo("locations:nodes")}>
         {t("home.planTitle")}
       </CardTitle>
-      <div className="flex flex-1 flex-col justify-around gap-2">
+      <div className="flex flex-col gap-2">
         {plans.map((s) => (
           <Row key={s.name} sub={s} only={plans.length === 1} editing={editing} />
         ))}
@@ -81,6 +81,5 @@ export const planCard: HomeCardDef = {
   summary: "homecard.plan.summary",
   icon: Gauge,
   sizes: ["full", "twoThirds", "third"],
-  frameClass: "px-3.5 py-3",
   Component: Plan,
 };

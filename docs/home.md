@@ -78,10 +78,13 @@ reason; restarting Linker gives the memory back). Linker also sends a
 notification then, at most once an hour; turn it off under Settings,
 Notifications, **Performance**.
 
-**Core restarts** says how long the latest start of the proxy core took, and
-on a wider card the average and longest of the latest ones. Most changes to
-rules, lines or modes restart the core: while it restarts, open connections
-end and new ones wait, so this is how long such a change cuts the network.
+**Core restarts**, at the foot of the card, opens how long Linker has been
+running, how long the latest start of the proxy core took, and the average
+and longest of the latest ones; it is red when the latest start failed. Most
+changes to rules, lines or modes restart the core: while it restarts, open
+connections end and new ones wait, so this is how long such a change cuts the
+network. The Go runtime's heap and goroutine counts are not on the card;
+`linker performance show` and the API have them.
 
 The same figures come from `linker performance show` (`--history` for the
 hour of memory) and `GET /v1/performance`.
@@ -100,7 +103,7 @@ Everything lives in `web/src/home`:
 | `registry.ts` | `CARDS`, every card, and `DEFAULT_LAYOUT` |
 | `layout.ts` | pure layout functions: normalising a saved layout, packing rows, edits, `checkRegistry` |
 | `health.ts`, `diagnosis.ts`, `useHealth.ts` | the status and the shared network check |
-| `kit.tsx` | what cards share: `CardHeader`, `CardTitle`, `Popover` in `Popover.tsx`, `useCardEmpty`, `useHomeEnv`, `useSubscriptions` |
+| `kit.tsx` | what cards share: `CardTitle`, `Popover` in `Popover.tsx`, `useCardEmpty`, `useHomeEnv`, `useSubscriptions` |
 | `CardSlot.tsx`, `HomeGrid.tsx` | the frame, the grid, arranging and the card picker |
 | `cards/*.tsx` | one file per card |
 
@@ -117,7 +120,7 @@ A new card is three steps:
    function Example({ size }: CardProps) {
      const { status } = useApp();
      const { t } = useT();
-     return <CardHeader>{t("homecard.example")}</CardHeader>;
+     return <CardTitle icon={<Activity size={13} />}>{t("homecard.example")}</CardTitle>;
    }
 
    export const exampleCard: HomeCardDef = {

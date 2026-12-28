@@ -90,6 +90,5 @@ export const modeCard: HomeCardDef = {
   summary: "homecard.mode.summary",
   icon: SlidersHorizontal,
   sizes: ["third", "twoThirds", "full"],
-  frameClass: "px-3.5 py-3",
   Component: Mode,
 };

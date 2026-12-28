@@ -4,7 +4,7 @@ import { useApp } from "../../state";
 import { useT } from "../../i18n";
 import { currentNode } from "../../simple";
 import { goneProbe, lineDown } from "../health";
-import { CardHeader } from "../kit";
+import { CardTitle } from "../kit";
 import { diagnosisStore, useDiagnosis, useDiagnosisWatch } from "../useHealth";
 import type { CardProps, HomeCardDef } from "../types";
 
@@ -37,18 +37,18 @@ function NetCheck({ editing }: CardProps) {
     return (
       <div className="min-w-0" title={t(`net.vb.${verdict ?? "ok"}` as "net.vb.ok")}>
         <div className="flex items-baseline justify-between gap-2">
-          <span className="truncate">{label}</span>
+          <span className="min-w-0">{label}</span>
           <span className={`shrink-0 tabular-nums ${silent || p?.bad ? "text-bad" : "text-fg"}`}>
             {silent ? t("net.noReply") : p?.avg_ms !== undefined ? t("net.ms", { ms: p.avg_ms }) : t("net.notMeasured")}
           </span>
         </div>
-        {p && p.samples > 0 && !silent && p.avg_ms !== undefined && <div className="truncate text-[11px]">{t("net.detail", { j: p.jitter_ms ?? 0, lost: p.lost, n: p.samples })}</div>}
+        {p && p.samples > 0 && !silent && p.avg_ms !== undefined && <div className="text-[11px]">{t("net.detail", { j: p.jitter_ms ?? 0, lost: p.lost, n: p.samples })}</div>}
       </div>
     );
   };
   return (
     <>
-      <CardHeader
+      <CardTitle
         icon={<Stethoscope size={13} />}
         action={
           <>
@@ -59,10 +59,10 @@ function NetCheck({ editing }: CardProps) {
         disabled={busy}
       >
         {t("net.title")}
-      </CardHeader>
-      <div className="mt-2.5 flex items-center gap-2 text-[13px] font-semibold">
+      </CardTitle>
+      <div className="flex items-center gap-2 text-[13px] font-semibold">
         <span className={`h-2 w-2 shrink-0 rounded-full ${dot}`} />
-        <span className={`truncate ${tone}`}>{d ? t(`net.v.${verdict}` as "net.v.ok") : busy ? t("net.checking") : t("net.short")}</span>
+        <span className={`min-w-0 ${tone}`}>{d ? t(`net.v.${verdict}` as "net.v.ok") : busy ? t("net.checking") : t("net.short")}</span>
       </div>
       {d ? (
         <div className="mt-1.5 space-y-0.5 text-[11px] text-muted">
@@ -75,10 +75,10 @@ function NetCheck({ editing }: CardProps) {
       {dnsDown && (
         <div className="mt-1.5 text-[11px] text-muted" title={t("net.dnsDownHint", { fallback: dnsDown.fallbacks[0] })} data-dns-down>
           <div className="flex items-baseline justify-between gap-2">
-            <span className="truncate">{t("net.dns")}</span>
+            <span className="min-w-0">{t("net.dns")}</span>
             <span className="shrink-0 text-warn">{t("net.noReply")}</span>
           </div>
-          <div className="truncate text-[10px]">{t("net.dnsDown", { servers: dnsDown.fallbacks.join(", ") })}</div>
+          <div className="break-words text-[10px]">{t("net.dnsDown", { servers: dnsDown.fallbacks.join(", ") })}</div>
         </div>
       )}
     </>

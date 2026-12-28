@@ -2,7 +2,7 @@ import { LayoutGrid } from "lucide-react";
 import { goTo, useApp } from "../../state";
 import { useT } from "../../i18n";
 import { mainGroup } from "../../simple";
-import { useSubscriptions } from "../kit";
+import { CardTitle, useSubscriptions } from "../kit";
 import { StatusChips } from "../StatusChips";
 import type { CardProps, HomeCardDef } from "../types";
 
@@ -37,20 +37,25 @@ function Overview({ size }: CardProps) {
     { label: t("home.stat.countries", { n: countries.length }), value: countries.length, page: "locations" },
     { label: t("home.stat.requests"), value: traffic?.connections ?? "—", page: "requests" },
   ];
-  // Four in a row on a full-width card, two by two when narrower.
+  // Four in a row on a full-width card, two by two when narrower, one
+  // under another where two would not fit their names; there the name is
+  // beside the number.
   return (
     <>
-    <div className={`grid gap-3 ${size === "full" ? "grid-cols-4" : "grid-cols-2"}`}>
-      {tiles.map((x) => (
-        <button key={x.label} onClick={() => goTo(x.page)} className="flex min-w-0 items-baseline gap-2 rounded-lg bg-fg/[0.035] px-3.5 py-2.5 text-left transition-colors hover:bg-fg/[0.06]">
-          <span className="font-mono text-[20px] font-semibold tabular-nums">{x.value}</span>
-          <span className="truncate text-[12px] text-muted">{x.label}</span>
-        </button>
-      ))}
-    </div>
-    <div className="mt-3 text-[11px] text-muted">
-      <StatusChips />
-    </div>
+      <CardTitle icon={<LayoutGrid size={13} />}>{t("homecard.overview")}</CardTitle>
+      <div className="[container-type:inline-size]">
+        <div className={`grid gap-2 ${size === "full" ? "grid-cols-4" : "grid-cols-2"} [@container(max-width:200px)]:grid-cols-1 [@container(max-width:200px)]:gap-1`}>
+          {tiles.map((x) => (
+            <button key={x.label} onClick={() => goTo(x.page)} className="flex min-w-0 flex-col items-start rounded-lg bg-fg/[0.035] px-2 py-1 text-left transition-colors hover:bg-fg/[0.06] [@container(max-width:200px)]:flex-row [@container(max-width:200px)]:items-baseline [@container(max-width:200px)]:gap-2 [@container(max-width:200px)]:py-0.5">
+              <span className="font-mono text-[18px] font-semibold tabular-nums [@container(max-width:200px)]:text-[14px]">{x.value}</span>
+              <span className="min-w-0 break-words text-[12px] leading-tight text-muted">{x.label}</span>
+            </button>
+          ))}
+        </div>
+      </div>
+      <div className="mt-2 text-[11px] text-muted">
+        <StatusChips />
+      </div>
     </>
   );
 }

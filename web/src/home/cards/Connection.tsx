@@ -239,6 +239,5 @@ export const connectionCard: HomeCardDef = {
   summary: "homecard.connection.summary",
   icon: Activity,
   sizes: ["full", "twoThirds", "third"],
-  frameClass: "px-3.5 py-3",
   Component: Connection,
 };

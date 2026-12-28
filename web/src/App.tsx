@@ -277,13 +277,16 @@ export default function App() {
             {page === "settings" && <div aria-hidden="true" className="pointer-events-none absolute inset-0 rounded-[7px] bg-fg/[0.09]" />}
             <div className="relative flex flex-col">{item("settings")}</div>
           </div>
-          <div className="px-2.5 pt-0.5 text-[11px] text-muted" data-sidebar-status>
+          {/* Room for three lines, kept when there are fewer: a change of state
+              does not move Settings. */}
+          <div className="min-h-[52px] px-2.5 pt-0.5 text-[11px] text-muted" data-sidebar-status>
             {/* Only the state is announced, not the speed that changes every second. */}
-            <div className="flex min-w-0 items-center gap-2" role="status">
-              <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${offline ? "bg-bad" : health.dot}`} />
-              <span className="truncate">
-                <span className="text-fg/85">{state}</span>
-                {extras.map((x) => ` · ${x}`).join("")}
+            <div className="flex min-w-0 items-start gap-2" role="status">
+              <span className={`mt-[5px] h-1.5 w-1.5 shrink-0 rounded-full ${offline ? "bg-bad" : health.dot}`} />
+              {/* The state, then what is on, on a line of its own. */}
+              <span className="min-w-0 break-words">
+                <span className="block text-fg/85">{state}</span>
+                {extras.length > 0 && <span className="block">{extras.join(" · ")}</span>}
               </span>
             </div>
             {running && traffic && (
