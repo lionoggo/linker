@@ -71,7 +71,11 @@ func (s *Service) checkSystemProxy(now time.Time) {
 		return
 	}
 	sp, err := s.sys.Get()
-	if err != nil || (sp.Enabled && sameProxyServer(sp.Server, host, port)) {
+	if err != nil {
+		return
+	}
+	if sp.Enabled && sameProxyServer(sp.Server, host, port) {
+		s.rememberSystemProxy(sp) // Status need not read it again
 		return
 	}
 	s.forgetSystemProxy()

@@ -515,8 +515,8 @@ type Service struct {
 	storeMu  sync.Mutex
 	traceURL atomic.Value // string
 
-	// spCache holds the last OS proxy reading; reading it runs
-	// networksetup on macOS, too slow for once-a-second polling.
+	// spCache holds the last OS proxy reading (nil: it failed), spAt when
+	// it was taken; see systemProxyTTL.
 	spMu    sync.Mutex
 	spAt    time.Time
 	spCache *sysproxy.Status
@@ -2321,23 +2321,38 @@ func (s *Service) listenHostPort() (string, int, error) {
 func (s *Service) systemProxyStatus() *sysproxy.Status {
 	s.spMu.Lock()
 	defer s.spMu.Unlock()
-	if s.spCache != nil && time.Since(s.spAt) < 5*time.Second {
-		c := *s.spCache
-		return &c
+	if s.spAt.IsZero() || time.Since(s.spAt) >= systemProxyTTL {
+		s.spCache, s.spAt = nil, time.Now()
+		if sp, err := s.sys.Get(); err == nil {
+			s.spCache = &sp
+		}
 	}
-	sp, err := s.sys.Get()
-	if err != nil {
+	if s.spCache == nil {
 		return nil
 	}
-	s.spCache, s.spAt = &sp, time.Now()
-	c := sp
+	c := *s.spCache
 	return &c
+}
+
+// systemProxyTTL is how long a reading of the OS proxy settings is used, a
+// failed one too. On macOS a reading starts a networksetup process for each
+// network service, and the tray asks for the status every second. Linker's
+// own changes drop the reading (forgetSystemProxy) and, while it owns the
+// proxy, checkSystemProxy refreshes it, so only another program's change
+// shows this much later.
+const systemProxyTTL = 30 * time.Second
+
+// rememberSystemProxy keeps a reading taken elsewhere for Status.
+func (s *Service) rememberSystemProxy(sp sysproxy.Status) {
+	s.spMu.Lock()
+	s.spCache, s.spAt = &sp, time.Now()
+	s.spMu.Unlock()
 }
 
 // forgetSystemProxy drops the cached OS proxy reading after a change.
 func (s *Service) forgetSystemProxy() {
 	s.spMu.Lock()
-	s.spCache = nil
+	s.spCache, s.spAt = nil, time.Time{}
 	s.spMu.Unlock()
 }
 
