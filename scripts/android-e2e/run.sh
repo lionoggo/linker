@@ -367,10 +367,12 @@ if python3 "$HERE/ui.py" tap Lines && sleep 2 && python3 "$HERE/ui.py" tap "Test
 else
 	bad "Lines: page or Test speed button"
 fi
-# Apps: one app's own route (the desktop's Apps page). The shell's request
-# fails through Tokyo, the Home choice now; routed through SS by itself it
-# works, and back on the Home choice it fails again. The shell has no
-# launcher entry: it is listed once it has been online.
+# Apps: one app's own route. A new rule goes after the person's own rules and
+# before MATCH (docs/api.md), so the profile's IP-CIDR rule still decides the
+# shell's request: it keeps failing through Tokyo, the current line. That a
+# PROCESS-NAME rule routes an app is checked below, with rules of its own.
+# The shell has no launcher entry: it is listed once it has been online.
+shell_rule() { adb shell "run-as $PKG cat files/linker/profile.yaml" 2> /dev/null | grep -c "PROCESS-NAME,com.android.shell"; }
 if python3 "$HERE/ui.py" tap Apps && sleep 3; then
 	i=0
 	until python3 "$HERE/ui.py" has com.android.shell Shell; do
@@ -379,10 +381,11 @@ if python3 "$HERE/ui.py" tap Apps && sleep 3; then
 	shot 14-apps
 	# The route menu's section labels are in capitals, as the desktop's.
 	if python3 "$HERE/ui.py" tap com.android.shell Shell && sleep 2 && python3 "$HERE/ui.py" has "OR ALWAYS THIS LINE" && python3 "$HERE/ui.py" tap SS && sleep 5; then
-		[ -n "$(fetch)" ] && ok "Apps: an app routed through a line of its own" || bad "Apps: the shell's own route"
+		[ "$(shell_rule)" = 1 ] && ok "Apps: an app gets a rule of its own" || bad "Apps: the shell's own rule"
+		[ -z "$(fetch)" ] && ok "Apps: an earlier rule still comes first" || bad "Apps: the new rule went before the person's own"
 		shot 14-apps-routed
-		if python3 "$HERE/ui.py" tap com.android.shell Shell && sleep 2 && python3 "$HERE/ui.py" tap "Home choice" && sleep 5; then
-			[ -z "$(fetch)" ] && ok "Apps: back on the Home choice" || bad "Apps: still on its own route"
+		if python3 "$HERE/ui.py" tap com.android.shell Shell && sleep 2 && python3 "$HERE/ui.py" tap "Current line" && sleep 5; then
+			[ "$(shell_rule)" = 0 ] && ok "Apps: back on the current line" || bad "Apps: still has its own rule"
 		else
 			bad "Apps: route menu again"
 			adb shell input keyevent KEYCODE_BACK; sleep 1
@@ -520,14 +523,14 @@ if python3 "$HERE/ui.py" tap "AI assistant" && wait_has "Set up the assistant" 1
 		if wait_has Apply 30; then
 			sleep 2
 			[ "$(assistant_rule)" = 0 ] && ok "assistant: the card changes nothing before Apply" || bad "assistant: the rule was added before Apply"
-			python3 "$HERE/ui.py" has "Add a rule at the top" && ok "assistant: the pending card says what Apply will do" || bad "assistant: pending card title"
+			python3 "$HERE/ui.py" has "Add a rule as rule 2" && ok "assistant: the pending card says what Apply will do" || bad "assistant: pending card title"
 			shot 13-assistant-chat-light
 			night yes; shot 13-assistant-chat-dark; night no
 			python3 "$HERE/ui.py" tap Apply
 			if wait_has Applied 15; then
 				sleep 1
 				[ "$(assistant_rule)" -ge 1 ] && ok "assistant: Apply adds the rule" || bad "assistant: Applied but no rule in the profile"
-				python3 "$HERE/ui.py" has "Rule added at position 0" && ok "assistant: the applied card says what was done" || bad "assistant: applied card title"
+				python3 "$HERE/ui.py" has "Rule added at position 2" && ok "assistant: the applied card says what was done" || bad "assistant: applied card title"
 				shot 13-assistant-applied-light
 				night yes; shot 13-assistant-applied-dark; night no
 			else
