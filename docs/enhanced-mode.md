@@ -275,14 +275,40 @@ resolved before anchoring the home directory.
 The helper opens each component with `openat` and `O_NOFOLLOW`, then copies
 from that file handle into a helper-owned 0700 directory with 0600 files. The
 core receives only those private copies, retained until it stops or is
-replaced. Editing an original certificate or local rule set requires applying
-the configuration again; Linker does that itself when a rule list it downloads
-has new contents (geo data waits for the next reload). Each preparation permits at most 64 unique files,
-32 MiB per file and 128 MiB total. Temporary Check inputs and failed reloads
-are removed; a crash may leave private `config-inputs-*` directories for
-administrator cleanup after the helper has stopped. Other sing-box filesystem
+replaced. Each rule set has a copy in a folder of its own, never shared with
+a certificate read from the same file. Editing an original certificate or
+local rule set requires applying the configuration again. Each preparation
+permits at most 64 files, 32 MiB per file and 128 MiB total. Temporary
+Check inputs and failed reloads are removed, and so are the
+`config-inputs-*` directories a helper that crashed left behind, when it
+starts again. Other sing-box filesystem
 features require a separate policy review; these checks are not a general
 filesystem sandbox. Windows core activation remains disabled.
+
+### Rule lists change without a restart
+
+When a rule list Linker downloads has new contents, Linker sends them to the
+helper (`POST /ruleset/update?tag=…&format=…`, the list as the body), which
+replaces its private copy. The core notices the new file and loads it, usually
+within 0.2 seconds, without touching open connections. New geo data waits for
+the next reload.
+
+- The request carries bytes and the rule set's tag, never a path, and the
+  helper opens no file of the user's for it. Only a rule set of the running
+  configuration can be replaced, with the format it has, within the size
+  limits above. At most four updates hold a temporary file at once, and a
+  client has 10 seconds to send one.
+- The new file is checked in the running core before it replaces the copy, and
+  the helper answers once the core says it loaded it. When the core cannot take
+  it (IP ranges that are new in a list a DNS rule uses, the first rule about a
+  Wi-Fi name, a file it cannot read) or does not confirm it within 3 seconds,
+  Linker restarts the core once, as it does for a list's first copy, a list
+  that a named DNS policy uses, or a rule that changed. `reload_reason` in
+  [`POST /v1/rulesets/update`](api.md) and the events say why.
+- The system's DNS cache is flushed once after a batch of updates.
+- A helper from before this keeps working: Linker restarts the core for a
+  changed list, and `linker ruleset list` and the Rules page say that updating
+  the helper avoids it.
 
 ## How it behaves
 

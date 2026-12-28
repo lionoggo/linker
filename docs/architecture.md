@@ -240,7 +240,11 @@ Configuration protection:
 - symlinks, hard links, special files and missing files are rejected;
 - accepted files are opened with `openat`/`O_NOFOLLOW` and copied into a
   Helper-private `0700` directory with `0600` copies;
-- file count, file size and total size are bounded.
+- file count, file size and total size are bounded;
+- new contents for a running rule set are sent as bytes with the set's tag,
+  never as a path; they replace only that set's private copy, after the running
+  core checked them (see [enhanced mode](enhanced-mode.md));
+- private copies left by a Helper that crashed are removed when it starts.
 
 These checks reduce the risk that a compromised or mistaken user configuration
 turns the root Helper into an arbitrary file reader/writer. They are not a

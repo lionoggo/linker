@@ -1572,7 +1572,9 @@ export const api = {
   routeSite: (req: SiteRouteRequest) => call<Change>("POST", "/v1/sites/route", req),
   addRuleList: (url: string, via = "proxy", name?: string) => call<Change>("POST", "/v1/rulelists", { url, via, name }),
   removeRuleList: (name: string) => call<Change>("POST", "/v1/rulelists/remove", { names: [name] }),
-  ruleSets: () => call<{ rule_sets: RuleSetInfo[] }>("GET", "/v1/rulesets"),
+  // helper_outdated: the core runs in a Linker Helper too old to load a
+  // changed list in place.
+  ruleSets: () => call<{ rule_sets: RuleSetInfo[]; helper_outdated?: boolean }>("GET", "/v1/rulesets"),
   updateRuleSets: (names?: string[], dry_run?: boolean) => call<RuleSetUpdateResult>("POST", "/v1/rulesets/update", { names, dry_run }),
   updateRuleLists: (names?: string[]) => call<{ name: string; rules?: number; error?: string }[]>("POST", "/v1/rulelists/update", { names }),
   regions: () => call<Record<string, Region>>("GET", "/v1/regions"),
