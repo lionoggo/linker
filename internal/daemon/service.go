@@ -3717,6 +3717,10 @@ func subUA(sub profile.Subscription) string {
 	return subscriptionUA
 }
 
+// oneOffIdle closes the idle connections of a client made for one request
+// or one job: without it they stay until the server closes them.
+const oneOffIdle = 90 * time.Second
+
 // subscriptionFallbackUAs are the User-Agents tried, in order, when a
 // subscription without one of its own answers Linker's with something
 // that is not a subscription: providers' panels (v2board, xboard, …) pick
@@ -3732,7 +3736,7 @@ func (s *Service) fetch(ctx context.Context, sub profile.Subscription) (*subCach
 		// Through the system proxy, when it is another program's; else
 		// automatically, saying why.
 		if via, note = s.systemProxyFor(sub.URL); via != nil {
-			client = &http.Client{Timeout: s.http.Timeout, Transport: &http.Transport{Proxy: http.ProxyURL(via)}}
+			client = &http.Client{Timeout: s.http.Timeout, Transport: &http.Transport{Proxy: http.ProxyURL(via), IdleConnTimeout: oneOffIdle}}
 		} else {
 			s.event("subscription", "%s: set to update through the system proxy, but %s; updating automatically", sub.Name, viaNoteText[note])
 		}
@@ -3741,7 +3745,7 @@ func (s *Service) fetch(ctx context.Context, sub profile.Subscription) (*subCach
 	if err != nil && via == nil && s.core.Running() {
 		// Retry through Linker, for providers blocked locally.
 		if pu := s.retryProxy(); pu != nil {
-			client = &http.Client{Timeout: s.http.Timeout, Transport: &http.Transport{Proxy: http.ProxyURL(pu)}}
+			client = &http.Client{Timeout: s.http.Timeout, Transport: &http.Transport{Proxy: http.ProxyURL(pu), IdleConnTimeout: oneOffIdle}}
 			body, hdr, err = s.downloadHeader(ctx, sub.URL, ua, client)
 		}
 	}

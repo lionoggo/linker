@@ -382,7 +382,7 @@ func updateReason(err error) string {
 func (s *Service) updateClients() []updateRoute {
 	var out []updateRoute
 	for _, w := range s.linkerWays() {
-		c := &http.Client{Timeout: 15 * time.Minute, Transport: &http.Transport{Proxy: http.ProxyURL(w.proxy), ResponseHeaderTimeout: 20 * time.Second}}
+		c := &http.Client{Timeout: 15 * time.Minute, Transport: &http.Transport{Proxy: http.ProxyURL(w.proxy), ResponseHeaderTimeout: 20 * time.Second, IdleConnTimeout: oneOffIdle}}
 		out = append(out, updateRoute{client: c, viaLinker: true, way: w.way})
 	}
 	// Give up waiting for the server's answer after 20 seconds so a
@@ -434,7 +434,7 @@ func (s *Service) linkerWays() []linkerWay {
 func (s *Service) linkerClients() []linkerClient {
 	var out []linkerClient
 	for _, w := range s.linkerWays() {
-		out = append(out, linkerClient{w.way, &http.Client{Timeout: s.http.Timeout, Transport: &http.Transport{Proxy: http.ProxyURL(w.proxy)}}})
+		out = append(out, linkerClient{w.way, &http.Client{Timeout: s.http.Timeout, Transport: &http.Transport{Proxy: http.ProxyURL(w.proxy), IdleConnTimeout: oneOffIdle}}})
 	}
 	return out
 }

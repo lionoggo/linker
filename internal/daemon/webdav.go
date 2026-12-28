@@ -380,7 +380,7 @@ func (s *Service) webdavClient(ws webdavSetup) (*webdav.Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	tr := &http.Transport{Proxy: nil, TLSHandshakeTimeout: 15 * time.Second, ResponseHeaderTimeout: 30 * time.Second}
+	tr := &http.Transport{Proxy: nil, IdleConnTimeout: oneOffIdle, TLSHandshakeTimeout: 15 * time.Second, ResponseHeaderTimeout: 30 * time.Second}
 	if w.ViaProxy {
 		if !ws.running || ws.proxy == "" {
 			return nil, errorf(api.CodeUnavailable, "turn Linker on, or upload directly (via_proxy off)", "uploading through Linker needs Linker on")
