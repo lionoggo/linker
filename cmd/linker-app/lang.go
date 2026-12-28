@@ -5,7 +5,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/chenhg5/linker/internal/i18n"
 	"github.com/chenhg5/linker/internal/region"
@@ -15,7 +17,22 @@ import (
 // the system's preferred languages (region.Langs, per platform) decide, by
 // the same rule as the app's pages.
 func systemLang() i18n.Lang {
-	return i18n.Detect(region.Langs())
+	systemLangCache.Lock()
+	defer systemLangCache.Unlock()
+	if systemLangCache.lang == "" || time.Since(systemLangCache.at) >= systemLangTTL {
+		systemLangCache.lang, systemLangCache.at = i18n.Detect(region.Langs()), time.Now()
+	}
+	return systemLangCache.lang
+}
+
+// systemLangTTL is how long systemLang's answer is used: on macOS asking
+// starts a process, and the tray asks every second.
+const systemLangTTL = 5 * time.Minute
+
+var systemLangCache struct {
+	sync.Mutex
+	lang i18n.Lang
+	at   time.Time
 }
 
 // langFile keeps the language chosen in the app's Settings, so the tray,
