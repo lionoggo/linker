@@ -163,7 +163,7 @@ function Location({ editing }: CardProps) {
         </div>
       )}
       {others.length > 0 && (
-        <div className="mt-auto pt-2">
+        <div className="pt-2">
           <div className="border-t border-line pt-1.5 text-[11px] text-muted">{t("home.clickToSwitch")}</div>
           {others.map((o) => (
             <button key={o.name} data-suggestion={o.name} disabled={!!switching} aria-busy={switching === o.name} className="mt-1 flex min-h-[28px] w-full items-center gap-1.5 rounded-md bg-fg/[0.04] px-1.5 text-left hover:bg-fg/[0.08] disabled:opacity-60" onClick={() => use(o.name)}>
@@ -184,6 +184,5 @@ export const locationCard: HomeCardDef = {
   summary: "homecard.location.summary",
   icon: MapPin,
   sizes: ["third", "twoThirds", "full"],
-  frameClass: "px-3.5 py-3",
   Component: Location,
 };

@@ -299,6 +299,7 @@ rules:
       for (const theme of THEMES) for (const width of WIDTHS) await sweep(browser, base, theme, width, shots);
       await accentChecks(browser, base, api, shots);
       await homeCards(browser, base, api, shots);
+      await overviewText(browser, base, api, shots);
       await interactions(browser, base, api, shots);
       await languageAndKeys(browser, base, api, shots);
       await ruleSets(browser, base, api, shots);
@@ -1073,6 +1074,93 @@ async function homeCards(browser, base, api, shots) {
     } finally {
       await ctx.close();
     }
+  }
+}
+
+// overviewText: on an arranged home page (optional cards, narrow ones too)
+// no text on a card or at the foot of the sidebar is cut off, in the three
+// languages and both widths, and looking at it leaves the saved layout as
+// it was.
+async function overviewText(browser, base, api, shots) {
+  const sized = (list) => list.map((x) => ({ id: x.split(":")[0], size: x.split(":")[1] }));
+  const layouts = {
+    arranged: sized(["mode:third", "connection:twoThirds", "netcheck:third", "performance:twoThirds", "today:third", "location:twoThirds", "overview:third", "plan:third", "countries:twoThirds"]),
+    narrow: sized(["netcheck:third", "performance:third", "overview:third", "countries:third", "fastest:third", "location:third"]),
+  };
+  // Stand-ins for what this run has none of: located lines, a Helper, a plan.
+  const names = ["Tokyo 01", "US West"];
+  const mib = 1 << 20;
+  const at = new Date().toISOString();
+  const fixtures = {
+    "/v1/regions": { "Tokyo 01": { country: "JP", checked_at: at }, "US West": { country: "US", checked_at: at } },
+    "/v1/delays": { delays: Object.fromEntries(names.map((n, i) => [n, { ms: 180 + i, at }])) },
+    "/v1/performance": {
+      at,
+      memory: 448 * mib,
+      processes: [
+        { role: "linker", memory: 215 * mib, cpu_percent: 6.9, started: at },
+        { role: "helper", memory: 233 * mib, cpu_percent: 1.6 },
+      ],
+      history: [],
+      core_starts: [{ at, took_ms: 2100, enhanced: true }, { at, took_ms: 2300, enhanced: true }],
+    },
+    "/v1/subscriptions": [{ name: "subscription.example.com", url: "https://example.com/…", nodes: 2, updated_at: at, usage: { used: 1 << 30, total: 1024 * (1 << 30), remaining: 1023 * (1 << 30) } }],
+  };
+  try {
+    for (const [name, cards] of Object.entries(layouts)) {
+      await api("PATCH", "/v1/settings", { home_layout: { version: 1, cards } });
+      const saved = JSON.stringify((await api("GET", "/v1/settings")).home_layout);
+      for (const lang of ["en", "zh", "zh-TW"]) {
+        const ctx = await browser.newContext({ viewport: { width: 1100, height: 800 }, colorScheme: "dark" });
+        await ctx.addInitScript((l) => localStorage.setItem("linker.lang", l), lang);
+        const page = await ctx.newPage();
+        let width = 1100;
+        const problems = watch(page, () => `overview text ${name} ${lang} ${width}`);
+        try {
+          await page.route("**/v1/*", (route) => {
+            const body = fixtures[new URL(route.request().url()).pathname];
+            return body ? route.fulfill({ json: body }) : route.continue();
+          });
+          await page.goto(`${base}/#home`);
+          await page.locator("main section[data-card]").first().waitFor();
+          for (width of WIDTHS) {
+            await step(page, problems, shots, `Overview text is not cut off (${name}, ${lang}, ${width})`, async () => {
+              await page.setViewportSize({ width, height: 800 });
+              await page.locator("main [data-perf-details]").waitFor();
+              await sleep(400);
+              const cut = await page.evaluate(() => {
+                const out = [];
+                for (const root of document.querySelectorAll("main section[data-card], aside [data-sidebar-status]")) {
+                  if (root.hidden) continue;
+                  const where = root.dataset.card || "sidebar";
+                  for (const el of [root, ...root.querySelectorAll("*")]) {
+                    // A line's long name loses its middle on purpose, with
+                    // the whole name in its tooltip (MiddleCut).
+                    if (el.closest("[data-cut], .sr-only") || !el.textContent) continue;
+                    const s = getComputedStyle(el);
+                    const x = s.overflowX !== "visible" && el.scrollWidth > el.clientWidth + 1;
+                    const y = s.overflowY === "hidden" && el.scrollHeight > el.clientHeight + 1;
+                    if (x || y) out.push(`${where}: ${el.textContent.slice(0, 40)}`);
+                  }
+                }
+                const settings = [...document.querySelectorAll("aside button")].pop().getBoundingClientRect();
+                if (settings.bottom > window.innerHeight) out.push("Settings is out of view");
+                return out;
+              });
+              if (cut.length) throw new Error(cut.join("; "));
+            });
+          }
+        } finally {
+          await ctx.close();
+        }
+      }
+      await step({ screenshot: async () => {} }, [], shots, `Overview: the saved layout is unchanged (${name})`, async () => {
+        const now = JSON.stringify((await api("GET", "/v1/settings")).home_layout);
+        if (now !== saved) throw new Error(`saved ${saved}, now ${now}`);
+      });
+    }
+  } finally {
+    await api("PATCH", "/v1/settings", { home_layout_reset: true });
   }
 }
 

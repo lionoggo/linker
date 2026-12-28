@@ -18,7 +18,7 @@ function Today(_: CardProps) {
       <div className="text-[18px] font-semibold tabular-nums" data-today-total>
         {series ? bytes(series.up + series.down) : "—"}
       </div>
-      <ul className="mt-1 flex flex-1 flex-col justify-around">
+      <ul className="mt-1">
         {apps.map((x) => (
           <li key={x.name} className="flex items-baseline justify-between gap-2 border-t border-line pt-0.5 text-[12px] leading-[20px]">
             <span className="min-w-0 break-words">{x.label || x.name}</span>
@@ -36,6 +36,5 @@ export const todayCard: HomeCardDef = {
   summary: "homecard.today.summary",
   icon: ChartColumn,
   sizes: ["third", "full"],
-  frameClass: "px-3.5 py-3",
   Component: Today,
 };

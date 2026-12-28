@@ -36,12 +36,12 @@ export function StatusChips() {
           key={c.key}
           onClick={c.go}
           title={t("home.st.open", { name: c.label })}
-          className="flex max-w-[220px] items-center gap-1.5 rounded-full bg-fg/[0.04] px-2 py-0.5 transition-colors hover:bg-fg/[0.08] hover:text-fg"
+          className="flex max-w-full flex-wrap items-center gap-x-1.5 rounded-[10px] text-left bg-fg/[0.04] px-2 py-0.5 transition-colors hover:bg-fg/[0.08] hover:text-fg"
           data-status-chip={c.key}
         >
           {c.lit !== undefined && <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${c.lit ? "bg-good" : "bg-fg/25"}`} aria-hidden />}
           <span className="shrink-0">{c.label}</span>
-          <span className="truncate font-medium text-fg">{c.value}</span>
+          <span className="min-w-0 break-all font-medium text-fg">{c.value}</span>
         </button>
       ))}
     </div>

@@ -5,6 +5,9 @@ import { EmptyCtx } from "./kit";
 import { span } from "./layout";
 import type { CardSize, HomeCardDef } from "./types";
 
+// Every card's padding.
+const FRAME = "px-3.5 py-3";
+
 const SPAN_CLASS: Record<number, string> = { 1: "col-span-1", 2: "col-span-2", 3: "col-span-3" };
 
 // One card failing while it draws shows a short note in its place; the
@@ -137,7 +140,7 @@ export function CardSlot(p: Props) {
         p.onDrop?.();
       }}
       onDragEnd={() => p.onDragEnd?.()}
-      className={`card relative flex min-h-0 min-w-0 flex-col ${SPAN_CLASS[w]} ${editing ? "outline-dashed outline-1 outline-offset-2 outline-line" : ""} ${editing ? "p-0" : def.frameClass ?? "p-4"}`}
+      className={`card relative flex min-h-0 min-w-0 flex-col ${SPAN_CLASS[w]} ${editing ? "outline-dashed outline-1 outline-offset-2 outline-line" : ""} ${editing ? "p-0" : def.frameClass ?? FRAME}`}
     >
       {mark && (
         <div
@@ -162,7 +165,7 @@ export function CardSlot(p: Props) {
           {stacked && <div className="mt-1 flex items-center justify-between gap-1.5">{controls}</div>}
         </div>
       )}
-      <div ref={content} className={`relative flex min-h-0 flex-1 flex-col ${editing ? `pointer-events-none select-none ${def.frameClass ?? "p-4"}` : ""}`}>
+      <div ref={content} className={`relative flex min-h-0 flex-1 flex-col ${editing ? `pointer-events-none select-none ${def.frameClass ?? FRAME}` : ""}`}>
         <CardBoundary text={t("homecard.failed")} retry={t("page.retry")}>
           <EmptyCtx.Provider value={report}>
             <def.Component size={p.size} editing={editing} />

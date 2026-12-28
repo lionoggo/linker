@@ -1,10 +1,11 @@
-import { useEffect, useState } from "react";
-import { Cpu, TriangleAlert } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { ChevronDown, Cpu, TriangleAlert } from "lucide-react";
 import { api, type CoreStart, type Performance as Perf, type ProcessStats } from "../../api";
 import { useT, type T } from "../../i18n";
 import { bytes } from "../../format";
 import { ago } from "../../components/ui";
-import { CardHeader } from "../kit";
+import { CardTitle } from "../kit";
+import { Popover } from "../Popover";
 import type { CardProps, HomeCardDef } from "../types";
 
 // How often the card asks; the hour of memory (sampled by Linker every
@@ -49,40 +50,6 @@ function usePerformance(paused: boolean) {
 // took: "850 ms", "1.2 s".
 const took = (ms: number, t: T) => (ms < 1000 ? t("homecard.performance.ms", { n: ms }) : t("homecard.performance.seconds", { s: (ms / 1000).toFixed(1) }));
 
-// CoreRestarts: how long the core's latest start took and, on a wider
-// card, the starts before it.
-function CoreRestarts({ starts, wide }: { starts: CoreStart[]; wide: boolean }) {
-  const { t } = useT();
-  const lastStart = starts[starts.length - 1];
-  const ok = starts.filter((c) => !c.failed);
-  return (
-    <div className="mt-2 border-t border-line/70 pt-2 text-[11.5px]">
-      <div className="text-muted" title={t("homecard.performance.restartsHint")}>
-        {t("homecard.performance.restarts")}
-      </div>
-      {!lastStart ? (
-        <div className="text-muted">{t("homecard.performance.noStarts")}</div>
-      ) : (
-        <div className={`truncate tabular-nums ${lastStart.failed ? "text-bad" : "text-fg"}`}>
-          {lastStart.failed
-            ? t("homecard.performance.lastFailed", { ago: ago(lastStart.at, t) })
-            : t("homecard.performance.lastStart", { took: took(lastStart.took_ms, t), ago: ago(lastStart.at, t) })}
-          {lastStart.enhanced && <span className="text-muted"> · {t("homecard.performance.enhanced")}</span>}
-        </div>
-      )}
-      {wide && ok.length > 1 && (
-        <div className="truncate text-[10.5px] tabular-nums text-muted">
-          {t("homecard.performance.startStats", {
-            n: ok.length,
-            avg: took(Math.round(ok.reduce((a, c) => a + c.took_ms, 0) / ok.length), t),
-            max: took(Math.max(...ok.map((c) => c.took_ms)), t),
-          })}
-        </div>
-      )}
-    </div>
-  );
-}
-
 // uptime: "3 d 4 h", "5 h 12 min", "8 min".
 function uptime(started: string | undefined, t: T): string {
   if (!started) return "";
@@ -94,13 +61,59 @@ function uptime(started: string | undefined, t: T): string {
   return t("homecard.performance.upMinutes", { m: min });
 }
 
+// Details: how long Linker has run and how long the core's latest starts
+// took, a click away. A failed latest start turns the button red.
+function Details({ up, starts, wide, editing }: { up: string; starts?: CoreStart[]; wide: boolean; editing: boolean }) {
+  const { t } = useT();
+  const [open, setOpen] = useState(false);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const lastStart = starts?.[starts.length - 1];
+  const ok = (starts ?? []).filter((c) => !c.failed);
+  return (
+    <div className="relative mt-1.5">
+      <button ref={trigger} className={`flex items-center gap-1 text-[11px] hover:underline ${lastStart?.failed ? "text-bad" : "text-muted"}`} aria-expanded={open} aria-haspopup="dialog" title={starts && t("homecard.performance.restartsHint")} onClick={() => setOpen(!open)} data-perf-details>
+        {t(starts ? "homecard.performance.restarts" : "homecard.performance.app")}
+        <ChevronDown size={12} className={open ? "rotate-180" : ""} aria-hidden />
+      </button>
+      {open && !editing && (
+        <Popover label={t("homecard.performance.restarts")} trigger={trigger} onClose={() => setOpen(false)} className={wide ? "right-0 w-[240px]" : "inset-x-0"}>
+          {up && <div className="leading-[20px] tabular-nums">{up}</div>}
+          {starts && (
+            <>
+              {!lastStart ? (
+                <div className="mt-1 text-muted">{t("homecard.performance.noStarts")}</div>
+              ) : (
+                <div className={`mt-1 tabular-nums ${lastStart.failed ? "text-bad" : ""}`}>
+                  {lastStart.failed
+                    ? t("homecard.performance.lastFailed", { ago: ago(lastStart.at, t) })
+                    : t("homecard.performance.lastStart", { took: took(lastStart.took_ms, t), ago: ago(lastStart.at, t) })}
+                  {lastStart.enhanced && <span className="text-muted"> · {t("homecard.performance.enhanced")}</span>}
+                </div>
+              )}
+              {ok.length > 1 && (
+                <div className="text-[11px] tabular-nums text-muted">
+                  {t("homecard.performance.startStats", {
+                    n: ok.length,
+                    avg: took(Math.round(ok.reduce((a, c) => a + c.took_ms, 0) / ok.length), t),
+                    max: took(Math.max(...ok.map((c) => c.took_ms)), t),
+                  })}
+                </div>
+              )}
+            </>
+          )}
+        </Popover>
+      )}
+    </div>
+  );
+}
+
 // MemoryLine: memory over the last hour, scaled to its own range so a
 // slow climb shows. Time runs left to right over what there is (5 minutes
 // at least, an hour at most), so a gap where Linker was not running shows
 // as one.
 function MemoryLine({ points, waiting, warn }: { points: { at: string; memory: number }[]; waiting: string; warn: boolean }) {
   const W = 240;
-  const H = 40;
+  const H = 32;
 
   if (points.length < 2)
     return (
@@ -135,59 +148,59 @@ function Performance({ size, editing }: CardProps) {
   const cpu = data?.processes.reduce<number | undefined>((sum, p) => (p.cpu_percent === undefined ? sum : (sum ?? 0) + p.cpu_percent), undefined);
   const self = data?.processes.find((p) => p.role === "linker");
   const vals = history.map((h) => h.memory);
+  // A wider card puts the process split beside the numbers and the chart.
   const wide = size !== "third";
   const alert = data?.alert;
   return (
     <>
-      <CardHeader icon={<Cpu size={13} />}>{t("homecard.performance")}</CardHeader>
+      <CardTitle icon={<Cpu size={13} />}>{t("homecard.performance")}</CardTitle>
       {!data ? (
-        <p className="mt-2.5 text-[12px] text-muted">{failed ? t("homecard.performance.unavailable") : t("homecard.performance.loading")}</p>
+        <p className="text-[12px] text-muted">{failed ? t("homecard.performance.unavailable") : t("homecard.performance.loading")}</p>
       ) : (
         <>
           {alert && (
-            <div role="status" data-perf-alert={alert.kind} className="mt-2 flex items-start gap-1.5 rounded-md bg-warn/10 px-2 py-1.5 text-[11.5px] leading-snug text-warn">
+            <div role="status" data-perf-alert={alert.kind} className="mb-2 flex items-start gap-1.5 rounded-md bg-warn/10 px-2 py-1.5 text-[11px] leading-snug text-warn">
               <TriangleAlert size={13} className="mt-px shrink-0" aria-hidden />
               <span>{alert.kind === "high" ? t("homecard.performance.alert.high") : t("homecard.performance.alert.growing", { from: bytes(alert.from ?? 0) })}</span>
             </div>
           )}
-          <div className="mt-2 flex items-baseline gap-4">
-            <div title={self?.memory_source === "go" ? t("homecard.performance.goOnly") : t("homecard.performance.memoryHint")}>
-              <div className={`font-mono text-[20px] font-semibold tabular-nums ${alert ? "text-warn" : ""}`}>{bytes(data.memory)}</div>
-              <div className="text-[11px] text-muted">{t("homecard.performance.memory")}</div>
-            </div>
-            <div>
-              <div className="font-mono text-[20px] font-semibold tabular-nums">{cpu === undefined ? "—" : `${cpu.toFixed(1)}%`}</div>
-              <div className="text-[11px] text-muted" title={t("homecard.performance.cpuHint")}>
-                {t("homecard.performance.cpu")}
+          <div className={wide ? "grid grid-cols-2 items-start gap-x-4" : ""}>
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-baseline gap-x-4">
+                <div title={self?.memory_source === "go" ? t("homecard.performance.goOnly") : t("homecard.performance.memoryHint")}>
+                  <div className={`font-mono text-[18px] font-semibold tabular-nums ${alert ? "text-warn" : ""}`}>{bytes(data.memory)}</div>
+                  <div className="text-[11px] text-muted">{t("homecard.performance.memory")}</div>
+                </div>
+                <div>
+                  <div className="font-mono text-[18px] font-semibold tabular-nums">{cpu === undefined ? "—" : `${cpu.toFixed(1)}%`}</div>
+                  <div className="text-[11px] text-muted" title={t("homecard.performance.cpuHint")}>
+                    {t("homecard.performance.cpu")}
+                  </div>
+                </div>
+              </div>
+              <div className="mt-1.5">
+                <MemoryLine points={history} waiting={t("homecard.performance.collecting")} warn={!!alert} />
+                {vals.length > 1 && (
+                  <div className="text-[10px] tabular-nums text-muted">
+                    {t("homecard.performance.range", { min: bytes(Math.min(...vals)), max: bytes(Math.max(...vals)) })}
+                  </div>
+                )}
               </div>
             </div>
-          </div>
-          <div className="mt-2">
-            <MemoryLine points={history} waiting={t("homecard.performance.collecting")} warn={!!alert} />
-            {vals.length > 1 && (
-              <div className="text-[10.5px] tabular-nums text-muted">
-                {t("homecard.performance.range", { min: bytes(Math.min(...vals)), max: bytes(Math.max(...vals)) })}
+            <div className={`min-w-0 ${wide ? "" : "mt-1.5"}`}>
+              <div className="space-y-0.5 text-[11px] text-muted" data-perf-processes>
+                {data.processes.map((p) => (
+                  <div key={p.role} className="flex flex-wrap items-baseline justify-between gap-x-2">
+                    <span className="min-w-0">{label(p)}</span>
+                    <span className="ml-auto tabular-nums text-fg">
+                      {p.unreported ? t("homecard.performance.updateHelper") : `${bytes(p.memory ?? 0)}${p.cpu_percent !== undefined ? ` · ${p.cpu_percent.toFixed(1)}%` : ""}`}
+                    </span>
+                  </div>
+                ))}
               </div>
-            )}
+              {(self || data.core_starts) && <Details up={uptime(self?.started, t)} starts={data.core_starts} wide={wide} editing={editing} />}
+            </div>
           </div>
-          <div className="mt-2 space-y-0.5 text-[11.5px] text-muted">
-            {data.processes.map((p) => (
-              <div key={p.role} className="flex items-baseline justify-between gap-2">
-                <span className="truncate">{label(p)}</span>
-                <span className="shrink-0 tabular-nums text-fg">
-                  {p.unreported ? t("homecard.performance.updateHelper") : `${bytes(p.memory ?? 0)}${p.cpu_percent !== undefined ? ` · ${p.cpu_percent.toFixed(1)}%` : ""}`}
-                </span>
-              </div>
-            ))}
-            {self && (
-              <div className="truncate pt-0.5 text-[10.5px]">
-                {[uptime(self.started, t), wide && self.go_heap ? t("homecard.performance.heap", { heap: bytes(self.go_heap) }) : "", wide && self.goroutines ? t("homecard.performance.goroutines", { n: self.goroutines }) : ""]
-                  .filter(Boolean)
-                  .join(" · ")}
-              </div>
-            )}
-          </div>
-          {data.core_starts && <CoreRestarts starts={data.core_starts} wide={wide} />}
         </>
       )}
     </>

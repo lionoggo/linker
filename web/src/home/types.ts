@@ -34,7 +34,7 @@ export interface HomeCardDef {
   // fill: the card's row takes the height left over (a list that shows
   // as many rows as fit); otherwise the row is as tall as its content.
   fill?: boolean;
-  // frameClass replaces the frame's padding (default "p-4").
+  // frameClass replaces the frame's padding (default "px-3.5 py-3").
   frameClass?: string;
   // available: false hides the card here, from the page and the picker
   // (a platform without the feature). It stays in the saved layout.
