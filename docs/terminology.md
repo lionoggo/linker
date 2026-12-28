@@ -18,6 +18,7 @@ These were settled when the UI was reviewed (LNK-43).
 | Subscription | 订阅 | 訂閱 | |
 | Profile | 配置文件 | 設定檔 | `profile.yaml` and its page. |
 | Overview (sidebar, home page) | 概览 | 總覽 | The first page. Phone apps keep 首页 / Home. |
+| At a glance (Overview card) | 一览 | 一覽 | Not 概览 / 總覽, which name the page. |
 | Proxy / Activity / Tools (sidebar groups) | 代理 / 活动 / 工具 | 代理 / 活動 / 工具 | Lines, Rules, Devices / Requests, Data usage, Logs / Diagnostics, Tunnel audit, AI assistant. |
 | Configuration (sidebar group) | 配置 | 組態 | Holds Profile and Backup & restore. |
 | Outbound mode (menu bar) | 出站模式 | 出站模式 | The menu row holding Rule, Global and Direct. |
