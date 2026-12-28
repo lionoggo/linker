@@ -640,12 +640,17 @@ export function useKept<T>(key: object | null): [T | undefined, (v: Next<T>) => 
   return [v, set];
 }
 
+const stalledAfter = 15000;
+
 // usePoll calls fn now and every ms milliseconds while mounted and visible:
 // with the window hidden (closed to the menu bar) it stops, so Linker does
 // no work for a page nobody sees, and catches up as soon as it shows.
 // paused stops the polling (the data stays as it was) until it is false
 // again, which reads at once.
 // A page shown again starts with the last data and reads anew (useKept).
+// A tick is skipped while the last read is unanswered, for stalledAfter at
+// most: a daemon that stalls (a Helper call may take 30 s) must not collect a
+// request a second, and one lost answer must not end the polling.
 // key names that data: fn itself, so an fn made on each render needs a key
 // of its own to be kept, and null keeps nothing (a form filled from the
 // first data must not start from old data).
@@ -655,19 +660,29 @@ export function usePoll<T>(fn: () => Promise<T>, ms: number, paused = false, key
   const [error, setError] = useState<unknown>();
   const fnRef = useRef(fn);
   fnRef.current = fn;
+  const askedAt = useRef(0); // when the unanswered read started, else 0
   const reload = useCallback(() => {
+    const asked = Date.now();
+    askedAt.current = asked;
+    const done = () => {
+      if (askedAt.current === asked) askedAt.current = 0;
+    };
     fnRef.current().then(
       (d) => {
+        done();
         setData(d);
         setError(undefined);
       },
-      (e) => setError(e),
+      (e) => {
+        done();
+        setError(e);
+      },
     );
   }, [setData]);
   useEffect(() => {
     if (paused) return;
     reload();
-    const t = setInterval(() => document.visibilityState !== "hidden" && reload(), ms);
+    const t = setInterval(() => document.visibilityState !== "hidden" && Date.now() - askedAt.current >= stalledAfter && reload(), ms);
     const onShow = () => document.visibilityState === "visible" && reload();
     document.addEventListener("visibilitychange", onShow);
     return () => {

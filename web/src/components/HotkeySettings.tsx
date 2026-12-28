@@ -67,7 +67,7 @@ export function HotkeySettings() {
     api.appInfo().then((info) => {
       if (!live || !info?.hotkeys) return;
       void load();
-      timer = setInterval(load, 3000);
+      timer = setInterval(() => document.visibilityState !== "hidden" && void load(), 3000);
     });
     return () => { live = false; if (timer) clearInterval(timer); };
   }, []);

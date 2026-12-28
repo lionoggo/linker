@@ -266,9 +266,9 @@ export default function Logs() {
           </div>
         ) : (
           <div ref={box} onScroll={onScroll} className="card min-w-0 flex-1 overflow-y-auto overflow-x-hidden py-1 font-mono text-[11.5px] leading-[1.55]" role="log" data-logs>
-            {Array.from({ length: Math.ceil(rows.length / BLOCK) }, (_, b) => (
-              <div key={b} style={{ contentVisibility: "auto", containIntrinsicSize: `auto ${Math.min(BLOCK, rows.length - b * BLOCK) * 20}px` }}>
-                {rows.slice(b * BLOCK, (b + 1) * BLOCK).map((l) => (
+            {blocks(rows).map((block) => (
+              <div key={Math.floor(block[0].id / BLOCK)} style={{ contentVisibility: "auto", containIntrinsicSize: `auto ${block.length * 20}px` }}>
+                {block.map((l) => (
                   <Line key={l.id} l={l} label={levelLabel(l.level)} />
                 ))}
               </div>
@@ -278,6 +278,21 @@ export default function Logs() {
       </div>
     </>
   );
+}
+
+// blocks groups the lines by their number, not their place in the list: a
+// full list drops its oldest line as each new one comes, and blocks by place
+// would then rebuild every row.
+function blocks(rows: LogEntry[]): LogEntry[][] {
+  const out: LogEntry[][] = [];
+  let at = -1;
+  for (const l of rows) {
+    const n = Math.floor(l.id / BLOCK);
+    if (n !== at) out.push([]);
+    at = n;
+    out[out.length - 1].push(l);
+  }
+  return out;
 }
 
 const Line = memo(function Line({ l, label }: { l: LogEntry; label: string }) {
