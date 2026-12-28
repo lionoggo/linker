@@ -12,10 +12,13 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/chenhg5/linker/internal/api"
 	"github.com/chenhg5/linker/internal/compile"
+	"github.com/chenhg5/linker/internal/core"
 	"github.com/chenhg5/linker/internal/profile"
 	"github.com/chenhg5/linker/internal/ruleset"
 )
@@ -29,7 +32,9 @@ import (
 // frozen at core startup, so new contents reload the core. A core in
 // the Linker Helper (enhanced mode) does not see such a change: the Helper
 // gives it private copies made when it starts (helper.prepareConfig), so
-// there a rule list with new contents reloads the core (#361). A set
+// Linker hands the Helper the new contents (deliverRuleSets). When that
+// fails, or the Helper is too old to take them, a rule list with new
+// contents reloads the core (#361). A set
 // Linker has no copy of yet is an empty stand-in, so the core starts at
 // once whatever the network; Linker fetches it in the background (directly,
 // then through its own proxy) and its first copy reloads the core one time.
@@ -192,7 +197,21 @@ func (s *Service) RuleSets() api.RuleSetList {
 		}
 		out.RuleSets = append(out.RuleSets, info)
 	}
+	out.HelperOutdated = s.ruleSetHelperOutdated()
 	return out
+}
+
+// ruleSetHelperOutdated reports whether the core runs in a Linker Helper
+// that cannot load a changed rule set in place; false when the Helper does
+// not say. It reads only immutable state: callers need not hold s.mu.
+func (s *Service) ruleSetHelperOutdated() bool {
+	if sw, ok := s.core.(switcher); !ok || !sw.Remoted() {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 400*time.Millisecond)
+	defer cancel()
+	has, err := s.helperUpdatesRuleSets(ctx)
+	return err == nil && !has
 }
 
 // UpdateRuleSets downloads the named rule sets now (all when none), POST
@@ -200,8 +219,9 @@ func (s *Service) RuleSets() api.RuleSetList {
 // out; a failure keeps the copy and records the error. The core is
 // reloaded only for a first copy (or a changed format) of a set the
 // config uses, and for changed contents of a set frozen for DNS policy:
-// other changed contents reload in place, except in the Linker Helper,
-// whose core starts over for them too (staleSets).
+// other changed contents reload in place. In the Linker Helper that takes
+// a Helper with core.FeatureRuleSetUpdate, and contents a running core can
+// load; else its core starts over for them too (loadRuleSetCopies).
 func (s *Service) UpdateRuleSets(ctx context.Context, req api.RuleSetUpdate) (api.RuleSetUpdateResult, error) {
 	return s.updateRuleSets(ctx, req.Names, req.DryRun, true)
 }
@@ -209,8 +229,9 @@ func (s *Service) UpdateRuleSets(ctx context.Context, req api.RuleSetUpdate) (ap
 // updateRuleSets is UpdateRuleSets; explicit is false for the background
 // updates, which reload the core for a set's first copy (replacing its
 // empty stand-in) and, in the Linker Helper, for a rule list's new
-// contents, but not for a geo copy with a new format or, in the Helper,
-// new contents (those wait for the next reload).
+// contents that could not be loaded in place, but not for a geo copy with a
+// new format or, in the Helper, new contents (those wait for the next
+// reload).
 func (s *Service) updateRuleSets(ctx context.Context, names []string, dry, explicit bool) (api.RuleSetUpdateResult, error) {
 	s.mu.Lock()
 	all := s.ruleSetTargets(s.prof)
@@ -282,12 +303,15 @@ func (s *Service) updateRuleSets(ctx context.Context, names []string, dry, expli
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	first, stale, bound, err := s.reloadForRuleSetCopies(all, changed, explicit)
-	if err != nil || len(first)+len(stale) == 0 {
+	l, err := s.loadRuleSetCopies(all, changed, explicit)
+	if err != nil || len(l.first)+len(l.stale) == 0 {
 		return out, err
 	}
-	out.Reload, out.ReloadReason, out.ReloadFor = "reloaded", reloadReason(first, stale), append(first, stale...)
-	if bound {
+	out.Reload, out.ReloadReason, out.ReloadFor = "reloaded", reloadReason(l.first, l.stale), append(l.first, l.stale...)
+	if l.failed != nil {
+		out.ReloadReason = fmt.Sprintf("new contents of %s: the core in the Linker Helper (enhanced mode) could not load them while running, so it started over to load them, which ends open connections (%v)", strings.Join(l.stale, ", "), l.failed)
+	}
+	if l.bound {
 		out.ReloadReason = "updated DNS policy rule sets: validated and reloaded with the resolver bindings"
 	}
 	return out, nil
@@ -297,14 +321,32 @@ func (s *Service) updateRuleSets(ctx context.Context, names []string, dry, expli
 // for named DNS must be revalidated even if the filename did not change
 // (bound). first are the sets loaded for a first copy, a new format or as
 // frozen sets, stale those whose new contents a core in the Linker Helper
-// cannot load in place (staleSets). Callers hold s.mu.
+// did not load in place (staleSets). Both are empty when the core did not
+// start over. Callers hold s.mu.
 func (s *Service) reloadForRuleSetCopies(targets []ruleSetTarget, changed map[string]bool, explicit bool) (first, stale []string, bound bool, err error) {
+	l, err := s.loadRuleSetCopies(targets, changed, explicit)
+	return l.first, l.stale, l.bound, err
+}
+
+// ruleSetReload is why the core started over: what reloadForRuleSetCopies
+// returns, and why the contents of stale were not loaded in place (nil when
+// that was not tried).
+type ruleSetReload struct {
+	first, stale []string
+	bound        bool
+	failed       error
+}
+
+// loadRuleSetCopies is reloadForRuleSetCopies. Callers hold s.mu.
+func (s *Service) loadRuleSetCopies(targets []ruleSetTarget, changed map[string]bool, explicit bool) (l ruleSetReload, err error) {
 	if s.compiledFiles == nil {
-		return nil, nil, false, nil
+		return l, nil
 	}
 	cur := s.ruleSetFiles(s.prof)
 	dnsSets := dnsPolicyRuleSets(s.prof)
 	old := s.staleSets(cur)
+	var first, stale, paths []string // paths are the files of stale
+	bound := false
 	for _, t := range targets {
 		if dnsSets[t.key] && changed[t.key] {
 			first = append(first, t.name)
@@ -320,11 +362,13 @@ func (s *Service) reloadForRuleSetCopies(targets []ruleSetTarget, changed map[st
 			}
 		} else if old[t.key] && (explicit || !geo) {
 			stale = append(stale, t.name)
+			paths = append(paths, cur[t.key].Path)
 		}
 	}
 	if len(first)+len(stale) == 0 {
-		return nil, nil, false, nil // nothing new, or geo copies that wait for the next reload
+		return l, nil // nothing new, or geo copies that wait for the next reload
 	}
+	l.bound = bound
 	fail := func(err error) error {
 		if bound {
 			if !s.dnsReloadSuspended {
@@ -337,7 +381,7 @@ func (s *Service) reloadForRuleSetCopies(targets []ruleSetTarget, changed map[st
 	var running bool
 	if bound {
 		if running, err = s.coreRunningForDNSChange(); err != nil {
-			return nil, nil, bound, fail(err)
+			return l, fail(err)
 		}
 	} else {
 		// A protected Helper core that does not answer is not stopped:
@@ -347,20 +391,141 @@ func (s *Service) reloadForRuleSetCopies(targets []ruleSetTarget, changed map[st
 		running = running || !known
 	}
 	if !running {
-		return nil, nil, bound, nil // a stopped core loads the copies when it starts
+		return l, nil // a stopped core loads the copies when it starts
+	}
+	// The core starts over for any of first, and then loads the rest too.
+	var u core.RuleSetUpdater
+	if len(first) == 0 {
+		u = s.ruleSetUpdater()
+	}
+	if u != nil {
+		done, err := s.deliverRuleSets(u, stale, paths)
+		if err == nil {
+			return l, nil // loaded in place
+		}
+		var left []string
+		for i, name := range stale {
+			if !done[i] {
+				left = append(left, name)
+			}
+		}
+		stale, l.failed = left, err
+		s.event("rules", "the running core did not load new contents of %s, so it has to start over: %v", strings.Join(left, ", "), err)
 	}
 	ch, err := s.apply(s.prof, false, sum(api.SumRuleListsUpdated, "rule lists downloaded"))
 	if err != nil {
-		return nil, nil, bound, fail(err)
+		return l, fail(err)
 	}
 	if bound && !ch.Reloaded {
 		// A Helper status change between probes must not report success.
-		return nil, nil, bound, fail(errorf(api.CodeUnavailable, "restart the core to load the updated rule sets", "DNS policy rule sets changed without a core reload"))
+		return l, fail(errorf(api.CodeUnavailable, "restart the core to load the updated rule sets", "DNS policy rule sets changed without a core reload"))
 	}
 	if !ch.Reloaded {
-		return nil, nil, false, nil
+		return l, nil
 	}
-	return first, stale, bound, nil
+	l.first, l.stale = first, stale
+	return l, nil
+}
+
+// ruleSetUpdater is the core, if it runs in a Linker Helper that takes new
+// contents for a running rule set; nil when the Helper is older, or does
+// not answer.
+func (s *Service) ruleSetUpdater() core.RuleSetUpdater {
+	u, ok := s.core.(core.RuleSetUpdater)
+	if !ok {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if has, err := s.helperUpdatesRuleSets(ctx); err != nil || !has {
+		return nil
+	}
+	return u
+}
+
+// helperUpdatesRuleSets asks the Linker Helper for
+// core.FeatureRuleSetUpdate. An error means that it did not answer.
+func (s *Service) helperUpdatesRuleSets(ctx context.Context) (bool, error) {
+	h, ok := s.core.(interface {
+		HelperStatus(context.Context) (core.HelperStatus, error)
+	})
+	if !ok {
+		return s.helperHas(core.FeatureRuleSetUpdate), nil
+	}
+	st, err := h.HelperStatus(ctx)
+	return slices.Contains(st.Features, core.FeatureRuleSetUpdate), err
+}
+
+// ruleSetDeliveries is how many rule sets deliverRuleSets hands over at
+// once, as many as the Helper receives.
+const ruleSetDeliveries = 4
+
+// ruleSetDeliveryTimeout is how long all of them may take: changing
+// anything else waits meanwhile, as it does while the core starts over.
+var ruleSetDeliveryTimeout = 15 * time.Second
+
+// deliverRuleSets hands the Linker Helper the new contents of rule sets its
+// core runs with (staleSets): names, and paths, the file of each. done says
+// which the core now matches with. The first failure ends the rest, since
+// the core has to start over then; err says what failed. Callers hold s.mu.
+func (s *Service) deliverRuleSets(u core.RuleSetUpdater, names, paths []string) (done []bool, err error) {
+	ctx, cancel := context.WithTimeout(context.Background(), ruleSetDeliveryTimeout)
+	defer cancel()
+	sets := make([]runSetFile, len(paths))
+	for i, p := range paths {
+		sets[i] = s.runSetFiles[p]
+	}
+	var next atomic.Int64
+	var once sync.Once
+	var wg sync.WaitGroup
+	done = make([]bool, len(paths))
+	for range min(ruleSetDeliveries, len(paths)) {
+		wg.Go(func() {
+			for ctx.Err() == nil {
+				i := int(next.Add(1)) - 1
+				if i >= len(paths) {
+					return
+				}
+				loaded, derr := deliverRuleSet(ctx, u, sets[i], paths[i])
+				if derr != nil {
+					once.Do(func() {
+						if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+							derr = fmt.Errorf("the Linker Helper took longer than %v", ruleSetDeliveryTimeout)
+						}
+						err = fmt.Errorf("%s: %w", names[i], derr)
+						cancel()
+					})
+					return
+				}
+				sets[i], done[i] = loaded, true
+			}
+		})
+	}
+	wg.Wait()
+	for i, p := range paths {
+		if done[i] {
+			s.runSetFiles[p] = sets[i]
+		}
+	}
+	if err == nil && slices.Contains(done, false) { // out of time between two of them
+		err = fmt.Errorf("the Linker Helper took longer than %v", ruleSetDeliveryTimeout)
+	}
+	return done, err
+}
+
+// deliverRuleSet hands over one rule set and returns the file it read,
+// which may already be a newer one than staleSets saw, and may have been
+// replaced since.
+func deliverRuleSet(ctx context.Context, u core.RuleSetUpdater, set runSetFile, path string) (runSetFile, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return set, err
+	}
+	defer f.Close()
+	if set.FileInfo, err = f.Stat(); err != nil {
+		return set, err
+	}
+	return set, u.UpdateRuleSet(ctx, set.tag, set.format, set.Size(), f)
 }
 
 // reloadReason says why the core starts over: sets that got their first
@@ -376,21 +541,28 @@ func reloadReason(first, changed []string) string {
 	return strings.Join(why, "; ")
 }
 
+// runSetFile is a rule set file as the running core loaded it, with the tag
+// and format its config gives it.
+type runSetFile struct {
+	os.FileInfo
+	tag, format string
+}
+
 // configSetFiles stats the rule set files cfg loads, by path.
-func configSetFiles(cfg []byte) map[string]os.FileInfo {
+func configSetFiles(cfg []byte) map[string]runSetFile {
 	var c struct {
 		Route struct {
-			RuleSet []struct{ Type, Path string } `json:"rule_set"`
+			RuleSet []struct{ Type, Tag, Format, Path string } `json:"rule_set"`
 		} `json:"route"`
 	}
 	_ = json.Unmarshal(cfg, &c)
-	out := map[string]os.FileInfo{}
+	out := map[string]runSetFile{}
 	for _, rs := range c.Route.RuleSet {
 		if rs.Type != "local" || rs.Path == "" {
 			continue
 		}
 		if fi, err := os.Stat(rs.Path); err == nil {
-			out[rs.Path] = fi
+			out[rs.Path] = runSetFile{fi, rs.Tag, rs.Format}
 		}
 	}
 	return out
@@ -398,8 +570,9 @@ func configSetFiles(cfg []byte) map[string]os.FileInfo {
 
 // staleSets are the sets in files (cache keys) that the running core loaded
 // and whose file was replaced since. Only a core in the Linker Helper has
-// any: it runs on private copies the Helper made when it started, while a
-// core in this process watches the files and reloads them by itself.
+// any: it runs on private copies the Helper made when it started, and later
+// contents reach it only through deliverRuleSets, while a core in this
+// process watches the files and reloads them by itself.
 // Callers hold s.mu.
 func (s *Service) staleSets(files map[string]compile.LocalRuleSet) map[string]bool {
 	sw, ok := s.core.(switcher)
@@ -415,7 +588,7 @@ func (s *Service) staleSets(files map[string]compile.LocalRuleSet) map[string]bo
 		// storeRuleList replaces a file only when its contents change, with
 		// a new file: comparing identity and time needs no reading.
 		now, err := os.Stat(f.Path)
-		if err == nil && !(os.SameFile(was, now) && was.Size() == now.Size() && was.ModTime().Equal(now.ModTime())) {
+		if err == nil && !(os.SameFile(was.FileInfo, now) && was.Size() == now.Size() && was.ModTime().Equal(now.ModTime())) {
 			stale[key] = true
 		}
 	}

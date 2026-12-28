@@ -478,9 +478,9 @@ type Service struct {
 	// compiledFiles are those loaded by the running core.
 	builtFiles    map[string]compile.LocalRuleSet
 	compiledFiles map[string]compile.LocalRuleSet
-	// runSetFiles are the rule set files (by path) as they were when the
-	// core last started with them; see staleSets.
-	runSetFiles map[string]os.FileInfo
+	// runSetFiles are the rule set files (by path) as the running core
+	// last loaded them; see staleSets and deliverRuleSets.
+	runSetFiles map[string]runSetFile
 	// geoUsed are the geo rule sets the last build used (rulesets.go).
 	geoMu   sync.Mutex
 	geoUsed []compile.GeoSet
