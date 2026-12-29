@@ -66,35 +66,38 @@ func Install(label string, ownerUID int) error {
 </dict>
 </plist>
 `, label, p.Binary, label, ownerUID, p.Dir, filepath.Join(p.Dir, "helper.log"), filepath.Join(p.Dir, "helper.log"))
-	old, _ := os.ReadFile(p.Plist)
 	if err := os.WriteFile(p.Plist, []byte(plist), 0o644); err != nil {
 		return err
 	}
 	_ = os.Chown(p.Plist, 0, 0)
-	target := "system/" + label
-	if loaded(target) && string(old) == plist {
-		// An upgrade: same service, new binary. Restart it in place; booting
-		// it out and straight back in fails while launchd is still tearing
-		// the old one down ("Bootstrap failed: 5: Input/output error").
-		if out, err := exec.Command("launchctl", "kickstart", "-k", target).CombinedOutput(); err != nil {
-			return fmt.Errorf("launchctl kickstart: %v: %s", err, bytes.TrimSpace(out))
-		}
-		return nil
-	}
-	if loaded(target) {
-		_ = exec.Command("launchctl", "bootout", target).Run()
-		for i := 0; i < 50 && loaded(target); i++ {
-			time.Sleep(100 * time.Millisecond)
+	ctl := func(args ...string) ([]byte, error) { return exec.Command("launchctl", args...).CombinedOutput() }
+	return register("system/"+label, p.Plist, ctl, time.Sleep)
+}
+
+// register loads the service target from plist, again when launchd has it.
+// An upgrade must not restart it in place (kickstart -k): launchd pins a
+// registered job to the code signature it had (a launch constraint on recent
+// macOS), and an ad hoc signed build, with a new signature every time, is
+// then refused with EX_CONFIG and never starts.
+func register(target, plist string, ctl func(args ...string) ([]byte, error), sleep func(time.Duration)) error {
+	has := func() bool { _, err := ctl("print", target); return err == nil }
+	if has() {
+		_, _ = ctl("bootout", target)
+		// bootout is asynchronous, and bootstrapping while launchd still
+		// tears the old one down fails ("5: Input/output error"). The old
+		// Helper stops its core first; launchd kills it after 20 s.
+		for i := 0; i < 300 && has(); i++ {
+			sleep(100 * time.Millisecond)
 		}
 	}
 	var lastErr error
-	for i := 0; i < 5; i++ {
-		out, err := exec.Command("launchctl", "bootstrap", "system", p.Plist).CombinedOutput()
+	for i := 0; i < 10; i++ {
+		out, err := ctl("bootstrap", "system", plist)
 		if err == nil {
 			return nil
 		}
 		lastErr = fmt.Errorf("launchctl bootstrap: %v: %s", err, bytes.TrimSpace(out))
-		time.Sleep(time.Second)
+		sleep(time.Second)
 	}
 	return lastErr
 }
