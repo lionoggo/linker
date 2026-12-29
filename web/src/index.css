@@ -350,9 +350,10 @@ html[data-glass] [data-sidebar] :is(.bg-good, .bg-warn, .bg-bad) {
   filter: saturate(0.42) contrast(0.88) brightness(0.92);
 }
 
-/* While a dialog is open, notifications move to the top so they never
-   cover its buttons: centred above a dialog, at the left beside a side
-   panel. They stay above the dialog layer, so a dialog's errors show. */
+/* While a dialog is open, notifications move out of the way of its buttons:
+   to the top, centred above a dialog; to the left edge beside a side panel,
+   at the bottom, since macOS draws the window buttons over the top left
+   corner. They stay above the dialog layer, so a dialog's errors show. */
 body:has([aria-modal="true"]) .toast-stack {
   top: 0;
   bottom: auto;
@@ -360,6 +361,8 @@ body:has([aria-modal="true"]) .toast-stack {
   transform: translateX(50%);
 }
 body:has([aria-modal="true"][data-side]) .toast-stack {
+  top: auto;
+  bottom: 0;
   right: auto;
   left: 0;
   transform: none;
