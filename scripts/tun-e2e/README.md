@@ -43,7 +43,7 @@ Only loopback and reserved addresses are used: `127.0.0.1` and
   (`dev.linker.helper.e2e<pid>`), and the daemon with a profile whose rules
   send `203.0.113.0/24` and `*.fake.test` through the `SS` node.
 
-## Checks (42)
+## Checks (49)
 
 1. The SS server core starts through its helper.
 2. `core start` in normal mode.
@@ -94,6 +94,13 @@ named DNS rule. Through the TUN, `www.bound.test` gets the second fixture's
 real IP (not Fake IP or the direct fixture's answer); an HTTP request with
 that name reaches the web server through `Protected`; selecting `REJECT`
 returns DNS `SERVFAIL` and blocks the HTTP request; selecting `SS` recovers both.
+
+Seven more are about rule lists. The profile's list is downloaded and loaded
+after `core start`. In enhanced mode, with a slow download through the
+interface under way (after check 16), the list changes twice: each
+`ruleset update` answers `reload: none`, a new connection is refused and then
+works again, and the download is not cut. After check 35, the private copies
+(`config-inputs-*`) the killed helper left are gone.
 
 Files: `dnsq.py` (one DNS A query), `dnssrv.py` (the fake DNS server),
 `dnsfwd.py` (a local DNS forwarder),

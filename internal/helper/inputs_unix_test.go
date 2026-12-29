@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"golang.org/x/sys/unix"
@@ -331,6 +332,44 @@ func TestInputCopiesSupportInstalledReadOnlyStorage(t *testing.T) {
 	st, err := os.Stat(filepath.Dir(inputPath(t, p.data)))
 	if err != nil || st.Mode().Perm() != 0700 {
 		t.Fatal("input generation was not private", err)
+	}
+}
+
+// sing-box replaces "{tag}" in the path of a local rule set with its tag, and
+// then cleans the path: no name in the home may bring that into the copy's.
+func TestRuleSetCopyNameTakesNoPlaceholder(t *testing.T) {
+	const tag = "/../../../../../etc/foo"
+	home, dir := t.TempDir(), privateDir(t)
+	for name, ext := range map[string]string{
+		"x.{tag}": "", "x.srs{tag}": "", "x.{tag": "", "x.tag}": "", "{tag}": "", "{tag}.srs": ".srs", "x.json": ".json",
+	} {
+		// A tag that is no plain string takes the other way to a copy.
+		for _, tags := range []any{tag, []string{tag, "other"}} {
+			b, err := json.Marshal(map[string]any{"route": map[string]any{"rule_set": []any{
+				map[string]any{"type": "local", "tag": tags, "format": "binary", "path": writeInput(t, home, name, "content")},
+			}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			p, err := prepareConfig(b, home, dir, os.Getuid())
+			if err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+			var c struct {
+				Route struct {
+					RuleSet []struct{ Path string } `json:"rule_set"`
+				}
+			}
+			if err := json.Unmarshal(p.data, &c); err != nil {
+				t.Fatal(err)
+			}
+			copy := c.Route.RuleSet[0].Path
+			opened := filepath.Clean(strings.ReplaceAll(copy, "{tag}", tag))
+			if got, err := os.ReadFile(opened); opened != copy || filepath.Ext(copy) != ext || err != nil || string(got) != "content" {
+				t.Errorf("%s: the copy is %s, the core opens %s: %q %v", name, copy, opened, got, err)
+			}
+			p.close()
+		}
 	}
 }
 

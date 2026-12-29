@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"testing"
 
 	"github.com/chenhg5/linker/internal/core"
@@ -40,6 +41,8 @@ func TestHelperStatus(t *testing.T) {
 			core.HelperStatus{Compatible: true, Outdated: true, Linker: "v1", Revision: "0000"}},
 		{"another release, same Helper", `{"Name":"sing-box","Version":"v1.14.6","Protocol":2,"Linker":"v1","Revision":"` + helperrev.Revision + `"}`,
 			core.HelperStatus{Compatible: true, Linker: "v1", Revision: helperrev.Revision}},
+		{"with features", `{"Name":"sing-box","Version":"v1.14.6","Protocol":2,"Revision":"0000","Features":["limits","ruleset_update"]}`,
+			core.HelperStatus{Compatible: true, Outdated: true, Revision: "0000", Features: []string{core.FeatureLimits, core.FeatureRuleSetUpdate}}},
 	} {
 		reads := 0
 		c := directClient(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -47,7 +50,7 @@ func TestHelperStatus(t *testing.T) {
 			_, _ = w.Write([]byte(tc.info))
 		}))
 		got, err := c.StatusContext(t.Context(), "sing-box", "v1.14.6")
-		if err != nil || got != tc.want || reads != 1 {
+		if err != nil || !reflect.DeepEqual(got, tc.want) || reads != 1 {
 			t.Errorf("%s: %+v %v in %d reads, want %+v", tc.name, got, err, reads, tc.want)
 		}
 	}

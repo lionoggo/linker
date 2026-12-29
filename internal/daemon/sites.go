@@ -539,7 +539,8 @@ func (s *Service) storeRuleList(name string, l *ruleset.List) (bool, error) {
 		// soon as it changes: it only ever sees a complete copy, renamed
 		// into place once on disk (so a power cut cannot leave an empty one
 		// either). A core in the Linker Helper runs on private copies and
-		// needs a reload: see staleSets, which relies on the new file.
+		// is handed the new one (deliverRuleSets), or reloaded: see
+		// staleSets, which relies on the new file.
 		if err := writeFileSynced(f, l.Data); err != nil {
 			return false, err
 		}
@@ -635,8 +636,8 @@ func writeFileSynced(f string, data []byte) error {
 // UpdateRuleLists downloads the named lists (all when empty), with the
 // checks of UpdateRuleSets (fetchRuleSet). Like it, it reloads when a list
 // gets its first copy or changes format, when a set frozen for DNS policy
-// changes, and when a core in the Linker Helper runs on private copies that
-// changed (staleSets).
+// changes, and when a core in the Linker Helper could not load changed
+// contents in place (loadRuleSetCopies).
 func (s *Service) UpdateRuleLists(ctx context.Context, names []string) ([]api.RuleListUpdateResult, error) {
 	s.updMu.Lock()
 	defer s.updMu.Unlock()

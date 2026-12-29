@@ -35,6 +35,9 @@ func humanRuleSets(w io.Writer, v any) {
 		}
 	}
 	_ = tw.Flush()
+	if l.HelperOutdated {
+		fmt.Fprintln(w, "the Linker Helper is outdated: until it is updated (`linker helper update`), a changed rule set restarts the core and connections reconnect")
+	}
 }
 
 func humanRuleSetUpdate(w io.Writer, v any) {

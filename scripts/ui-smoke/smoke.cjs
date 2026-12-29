@@ -5438,6 +5438,52 @@ async function ruleSets(browser, base, api, shots) {
       await leaks();
       await card.screenshot({ path: path.join(shots, "rulesets-card.png") });
     });
+
+    await step(page, problems, shots, "rule sets: a Helper too old to load changes in place is said, with the way to its update", async () => {
+      // Simulated: the smoke daemon has no helper.
+      const HINT = "An update replaces them in place: open connections stay.";
+      const open = async (p, outdated, stale) => {
+        const patch = (more) => async (r) => {
+          const res = await r.fetch();
+          return r.fulfill({ response: res, json: { ...(await res.json()), ...more } });
+        };
+        await p.unrouteAll({ behavior: "wait" });
+        await p.route("**/v1/rulesets", patch(outdated ? { helper_outdated: true } : {}));
+        await p.route("**/v1/status", patch(stale ? { tun: true, helper: "ready", helper_stale: true } : {}));
+        await p.evaluate(() => (location.hash = "rules"));
+        await p.reload();
+        await p.locator("[data-manage-rulelists]").click();
+        const c = p.getByRole("region", { name: "Rule sets and Geo data" });
+        await c.getByText("SmokeList", { exact: true }).waitFor({ timeout: 8000 });
+        if (!(await c.innerText()).includes(HINT)) throw new Error("the card does not say that updates are in place");
+        return { c, note: c.getByTestId("rs-helper-outdated") };
+      };
+      for (const [outdated, stale] of [[false, false], [false, true], [true, false]]) {
+        const { note } = await open(page, outdated, stale);
+        await page.waitForTimeout(300);
+        if (await note.count()) throw new Error(`the note shows with helper_outdated ${outdated}, helper_stale ${stale}`);
+      }
+      const { note } = await open(page, true, true);
+      await note.waitFor({ timeout: 5000 });
+      await note.click();
+      await page.locator("[data-testid=helper-stale]").waitFor({ timeout: 8000 });
+      await page.unrouteAll({ behavior: "wait" });
+      for (const theme of THEMES)
+        for (const width of WIDTHS) {
+          const p2 = await newPage(browser, base, theme, width, () => `rule sets, outdated Helper ${theme} ${width}`);
+          try {
+            const o = await open(p2.page, true, true);
+            await o.note.waitFor({ timeout: 5000 });
+            await o.c.screenshot({ path: path.join(shots, `rulesets-helper-outdated-${theme}-${width}.png`) });
+            const wide = await overflow(p2.page);
+            if (wide.length) throw new Error(`${theme} ${width}: scrolls sideways: ${wide.join("; ")}`);
+            await p2.page.unrouteAll({ behavior: "wait" });
+            if (p2.problems.length) throw new Error(`${theme} ${width}: ${p2.problems.join("; ")}`);
+          } finally {
+            await p2.ctx.close();
+          }
+        }
+    });
   } finally {
     await ctx.close();
     const now = await api("GET", "/v1/profile?secrets=true").catch(() => undefined);

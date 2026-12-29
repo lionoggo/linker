@@ -60,6 +60,7 @@ bad() { echo "FAIL $1"; fail=$((fail+1)); }
 python3 "$HERE/lo_up.py" || die "cannot bring lo up"
 echo hello > "$T/www/ok"
 head -c 300000 /dev/zero > "$T/www/big"
+echo "DST-PORT,18099" > "$T/www/blocked.txt" # a rule list; nothing uses that port
 (cd "$T/www" && exec python3 -m http.server 18080 --bind 127.0.0.1 > /dev/null 2>&1) &
 PIDS="$PIDS $!"
 python3 "$HERE/dnssrv.py" > /dev/null 2>&1 &
@@ -90,7 +91,10 @@ proxies:
 groups:
   - {name: Proxy, type: select, proxies: [SS, DIRECT]}
   - {name: Protected, type: select, proxies: [SS, REJECT]}
+rule_sets:
+  - {name: Blocked, url: "http://127.0.0.1:18080/blocked.txt", format: list}
 rules:
+  - RULE-SET,Blocked,REJECT
   - DOMAIN-SUFFIX,bound.test,Protected
   - IP-CIDR,203.0.113.0/24,Proxy,no-resolve
   - DOMAIN-SUFFIX,fake.test,Proxy
@@ -104,6 +108,9 @@ L() { "$BIN" --home "$T/home" --json "$@"; }
 get() { curl -s -m 6 -o /dev/null -w "%{http_code}" http://203.0.113.5:18080/ok; }
 
 L core start > /dev/null && ok "core start (normal mode)" || bad "core start"
+# The list's first copy restarts the core once: have that done.
+for i in $(seq 1 20); do L ruleset list | grep -q '"loaded": "local"' && break; sleep 0.5; done
+L ruleset list | grep -q '"loaded": "local"' && ok "the rule list is downloaded and loaded" || bad "no first copy of the rule list"
 [ "$(get)" != 200 ] && ok "normal mode: 203.0.113.5 unreachable (no TUN)" || bad "normal mode reached it?"
 L status | grep -q '"helper": "ready"' && ok "status: helper ready" || bad "helper not ready"
 L tun on | grep -q '"applied": true' && ok "tun on" || { bad "tun on"; L tun on; }
@@ -135,6 +142,22 @@ sleep 1; L request list > "$T/reqs.json" 2>&1; grep -q "203.0.113.5\|fake.test" 
 L traffic show | grep -q '"down_total": [1-9]' && ok "traffic totals come from the helper" || bad "no totals"
 L group select --group Proxy --member DIRECT > /dev/null && [ "$(get)" != 200 ] && ok "switch line in enhanced mode (DIRECT cannot reach it)" || bad "select in TUN"
 L group select --group Proxy --member SS > /dev/null && [ "$(get)" = 200 ] && ok "switch back to SS works" || bad "select back"
+# A rule list with new contents reaches the core in the helper without a
+# restart: a download under way goes on, new connections follow the list.
+curl -s -m 30 --limit-rate 40k -o "$T/slow" http://203.0.113.5:18080/big &
+SLOW=$!; PIDS="$PIDS $SLOW"
+sleep 1
+list_update() { # new contents, name of the check
+	echo "$1" > "$T/www/blocked.txt"
+	L ruleset update --name Blocked > "$T/update.json" 2>&1
+	grep -q '"changed": true' "$T/update.json" && grep -q '"reload": "none"' "$T/update.json" && ok "$2" || { bad "$2"; cat "$T/update.json"; }
+}
+list_update "DST-PORT,18080" "rule list update in enhanced mode: loaded without a restart"
+[ "$(get)" != 200 ] && ok "rule list update: a new connection follows the new list" || bad "rule list update: the old list still applies"
+list_update "DST-PORT,18099" "rule list update again: loaded without a restart"
+[ "$(get)" = 200 ] && ok "rule list update again: reachable as before" || bad "rule list update again: still blocked"
+kill -0 "$SLOW" 2> /dev/null || bad "the slow download ended before the updates did"
+wait "$SLOW" && [ "$(wc -c < "$T/slow")" -eq 300000 ] && ok "rule list updates: the download under way was not cut" || bad "rule list updates cut a download"
 # IPv6 off (#359): a connection to public IPv6 is refused as it starts
 # (curl: could not connect, exit 7), not accepted and then reset on its
 # first data (exit 52 or 56), which apps do not take as a reason to fall
@@ -183,6 +206,7 @@ echo "$ADDED" | grep -q -e '^900[0-9]:' -e 'lookup 2022' && bad "rules use sing-
 # The helper killed outright (no cleanup): the interface goes with it, so
 # nothing it set on the link (routes, systemd-resolved's per-link DNS)
 # outlives it. Its policy rules must not cut the machine off either.
+INPUTS=$(ls -d "/var/lib/$LABEL"/config-inputs-* 2> /dev/null)
 kill -9 "$HELPER"; wait "$HELPER" 2> /dev/null; sleep 1
 [ -z "$(tunif)" ] && ok "kill -9: the TUN interface is gone" || bad "kill -9: interface left: $(tunif)"
 [ "$(curl -s -m 4 -o /dev/null -w '%{http_code}' http://127.0.0.1:18080/ok)" = 200 ] && ok "kill -9: local traffic still works" || bad "kill -9: loopback broken"
@@ -197,6 +221,7 @@ for i in $(seq 1 30); do L event list --limit 20 | grep -q "Linker Helper restar
 L event list --limit 20 | grep -q "Linker Helper restarted unexpectedly; reconnected" && [ "$(get)" = 200 ] && ok "kill -9: Linker reconnected to the restarted helper by itself, traffic captured again" || bad "no reconnect after the helper restarted"
 NOW=$(rules | grep -v -x -F "$BEFORE" | sort)
 [ "$NOW" = "$(echo "$ADDED" | sort)" ] && ok "kill -9: the restarted helper removed the rules the killed one left (only the new core's are there)" || { bad "rules after the helper restarted are not just the new core's"; echo "$NOW"; }
+[ -n "$INPUTS" ] && [ ! -e "$INPUTS" ] && [ "$(ls -d "/var/lib/$LABEL"/config-inputs-* | wc -l)" -eq 1 ] && ok "kill -9: the restarted helper removed the private copies the killed one left" || { bad "private copies after the helper restarted (before: $INPUTS)"; ls -la "/var/lib/$LABEL"; }
 L core stop > /dev/null 2>&1; L core start > /dev/null 2>&1
 L tun on | grep -q '"applied": true' && sleep 1.5 && [ "$(get)" = 200 ] && ok "after kill -9: a new helper turns enhanced mode on again" || bad "enhanced mode after kill -9"
 L tun off | grep -q '"applied": true' && sleep 1

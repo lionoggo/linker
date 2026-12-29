@@ -6,6 +6,10 @@ import "time"
 // fetched from the internet, with when it was last updated.
 type RuleSetList struct {
 	RuleSets []RuleSetInfo `json:"rule_sets"`
+	// HelperOutdated: the core runs in a Linker Helper (enhanced mode) that
+	// is too old to load a changed rule set in place, so the core starts
+	// over for it, which ends open connections. Updating the Helper helps.
+	HelperOutdated bool `json:"helper_outdated,omitempty"`
 }
 
 // RuleSetInfo is one downloaded rule set.
@@ -50,7 +54,8 @@ type RuleSetUpdateResult struct {
 	Results []RuleSetUpdateItem `json:"results"`
 	// Reload is none (copies changed in place: no connection was cut),
 	// reloaded (the core started over to load a first copy or, in the
-	// Linker Helper, new contents, which ends open connections) or, on a
+	// Linker Helper, new contents it could not load in place, which ends
+	// open connections; ReloadReason says why) or, on a
 	// dry run, would_reload (first copies only: nothing is downloaded, so
 	// whether contents would change is not known).
 	Reload       string `json:"reload"`

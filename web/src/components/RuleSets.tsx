@@ -4,7 +4,7 @@ import { api, type RuleSetInfo } from "../api";
 import { dateLocale, useT } from "../i18n";
 import { bytes } from "../format";
 import { Modal, usePoll, useToast } from "./ui";
-import { useApp } from "../state";
+import { goTo, useApp } from "../state";
 
 // host is a source's host name: the UI shows nothing more of it (the API
 // gives scheme://host/… only; a path can hold a token).
@@ -90,6 +90,12 @@ export function RuleSets({ onChanged, onRemoveList }: { onChanged?: () => void; 
             <Database size={13} /> {t("rs.title")}
           </div>
           <div className="mt-0.5 text-[12px] text-muted">{t("rs.hint")}</div>
+          {/* Only while Overview has the update to offer. */}
+          {data?.helper_outdated && st?.helper_stale && (
+            <button className="mt-1 text-start text-[12px] text-warn hover:underline" onClick={() => goTo("home")} data-testid="rs-helper-outdated">
+              {t("rs.helperNoInPlace")}
+            </button>
+          )}
         </div>
         {sets.length > 0 && (
           <button className="btn-ghost h-8 shrink-0 px-3 text-[12px]" disabled={!!busy} onClick={() => update()}>

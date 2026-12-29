@@ -56,6 +56,12 @@ func TestPlatformRemoteElevation(t *testing.T) {
 	if !d.HelperReady(context.Background()) {
 		t.Fatal("dual does not see the elevated core as ready")
 	}
+	if err := d.UseRemote(true); err != nil || !d.Remoted() {
+		t.Fatalf("enhanced mode: %v", err)
+	}
+	if d.PrivateRuleSets() {
+		t.Fatal("the elevated core counts as one with private rule set copies: every changed list would restart it")
+	}
 
 	NewCore = nil
 	if r := platformRemoteFor(true); r != nil {

@@ -131,6 +131,27 @@ func (d *Core) Remoted() bool {
 	return d.remote
 }
 
+// PrivateRuleSets reports whether the current core runs on private copies
+// of the rule set files, made when it started, and so does not see a file
+// change: the Linker Helper's does (UpdateRuleSet hands it new contents).
+// A core in this process reads and watches the files themselves, also the
+// elevated one on Windows, which says so.
+func (d *Core) PrivateRuleSets() bool {
+	c, remote := d.current()
+	if p, ok := c.(interface{ PrivateRuleSets() bool }); ok {
+		return remote && p.PrivateRuleSets()
+	}
+	return remote
+}
+
+// UpdateRuleSet implements core.RuleSetUpdater on the core in use.
+func (d *Core) UpdateRuleSet(ctx context.Context, tag, format string, size int64, body io.Reader) error {
+	if u, ok := d.cur().(core.RuleSetUpdater); ok {
+		return u.UpdateRuleSet(ctx, tag, format, size, body)
+	}
+	return core.ErrRuleSetUpdateUnsupported
+}
+
 // HelperFeatures are what the helper can do (core.HelperFeatures).
 func (d *Core) HelperFeatures() []string {
 	if v, ok := d.Remote.(interface{ HelperFeatures() []string }); ok {
@@ -213,7 +234,7 @@ func (d *Core) HelperStatus(ctx context.Context) (core.HelperStatus, error) {
 		return core.HelperStatus{}, err
 	}
 	// The core in this process (Windows) is always this build's.
-	st := core.HelperStatus{Compatible: compatible, Linker: release, Revision: d.HelperRevision()}
+	st := core.HelperStatus{Compatible: compatible, Linker: release, Revision: d.HelperRevision(), Features: d.HelperFeatures()}
 	st.Outdated = !compatible || st.Revision != helperrev.Revision
 	return st, nil
 }
@@ -572,8 +593,9 @@ func (d *Core) NetworkState() (json.RawMessage, error) {
 }
 
 var (
-	_ core.Stats   = (*Core)(nil)
-	_ core.History = (*Core)(nil)
+	_ core.Stats          = (*Core)(nil)
+	_ core.History        = (*Core)(nil)
+	_ core.RuleSetUpdater = (*Core)(nil)
 )
 
 // TailnetStatus implements core.Tailnet on the core in use.

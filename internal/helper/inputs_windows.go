@@ -2,7 +2,13 @@
 
 package helper
 
-import "errors"
+import (
+	"context"
+	"errors"
+	"io"
+
+	"github.com/chenhg5/linker/internal/core"
+)
 
 // Windows privileged Check/Start remain disabled by beforeConfig until M2.
 // Even if that gate is changed accidentally, never give the core a source path
@@ -31,3 +37,10 @@ func validateInputPath(p, home string) (string, error) {
 	defer pin.close()
 	return p, nil
 }
+
+// UpdateRuleSet: no rule set runs from a private copy here.
+func (f *filtered) UpdateRuleSet(context.Context, string, string, int64, io.Reader) error {
+	return core.ErrRuleSetUpdateUnsupported
+}
+
+func removeLeftInputs(string) error { return nil }
