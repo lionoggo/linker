@@ -276,8 +276,11 @@ type Service struct {
 	runDeviceFallback   map[string][]string // only committed after a successful start
 	builtDeviceNetwork  string
 	runDeviceNetwork    string
-	deviceFallbackAt    time.Time // successful start or fallback refresh, guarded by mu
-	readNeighbors       func() (map[netip.Addr]string, error)
+	// runInput is the coreInput the running core started with, "" when not
+	// known (runningcore.go). Guarded by mu.
+	runInput         string
+	deviceFallbackAt time.Time // successful start or fallback refresh, guarded by mu
+	readNeighbors    func() (map[netip.Addr]string, error)
 	// listLAN lists this computer's addresses on its networks (nil: the
 	// real interfaces, lanInterfaceAddrs); tests set their own.
 	listLAN func() ([]api.LANAddress, error)
@@ -1065,6 +1068,13 @@ func (s *Service) apply(p *profile.Profile, dry bool, sm summary) (api.Change, e
 }
 
 func (s *Service) applyConfig(p *profile.Profile, dry bool, sm summary, backupReason string) (api.Change, error) {
+	return s.applyKeeping(p, dry, sm, backupReason, false)
+}
+
+// applyKeeping is applyConfig. With keepCurrent, a running core that a
+// reload would not change (coreIsCurrentLocked) is left running, with its
+// open connections; everything else a reload brings about still happens.
+func (s *Service) applyKeeping(p *profile.Profile, dry bool, sm summary, backupReason string, keepCurrent bool) (api.Change, error) {
 	clearRestoredMarks(p)
 	// The new profile may bring other network policies: build with the
 	// overlay it gives, and keep that only if the change is applied.
@@ -1184,6 +1194,11 @@ func (s *Service) applyConfig(p *profile.Profile, dry bool, sm summary, backupRe
 		// Selections captured just now go into the reloaded config.
 		_, _, cfg, err = s.build(p)
 		built := err == nil
+		if built && keepCurrent && s.coreIsCurrentLocked(p, cfg) {
+			s.kickPendingRuleData()
+			s.locateInBackground() // nodes without a recent result
+			return ch, nil
+		}
 		if built {
 			err = s.pickCore(p)
 		}
@@ -3883,7 +3898,8 @@ func (s *Service) downloadHeader(ctx context.Context, u, ua string, client *http
 }
 
 // UpdateSubscriptions fetches the named subscriptions (all when empty) and
-// reloads the core if anything changed.
+// reloads the core if that changes what it runs with, or a change waits for
+// a reload.
 func (s *Service) UpdateSubscriptions(ctx context.Context, names []string) ([]api.SubscriptionUpdateResult, error) {
 	s.mu.Lock()
 	var todo []profile.Subscription
@@ -3988,7 +4004,7 @@ func (s *Service) UpdateSubscriptions(ctx context.Context, names []string) ([]ap
 				}
 			}
 		}
-		if _, err := s.apply(p, false, sum(api.SumSubsUpdated, "subscriptions updated")); err != nil {
+		if _, err := s.applyKeeping(p, false, sum(api.SumSubsUpdated, "subscriptions updated"), "", true); err != nil {
 			if protected && !s.dnsReloadSuspended {
 				err = s.failDNSReload(err, true)
 				s.lastErr = err.Error()

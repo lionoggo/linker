@@ -120,6 +120,7 @@ func ruleLayers(names []string, origin []int, fixed []string, layerOf func(int) 
 // it, so its lines do not come back failed (and cached so) mid-reload.
 func (s *Service) startCore(cfg []byte, previous ...*profile.Profile) error {
 	s.stopUnlockRun()
+	s.runInput = "" // until it started, what the core runs is not known
 	// Looked at before the start: a file replaced meanwhile counts as not
 	// loaded, at worst one reload too many, never a missed one.
 	setFiles := configSetFiles(cfg)
@@ -159,12 +160,7 @@ func (s *Service) startCore(cfg []byte, previous ...*profile.Profile) error {
 	s.runDeviceNetwork = s.builtDeviceNetwork
 	s.deviceFallbackAt = time.Now()
 	s.runPending = append([]string(nil), s.builtPending...)
-	if len(s.runPending) > 0 && s.ruleKick != nil {
-		select { // fetch the missing rule data now, not at the next tick
-		case s.ruleKick <- struct{}{}:
-		default:
-		}
-	}
+	s.kickPendingRuleData()
 	m := s.builtRules
 	s.runRules.Store(&m)
 	s.runReferences.Store(&ruleReferences{Revision: s.ruleConfigBase(), LoadedAt: time.Now(), Indexes: s.builtIndexes, Layers: m})
@@ -177,6 +173,7 @@ func (s *Service) startCore(cfg []byte, previous ...*profile.Profile) error {
 	s.clearReloadPendingLocked()
 	lines := s.builtRuleLines
 	s.runRuleLines.Store(&lines)
+	s.runInput = s.coreInput(cfg)
 	return nil
 }
 
