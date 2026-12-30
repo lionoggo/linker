@@ -791,16 +791,6 @@ export default function Settings() {
       note: t("set.reloads"),
       cards: [
         {
-          own: true,
-          rows: [
-            status?.features?.tailscale === true && (
-              <Findable anchor="tailscale" text={["Tailscale", words.tailscale]}>
-                <TailscaleSettings preserve={!!s.tun_preserve_tailscale} settingsBusy={busy || helperBusy} server={server} onChanged={() => { void load(); refresh(); }} />
-              </Findable>
-            ),
-          ],
-        },
-        {
           rows: [
             <Row
               anchor="lan"
@@ -820,6 +810,17 @@ export default function Settings() {
               <Switch label={t("set.lan")} on={s.allow_lan} disabled={busy} onChange={(v) => save({ allow_lan: v })} />
             </Row>,
             s.allow_lan && s.lan_user !== undefined && <LANAuthRows s={s} busy={busy} save={save} />,
+          ],
+        },
+        // Last: its list of devices can grow without moving anything.
+        {
+          own: true,
+          rows: [
+            status?.features?.tailscale === true && (
+              <Findable anchor="tailscale" text={["Tailscale", words.tailscale]}>
+                <TailscaleSettings visible={finding || tab === "sharing"} preserve={!!s.tun_preserve_tailscale} settingsBusy={busy || helperBusy} server={server} onChanged={() => { void load(); refresh(); }} />
+              </Findable>
+            ),
           ],
         },
       ],

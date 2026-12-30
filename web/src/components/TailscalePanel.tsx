@@ -1,12 +1,12 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { ArrowLeft, Check, ChevronRight, Copy, ExternalLink, Laptop, Loader2, LogOut, Network, QrCode } from "lucide-react";
+import { ArrowLeft, Check, Copy, ExternalLink, Laptop, Loader2, LogOut, Network, QrCode } from "lucide-react";
 import { QRCodeSVG } from "qrcode.react";
-import { api, type Change, type TailnetPeer, type TailscaleStatus } from "../api";
+import { api, type Change, type TailscaleStatus } from "../api";
 import { useT, type T } from "../i18n";
 import { useApp } from "../state";
 import { errorMessage, Modal, PageLoad, useToast } from "./ui";
 import { TailnetEditor } from "./TailscaleEditor";
-import { HelperHint, TailnetList, TailnetMenu } from "./TailscaleUI";
+import { DeviceRow, HelperHint, onlineFirst, peerName, TailnetList, TailnetMenu } from "./TailscaleUI";
 
 export function tailnetState(data: TailscaleStatus | undefined, coreRunning: boolean, preserve: boolean, t: T): string {
   if (preserve) return t("ts.externalMode");
@@ -19,19 +19,21 @@ export function tailnetState(data: TailscaleStatus | undefined, coreRunning: boo
   return t("ts.starting");
 }
 
-function peerName(peer: TailnetPeer) { return peer.host_name || peer.dns_name || peer.ips?.[0] || peer.id; }
 function httpURL(value?: string) { try { const u = new URL(value || ""); return ["https:", "http:"].includes(u.protocol) && !u.username && !u.password ? u.href : undefined; } catch { return undefined; } }
 function Action({ icon, children, onClick, disabled, href, primary = false }: { icon: ReactNode; children: ReactNode; onClick?: () => void; disabled?: boolean; href?: string; primary?: boolean }) {
   const className = `flex min-h-11 w-full items-center justify-center gap-3 rounded-lg px-4 py-3 text-[13px] font-medium disabled:opacity-50 ${primary ? "btn-primary" : "border border-line bg-panel text-accent-ink hover:bg-fg/[0.025]"}`;
   return href && !disabled ? <a className={className} href={href} target="_blank" rel="noreferrer">{icon}{children}</a> : <button className={className} onClick={onClick} disabled={disabled}>{icon}{children}</button>;
 }
 
-export function TailscalePanel({ server, data, error, preserve, reload, onChanged, onMode, onClose, requestLogin = false, onLoginHandled }: { server: boolean; data?: TailscaleStatus; error?: unknown; preserve: boolean; reload: () => void; onChanged: (change?: Change) => void; onMode: () => void; onClose: () => void; requestLogin?: boolean; onLoginHandled?: () => void }) {
+// device: whose details to open with, instead of the list.
+export interface TailnetDevice { self: boolean; id?: string }
+
+export function TailscalePanel({ device, server, data, error, preserve, reload, onChanged, onMode, onClose, requestLogin = false, onLoginHandled }: { device?: TailnetDevice; server: boolean; data?: TailscaleStatus; error?: unknown; preserve: boolean; reload: () => void; onChanged: (change?: Change) => void; onMode: () => void; onClose: () => void; requestLogin?: boolean; onLoginHandled?: () => void }) {
   const { t } = useT();
   const toast = useToast();
   const { status, refresh } = useApp();
-  const [view, setView] = useState<"home" | "peer" | "settings" | "qr" | "logout">("home");
-  const [selection, setSelection] = useState<{ self: boolean; id?: string }>();
+  const [view, setView] = useState<"home" | "peer" | "settings" | "qr" | "logout">(device ? "peer" : "home");
+  const [selection, setSelection] = useState(device);
   const [editor, setEditor] = useState<{ data: TailscaleStatus; revision: string }>();
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string>();
@@ -111,7 +113,7 @@ export function TailscalePanel({ server, data, error, preserve, reload, onChange
   const openSettings = () => { if (data && revision) { setEditor({ data, revision }); go("settings"); } };
   const openConsole = async () => { try { const result = await api.openBrowser("https://login.tailscale.com/admin/machines"); if (!result.opened) throw new Error(t("reason.app.open_url_failed")); } catch (e) { setFailure(errorMessage(e, t)); } };
   const detailRow = (label: string, value?: string, canCopy = true) => value ? <div className="flex min-h-16 items-center gap-3 border-t border-line/70 px-4 py-3 first:border-0"><div className="min-w-0 flex-1"><p className="text-[12px] text-muted">{label}{canCopy && copied === value ? ` · ${t("ts.copied")}` : ""}</p><p className="selectable mt-1 break-all text-[13px] font-medium">{value}</p></div>{canCopy && <button className="btn-icon shrink-0" onClick={() => copy(value)} aria-label={t("ts.copyValue", { name: label })}>{copied === value ? <Check size={16} className="text-good" /> : <Copy size={16} />}</button>}</div> : null;
-  const selfRow = data?.self ? <button className="flex min-h-16 w-full items-center gap-3 border-t border-line/70 px-4 py-3 text-left hover:bg-fg/[0.025]" disabled={busy} aria-label={`${t("ts.thisDevice")} ${peerName(data.self)}`} onClick={() => { setSelection({ self: true }); go("peer"); }}><Laptop size={19} className="shrink-0 text-accent-ink" /><span className="min-w-0 flex-1"><span className="block truncate text-[13px] font-medium">{peerName(data.self)} · {t("ts.thisDevice")}</span><span className="mt-1 block truncate text-[12px] text-muted">{data.self.ips?.find((ip) => !ip.includes(":"))}</span></span><ChevronRight size={16} className="text-muted" /></button> : null;
+  const selfRow = data?.self ? <DeviceRow peer={data.self} self icon={<Laptop size={19} className="shrink-0 text-accent-ink" />} disabled={busy} onOpen={() => { setSelection({ self: true }); go("peer"); }} /> : null;
   if (view === "settings" && editor) return <TailnetEditor initial={editor.data} live={data} revision={editor.revision} block={block} onClose={close} onBack={back} onChanged={() => { reload(); refresh(); }} onSaved={(change) => { back(); onChanged(change); }} />;
   const leading = view !== "home" ? <button className="btn-icon" disabled={busy} onClick={back} aria-label={t("ts.back")}><ArrowLeft size={16} /></button> : undefined;
   const title = view === "peer" && peer ? peerName(peer) : view === "qr" ? t("ts.authQR") : view === "logout" ? t("ts.logout") : t("ts.title");
@@ -133,7 +135,7 @@ export function TailscalePanel({ server, data, error, preserve, reload, onChange
         <TailnetList><div className="flex min-h-16 items-center gap-3 px-4 py-3" data-tailnet-state tabIndex={-1}><span className={`h-2 w-2 shrink-0 rounded-full ${connected ? "bg-good" : "bg-warn"}`} /><div className="min-w-0"><p className="text-[13px] font-medium">{unavailable ? t("ts.statusError") : tailnetState(data, !!status?.running, preserve, t)}</p>{(data.self?.owner || data.tailnet) && <p className="mt-1 truncate text-[12px] text-muted">{data.self?.owner || data.tailnet}</p>}</div></div>
           {selfRow}
         </TailnetList>
-        <section className="space-y-2"><div className="flex items-center justify-between gap-3 text-[12px] text-muted"><h3>{t("ts.otherDevices")}</h3><span>{t("ts.deviceCount", { online: String(data.peers?.filter((p) => p.online).length ?? 0), total: String(data.peers?.length ?? 0) })}</span></div>{data.peers?.length ? <TailnetList>{data.peers.map((p) => <button key={p.id} data-tailnet-peer={p.id} className="flex min-h-[70px] w-full items-center gap-3 border-t border-line/70 px-4 py-3 text-left first:border-0 hover:bg-fg/[0.025]" disabled={busy} onClick={() => { setSelection({ self: false, id: p.id }); go("peer"); }} aria-label={t("ts.viewDevice", { name: peerName(p) })}><span className={`h-2 w-2 shrink-0 rounded-full ${p.online ? "bg-good" : "bg-muted/60"}`} /><span className="min-w-0 flex-1"><span className="block truncate text-[13px] font-medium">{peerName(p)}</span><span className="mt-1 block truncate text-[12px] text-muted">{p.ips?.find((ip) => !ip.includes(":")) || p.ips?.[0]}</span></span><span className={`shrink-0 text-[11px] ${p.online ? "text-good" : "text-muted"}`}>{t(p.online ? "ts.online" : "ts.offline")}</span><ChevronRight size={16} className="shrink-0 text-muted" /></button>)}</TailnetList> : <p className="py-3 text-[13px] leading-relaxed text-muted">{t("ts.noPeers")}</p>}</section>
+        <section className="space-y-2"><div className="flex items-center justify-between gap-3 text-[12px] text-muted"><h3>{t("ts.otherDevices")}</h3><span>{t("ts.deviceCount", { online: String(data.peers?.filter((p) => p.online).length ?? 0), total: String(data.peers?.length ?? 0) })}</span></div>{data.peers?.length ? <TailnetList>{onlineFirst(data.peers).map((p) => <DeviceRow key={p.id} peer={p} online={!!p.online} disabled={busy} onOpen={() => { setSelection({ self: false, id: p.id }); go("peer"); }} />)}</TailnetList> : <p className="py-3 text-[13px] leading-relaxed text-muted">{t("ts.noPeers")}</p>}</section>
         <p className="text-[12px] text-muted">{t("ts.deviceListHint")}</p>
       </> : <>
         <section className="space-y-2"><h3 className="text-[18px] font-semibold">{t(needsApproval ? "ts.needsApproval" : "ts.loginTitle")}</h3><p className="text-[13px] leading-relaxed text-muted">{t(needsApproval ? "ts.approvalHint" : "ts.loginHint")}</p></section>
