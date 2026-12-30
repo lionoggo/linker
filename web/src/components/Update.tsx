@@ -383,7 +383,7 @@ export function UpdateNotice() {
               {phase === "downloaded" ? t("upd.restart") : phase === "failed" ? t("upd.retry") : t("upd.update")}
             </button>
           ) : (
-            <button className="btn-ghost h-[26px] px-3 text-[12px]" onClick={() => goTo("settings")}>
+            <button className="btn-ghost h-[26px] px-3 text-[12px]" onClick={() => goTo("settings", "version")}>
               {t("upd.how")}
             </button>
           )}

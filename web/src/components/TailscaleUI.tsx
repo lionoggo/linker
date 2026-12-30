@@ -1,6 +1,32 @@
 import { useRef, useState, type ReactNode } from "react";
 import { MoreHorizontal } from "lucide-react";
 import { useT } from "../i18n";
+import { goTo, useApp } from "../state";
+import { needsManualHelper } from "./Enhanced";
+
+// HelperLink goes to where Settings installs or upgrades the Linker Helper:
+// its own row, or enhanced mode's where a person starts it by hand (a server
+// has no enhanced mode). onLeave closes the dialog the link is in.
+function HelperLink({ server, onLeave }: { server: boolean; onLeave?: () => void }) {
+  const { t } = useT();
+  const { status } = useApp();
+  return <button className="text-accent2 hover:underline" onClick={() => { onLeave?.(); goTo("settings", needsManualHelper(status) && !server ? "enhanced" : "helper"); }} data-helper-link>{t("ts.helperOpen")}</button>;
+}
+
+// HelperHint: enhanced mode is on without a Helper that fits, so the
+// built-in tailnet cannot be turned on yet.
+export function HelperHint({ server, onLeave }: { server: boolean; onLeave: () => void }) {
+  const { t } = useT();
+  return <>{t("ts.helperHint")} <HelperLink server={server} onLeave={onLeave} /></>;
+}
+
+// HelperNeeded says in the Tailscale card that the Helper is not there yet.
+export function HelperNeeded({ server }: { server: boolean }) {
+  const { t } = useT();
+  const { status } = useApp();
+  if (!status?.helper || status.helper === "ready") return null;
+  return <p className="px-5 pb-4 text-[12px] text-muted" data-helper-needed>{t(status.helper === "outdated" ? "ts.helperOutdated" : "ts.helperMissing")} <HelperLink server={server} /></p>;
+}
 
 export function TailnetList({ children }: { children: ReactNode }) {
   return <div className="overflow-hidden rounded-xl border border-line/60 bg-panel">{children}</div>;

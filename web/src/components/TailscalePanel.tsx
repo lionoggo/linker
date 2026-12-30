@@ -6,7 +6,7 @@ import { useT, type T } from "../i18n";
 import { useApp } from "../state";
 import { errorMessage, Modal, PageLoad, useToast } from "./ui";
 import { TailnetEditor } from "./TailscaleEditor";
-import { TailnetList, TailnetMenu } from "./TailscaleUI";
+import { HelperHint, TailnetList, TailnetMenu } from "./TailscaleUI";
 
 export function tailnetState(data: TailscaleStatus | undefined, coreRunning: boolean, preserve: boolean, t: T): string {
   if (preserve) return t("ts.externalMode");
@@ -26,7 +26,7 @@ function Action({ icon, children, onClick, disabled, href, primary = false }: { 
   return href && !disabled ? <a className={className} href={href} target="_blank" rel="noreferrer">{icon}{children}</a> : <button className={className} onClick={onClick} disabled={disabled}>{icon}{children}</button>;
 }
 
-export function TailscalePanel({ data, error, preserve, reload, onChanged, onMode, onClose, requestLogin = false, onLoginHandled }: { data?: TailscaleStatus; error?: unknown; preserve: boolean; reload: () => void; onChanged: (change?: Change) => void; onMode: () => void; onClose: () => void; requestLogin?: boolean; onLoginHandled?: () => void }) {
+export function TailscalePanel({ server, data, error, preserve, reload, onChanged, onMode, onClose, requestLogin = false, onLoginHandled }: { server: boolean; data?: TailscaleStatus; error?: unknown; preserve: boolean; reload: () => void; onChanged: (change?: Change) => void; onMode: () => void; onClose: () => void; requestLogin?: boolean; onLoginHandled?: () => void }) {
   const { t } = useT();
   const toast = useToast();
   const { status, refresh } = useApp();
@@ -144,7 +144,7 @@ export function TailscalePanel({ data, error, preserve, reload, onChanged, onMod
           {loginURL && <button className="btn-ghost" disabled={busy} onClick={() => act("copy")}>{t("ts.copyLogin")}</button>}
           <p className="text-[12px] leading-relaxed text-muted">{t("ts.loginBrowserHint")}</p>
         </section>}
-        {helperBlocked && !loginURL && <p className="text-[12px] text-warn">{t("ts.helperHint")}</p>}
+        {helperBlocked && !loginURL && <p className="text-[12px] text-warn"><HelperHint server={server} onLeave={onClose} /></p>}
       </>}
     </div>
   </Modal>;

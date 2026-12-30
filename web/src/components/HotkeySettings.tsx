@@ -86,14 +86,16 @@ export function HotkeySettings() {
     }
   };
   return (
-    <section className="card overflow-hidden" aria-label={t("hotkey.title")}>
+    <section aria-label={t("hotkey.title")}>
+      <h2 className="label px-1 pb-1.5">{t("hotkey.title")}</h2>
+      <div className="card overflow-hidden">
       <div className="border-b border-line px-5 py-3">
-        <div className="label">{t("hotkey.title")}</div>
-        <div className="mt-1 text-[12px] text-muted">{t("hotkey.hint")}</div>
+        <div className="text-[12px] text-muted">{t("hotkey.hint")}</div>
         <div className="mt-1 text-[12px] text-muted">{t("hotkey.example")}</div>
         {!view.ready && <div className="mt-1 text-[12px] text-muted">{t("hotkey.starting")}</div>}
       </div>
       {hotkeyActions.map((action) => <Binding key={action} action={action} view={view} busy={busy} save={save} />)}
+      </div>
     </section>
   );
 }

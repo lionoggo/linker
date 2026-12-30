@@ -16,7 +16,7 @@ import {
   Settings as Gear,
   Loader2,
 } from "lucide-react";
-import { useApp } from "./state";
+import { showAnchor, useApp } from "./state";
 import { useHealth, useHealthSource } from "./home/useHealth";
 import { api } from "./api";
 import { keepWindowOnLinker } from "./appLinks";
@@ -160,9 +160,10 @@ export default function App() {
     history.replaceState(null, "", `#${page}`);
     const go = (e: Event) => {
       // "whats-new" (an update notification) opens the release notes over
-      // Settings.
+      // Settings, at the version.
       if ((e as CustomEvent<string>).detail === "whats-new") {
         setPage("settings");
+        showAnchor("version");
         window.dispatchEvent(new CustomEvent("linker-whats-new"));
         return;
       }
