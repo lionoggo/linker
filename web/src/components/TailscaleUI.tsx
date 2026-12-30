@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { ChevronRight, MoreHorizontal } from "lucide-react";
 import type { TailnetPeer } from "../api";
 import { useT } from "../i18n";
@@ -26,7 +26,7 @@ export function HelperNeeded({ server }: { server: boolean }) {
   const { t } = useT();
   const { status } = useApp();
   if (!status?.helper || status.helper === "ready") return null;
-  return <p className="px-5 pb-4 text-[12px] text-muted" data-helper-needed>{t(status.helper === "outdated" ? "ts.helperOutdated" : "ts.helperMissing")} <HelperLink server={server} /></p>;
+  return <span className="mt-1 block" data-helper-needed>{t(status.helper === "outdated" ? "ts.helperOutdated" : "ts.helperMissing")} <HelperLink server={server} /></span>;
 }
 
 export function peerName(peer: TailnetPeer) { return peer.host_name || peer.dns_name || peer.ips?.[0] || peer.id; }
@@ -59,8 +59,6 @@ export function TailnetMenu({ items, disabled }: { items: { label: string; icon:
   const { t } = useT();
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLDivElement>(null);
-  // The card is the last on its page: bring a menu below the fold into view.
-  useLayoutEffect(() => { if (open) box.current?.querySelector("[role=menu]")?.scrollIntoView({ block: "nearest" }); }, [open]);
   return <div className="relative shrink-0" ref={box} onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setOpen(false); }} onKeyDown={(e) => {
     if (e.key === "Escape" && open) { e.stopPropagation(); setOpen(false); box.current?.querySelector<HTMLButtonElement>("button")?.focus(); }
     if (["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key) && open) {

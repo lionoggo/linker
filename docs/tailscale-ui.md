@@ -1,10 +1,26 @@
 # Tailscale desktop controls
 
 Open **Settings → Sharing → Tailscale**. The card is the last one there, below
-the local network settings. It shows the connection state and, until it is
-connected, one primary action such as **Log in to Tailscale**. Authentication
-and any required administrator approval complete joining the tailnet; there is
-no further inbound/outbound setup step.
+the local network settings. Its first row is one setting with three values:
+
+- **Off**: Linker doesn't use Tailscale.
+- **External app**: the Tailscale app on this computer manages it. Linker
+  leaves it alone and doesn't list its devices.
+- **Built-in**: Linker connects to the tailnet itself.
+
+It shows the mode in force. Choosing another one opens a confirmation; the
+control keeps the current mode until that is saved, and cancelling or a
+failure changes nothing (see [Mode changes](#mode-changes-and-compatibility)).
+
+With Built-in an **Account** row opens below: the connection state, the
+account once connected, and one button, **Log in** while logged out and
+**Manage** otherwise. Both open the same panel. Authentication and any required
+administrator approval complete joining the tailnet; there is no further
+inbound/outbound setup step.
+
+While the state is first read nothing is selected. When it cannot be read, the
+card says so with a link that tries again; the mode cannot be changed until a
+read succeeds.
 
 ## Login and devices
 
@@ -21,11 +37,11 @@ with both text and dot online states. A configured profile or saved identity
 alone is not treated as connected. An empty list means no other devices
 have joined; this device's address remains available.
 
-Once connected, the card itself lists up to five devices: this one first and
+Once connected, the devices follow below the Account row, up to five of them: this one first and
 marked, then those online, then those offline, each with its state in words
 and a dot, in the panel's order. A row opens the panel on that device's
-details. Below them, **View all N devices** (when there are more) or **Open
-the device list** opens the panel's list. The card shows devices only while
+details. When there are more, **View all N devices** ends the list and opens
+the panel's own, as **Manage** does. The card shows devices only while
 the tailnet is connected and was read in the last ten seconds; otherwise it
 shows the state alone. It is read every three seconds while the Sharing tab
 and the window can be seen, and never starts the core or a login. A search in
@@ -80,11 +96,12 @@ rules; ordinary login does not enable this forwarding.
 
 ## Mode changes and compatibility
 
-The Settings card's More menu offers **Switch to external client** and
-**Disable built-in Tailscale**. These are separate from logout. Disabling
-or switching stops the built-in connection and keeps its identity until
-explicit logout. The external application manages its own account and
-connectivity; the card says externally managed rather than connected.
+The mode is chosen in the card's first row (**Off**, **External app**,
+**Built-in**), and each choice asks first, by mouse and by keyboard. It is
+separate from logout. Leaving Built-in stops the built-in connection and keeps
+its identity until explicit logout. The external application manages its own
+account and connectivity; the card says that it does, and has no account or
+devices.
 
 A mode change saves the built-in block and external preservation in one
 revision-checked transaction, with one focused confirmation. Invalid or

@@ -81,7 +81,9 @@ async function fixture(browser, options = {}) {
     } else {
       switch (url.pathname) {
         case "/v1/status": body = state.status; break;
-        case "/v1/settings": body = state.settings; break;
+        case "/v1/settings":
+          if (state.settingsHold) await state.settingsHold;
+          body = state.settings; break;
         case "/v1/tailscale":
           state.reads++;
           if (state.hold) await state.hold;
@@ -146,12 +148,22 @@ async function run(browser, engine) {
   const more = async () => { await page.getByRole('dialog').getByRole('button', { name: 'More actions', exact: true }).click(); };
   const options = async () => { if (!(await panel().count())) await openPanel(); await self(); await more(); await page.getByRole('menuitem', { name: 'Network options', exact: true }).click(); await editor().waitFor(); };
   const apply = async () => { await page.locator('[data-tailscale-save]:enabled').click(); await home().waitFor(); };
+  // The mode control: which value it shows, and choosing one.
+  const card = page.locator('[data-tailscale-settings]');
+  const modes = card.getByRole('group', { name: 'Tailscale', exact: true });
+  const segment = (name) => modes.getByRole('button', { name, exact: true });
+  const pressed = () => modes.locator('[aria-pressed="true"]').allInnerTexts();
+  const modeIs = async (want) => { for (let i = 0; i < 200 && (await pressed()).join() !== want; i++) await page.waitForTimeout(25); assert.deepEqual(await pressed(), want ? [want] : []); };
+  const confirm = page.locator('[data-tailscale-mode-confirm]');
+  const save = async () => { await page.locator('[data-tailscale-mode-save]').click(); await page.locator('[data-tailscale-mode-save]').waitFor({ state: 'detached' }); };
+  const focused = (name) => page.waitForFunction((n) => document.activeElement?.textContent === n && !!document.activeElement.closest('[data-tailscale-settings]'), name);
   const tick = () => page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
   try {
     await go(); await page.locator('[data-tailscale-open]:enabled').waitFor();
     assert.equal(await page.locator('[data-tailscale-settings]').getByRole('radio').count(), 0);
     assert.equal(await page.locator('[data-tailscale-settings] input, [data-tailscale-settings] select').count(), 0);
-    assert.equal(await page.locator('[data-tailscale-open]').innerText(), 'Open the device list');
+    assert.equal(await page.locator('[data-tailscale-open]').innerText(), 'Manage');
+    assert.deepEqual(await modes.getByRole('button').allInnerTexts(), ['Off', 'External app', 'Built-in']); await modeIs('Built-in');
     await openPanel(); assert.equal(state.mutations.length, 0);
     assert.equal(await page.getByRole('dialog').count(), 1);
     assert.equal(await panel().getByRole('button', { name: 'Tailnet settings', exact: true }).count(), 0);
@@ -273,19 +285,89 @@ async function run(browser, engine) {
     check(`${engine}: logout is a separate confirmed action and Cancel keeps this-device details`);
 
     state.tailnet.state = 'Running'; state.tailnet.joined = true; delete state.tailnet.auth_url;
-    await go(); await page.locator('[data-tailscale-settings]').getByRole('button', { name: 'More actions', exact: true }).click();
-    await page.getByRole('menuitem', { name: 'Switch to external client', exact: true }).click();
-    const beforeMode = state.mutations.length; await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await go(); await modeIs('Built-in');
+    assert.equal(await card.getByRole('button', { name: 'More actions', exact: true }).count(), 0);
+    assert.equal(await card.locator('.btn-primary').count(), 0);
+    const beforeMode = state.mutations.length;
+    for (const [name, title] of [['External app', 'Switch to external client'], ['Off', 'Disable built-in Tailscale']]) {
+      // Cancel, Escape and choosing the mode it has already change nothing.
+      for (const leave of [() => page.getByRole('button', { name: 'Cancel', exact: true }).click(), () => page.keyboard.press('Escape')]) {
+        await segment(name).click(); await page.getByRole('dialog', { name: title, exact: true }).waitFor(); assert.deepEqual(await pressed(), ['Built-in']);
+        await leave(); await confirm.waitFor({ state: 'detached' }); await focused(name); assert.deepEqual(await pressed(), ['Built-in']);
+      }
+    }
+    await segment('Built-in').click(); assert.equal(await confirm.count(), 0);
     assert.equal(state.mutations.length, beforeMode);
-    await page.locator('[data-tailscale-settings]').getByRole('button', { name: 'More actions', exact: true }).click();
-    await page.getByRole('menuitem', { name: 'Switch to external client', exact: true }).click();
-    await page.locator('[data-tailscale-mode-save]').click();
-    await page.waitForFunction(() => document.querySelector('[data-tailscale-summary]')?.textContent.includes('Managed by external client'));
-    assert.equal(state.mutations.length, beforeMode + 1); assert.equal(state.mutations.at(-1).input.off, true); assert.equal(state.mutations.at(-1).input.preserve_external, true);
-    await page.locator('[data-tailscale-open]').click(); await page.locator('[data-tailscale-mode-save]').click();
+    check(`${engine}: the control keeps the current mode while asking, and Cancel or Escape changes nothing`);
+
+    // By keyboard: moving through the control does nothing; Enter and Space
+    // ask first, held or not, and only the dialog's own button changes the mode.
+    await segment('Off').focus();
+    for (const key of ['ArrowRight', 'ArrowLeft', 'End', 'Home', 'ArrowDown', 'Tab', 'Tab', 'Shift+Tab']) await page.keyboard.press(key);
+    await focused('External app'); assert.equal(await confirm.count(), 0); assert.deepEqual(await pressed(), ['Built-in']);
+    for (const key of ['Enter', 'Space']) {
+      await page.keyboard.press(key); await confirm.waitFor();
+      await page.keyboard.press(key); await page.keyboard.press('ArrowRight');
+      assert.equal(await confirm.count(), 1); assert.equal(state.mutations.length, beforeMode);
+      await page.keyboard.press('Escape'); await confirm.waitFor({ state: 'detached' }); await focused('External app');
+    }
+    assert.equal(state.mutations.length, beforeMode); assert.deepEqual(await pressed(), ['Built-in']);
+    check(`${engine}: the keyboard changes the mode only through the confirmation`);
+
+    state.conflict = true; await segment('External app').click(); await page.locator('[data-tailscale-mode-save]').click();
+    await page.getByRole('dialog').getByRole('alert').waitFor(); assert.equal(state.mutations.length, beforeMode + 1);
+    assert.deepEqual(await pressed(), ['Built-in']); await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await confirm.waitFor({ state: 'detached' }); await modeIs('Built-in'); await page.locator('[data-tailscale-devices]').waitFor();
+    assert(!state.settings.tun_preserve_tailscale); state.conflict = false;
+    check(`${engine}: a refused change says why and leaves the mode as it was`);
+
+    // The tailnet and the settings are read apart: with one of them late, the
+    // control must not pass through a mode nobody chose.
+    const watch = () => page.evaluate(() => {
+      const now = () => document.querySelector('[data-tailscale-settings] [aria-pressed="true"]')?.textContent ?? '';
+      window.seenModes = [now()];
+      window.modeWatch?.disconnect();
+      window.modeWatch = new MutationObserver(() => { if (now() !== window.seenModes.at(-1)) window.seenModes.push(now()); });
+      window.modeWatch.observe(document.querySelector('[data-tailscale-settings]'), { subtree: true, childList: true, characterData: true, attributes: true });
+    });
+    const late = async (act) => {
+      let release; state.settingsHold = new Promise((r) => { release = r; }); const reads = state.reads;
+      await act(); for (let i = 0; i < 400 && state.reads < reads + 2; i++) await page.waitForTimeout(25);
+      state.settingsHold = undefined; release();
+    };
+    await watch(); const beforeExternal = state.mutations.length;
+    await late(async () => { await segment('External app').click(); await save(); });
+    await modeIs('External app'); await focused('External app');
+    assert.equal(state.mutations.length, beforeExternal + 1); assert.equal(state.mutations.at(-1).input.off, true); assert.equal(state.mutations.at(-1).input.preserve_external, true);
+    assert.match(await card.innerText(), /The Tailscale app on this computer manages it\. Linker doesn't list its devices\./);
+    assert.equal(await page.locator('[data-tailscale-open], [data-tailscale-devices], [data-tailnet-self], [data-tailnet-peer]').count(), 0);
+    await segment('Off').click(); await page.getByRole('dialog', { name: 'Stop keeping the external client', exact: true }).waitFor();
+    await page.getByRole('button', { name: 'Cancel', exact: true }).click(); await confirm.waitFor({ state: 'detached' });
+    await late(async () => { await segment('Built-in').click(); await save(); });
     await home().waitFor(); await page.getByRole('button', { name: 'Reopen login page', exact: true }).waitFor();
     assert.equal(state.settings.tun_preserve_tailscale, false); assert.equal(state.tailnet.configured, true); await close();
-    check(`${engine}: secondary mode actions are focused, atomic and continue directly into login`);
+    await page.waitForFunction(() => document.activeElement?.hasAttribute('data-tailscale-open'));
+    assert.deepEqual(await page.evaluate(() => window.seenModes), ['Built-in', 'External app', 'Built-in']);
+    check(`${engine}: external mode has no account or devices; each change is atomic, shows no other mode on the way, and Built-in goes on to the login`);
+
+    await segment('Off').click(); await save(); await modeIs('Off'); await focused('Off');
+    assert.equal(state.mutations.at(-1).input.off, true); assert.equal(state.mutations.at(-1).input.preserve_external, false);
+    assert.match(await card.innerText(), /Linker doesn't use Tailscale/); assert.equal(await page.locator('[data-tailscale-open]').count(), 0);
+    await segment('External app').click(); await save(); await modeIs('External app');
+    await segment('Off').click(); await page.getByRole('dialog', { name: 'Stop keeping the external client', exact: true }).waitFor(); await save(); await modeIs('Off');
+    assert.equal(state.settings.tun_preserve_tailscale, false);
+    check(`${engine}: off and external can each be chosen from the other, with their own confirmation`);
+
+    // A search finds the card in every mode, without the devices.
+    const search = page.locator('[data-search]');
+    for (const [configured, preserve, name] of [[false, false, 'Off'], [false, true, 'External app'], [true, false, 'Built-in']]) {
+      Object.assign(state.tailnet, { configured, running: configured, state: configured ? 'Running' : '', joined: true }); state.settings.tun_preserve_tailscale = preserve;
+      delete state.tailnet.auth_url; await go(); await modeIs(name); await page.keyboard.press('Control+f');
+      for (const q of ['tailscale', 'external app', 'built-in', 'account', '组网']) { await search.fill(q); await modes.waitFor(); assert.equal(await page.locator('[data-tailscale-devices]:visible').count(), 0, q); }
+      await search.fill('MacBook'); await page.locator('[data-find-none]').waitFor(); await page.keyboard.press('Escape');
+    }
+    await page.locator('[data-tailscale-devices]').waitFor();
+    check(`${engine}: a search finds the control in every mode and leaves the devices out`);
 
     state.tailnet.state = 'NeedsLogin'; state.tailnet.joined = false; state.tailnet.auth_url = state.loginURL;
     state.status.running = false; state.tailnet.running = false; await go();
@@ -308,7 +390,9 @@ async function run(browser, engine) {
     state.tailnet.running = true; state.statusError = true; state.status.helper = 'outdated';
     // Linker's own proxy (owned): an upgrade never takes over another app's.
     state.status.running = true; state.status.system_proxy = { enabled: true, owned: true }; await go();
-    assert(await page.locator('[data-tailscale-open]').isDisabled());
+    // Without a first answer nothing is chosen, and nothing can be.
+    await card.locator('[data-tailscale-problem]').getByRole('button', { name: 'Try again', exact: true }).waitFor();
+    assert.deepEqual(await pressed(), []); assert(await segment('Off').isDisabled()); assert.equal(await page.locator('[data-tailscale-open]').count(), 0);
     assert.equal(await page.locator('[data-tailscale-settings]').getByRole('button', { name: 'Upgrade Helper' }).count(), 0);
     await page.locator('[data-helper-needed] [data-helper-link]').click(); await page.locator('[data-anchor="helper"].anchor-flash').waitFor();
     assert(!(await page.getByRole('button', { name: 'Upgrade Helper', exact: true }).isDisabled()));
@@ -338,19 +422,12 @@ async function run(browser, engine) {
     state.status.features.tailscale = true; state.tailnet.configured = true; state.tailnet.state = 'Running';
     state.tailnet.joined = true; state.tailnet.running = true; state.tailnet.error = 'tailnet endpoint unavailable';
     await go();
-    const cardMenu = page.locator('[data-tailscale-settings]').getByRole('button', { name: 'More actions', exact: true });
-    // go() waits for the page's settings, not for the tailnet's status: until
-    // that answers the card has nothing to act on and its menu is disabled.
-    await page.locator('[data-tailscale-summary]').waitFor();
-    assert.equal(await cardMenu.isDisabled(), false);
-    await cardMenu.click(); await page.getByRole('menuitem', { name: 'Disable built-in Tailscale', exact: true }).click();
-    const beforeStatusDisable = state.mutations.length; await page.locator('[data-tailscale-mode-save]').click();
-    await page.locator('[data-tailscale-mode-save]').waitFor({ state: 'detached' });
+    await modeIs('Built-in'); await card.locator('[data-tailscale-problem]').getByRole('button', { name: 'Refresh status', exact: true }).waitFor();
+    assert.equal(await page.locator('[data-tailscale-open]:enabled').innerText(), 'Manage');
+    const beforeStatusDisable = state.mutations.length; await segment('Off').click(); await save();
     assert.equal(state.mutations.length, beforeStatusDisable + 1); assert.equal(state.mutations.at(-1).input.off, true);
     state.tailnet.configured = true; state.tailnet.state = 'Running'; state.tailnet.joined = true; state.tailnet.running = true;
-    await go(); await cardMenu.click(); await page.getByRole('menuitem', { name: 'Switch to external client', exact: true }).click();
-    const beforeStatusExternal = state.mutations.length; await page.locator('[data-tailscale-mode-save]').click();
-    await page.locator('[data-tailscale-mode-save]').waitFor({ state: 'detached' });
+    await go(); await modeIs('Built-in'); const beforeStatusExternal = state.mutations.length; await segment('External app').click(); await save();
     assert.equal(state.mutations.length, beforeStatusExternal + 1);
     assert.equal(state.mutations.at(-1).input.off, true); assert.equal(state.mutations.at(-1).input.preserve_external, true);
     assert.equal(state.settings.tun_preserve_tailscale, true);
@@ -393,7 +470,6 @@ async function run(browser, engine) {
     check(`${engine}: device details restore list scroll while the header stays fixed`);
 
     // The devices in the card.
-    const card = page.locator('[data-tailscale-settings]');
     const list = page.locator('[data-tailscale-devices]');
     const names = () => list.locator('[data-tailnet-self], [data-tailnet-peer]').evaluateAll((rows) => rows.map((r) => r.title));
     const listed = async (want) => { for (let i = 0; i < 200 && JSON.stringify(await names()) !== JSON.stringify(want); i++) await page.waitForTimeout(25); assert.deepEqual(await names(), want); };
@@ -403,17 +479,19 @@ async function run(browser, engine) {
     const listStart = state.mutations.length;
     state.tailnet.peers = []; await go(); await listed(['MacBook']);
     assert.match(await list.innerText(), /This device[\s\S]*Online[\s\S]*Other devices appear here after joining/);
-    assert.equal(await page.locator('[data-tailscale-open]').innerText(), 'Open the device list');
+    assert.equal(await page.locator('[data-tailscale-all]').count(), 0);
     state.tailnet.peers = peers(2); await go(); await listed(['MacBook', 'Device 1', 'Device 2']);
-    assert.equal(await page.locator('[data-tailscale-open]').innerText(), 'Open the device list');
+    assert.equal(await page.locator('[data-tailscale-all]').count(), 0);
     assert.match(await list.locator('[data-tailnet-peer=d1]').innerText(), /100\.64\.2\.1\s+Online/);
     assert.match(await list.locator('[data-tailnet-peer=d2]').innerText(), /100\.64\.2\.2\s+Offline/);
     assert.equal(await list.locator('[data-tailnet-peer=d2] .bg-good').count(), 0);
     state.tailnet.peers = peers(4); await go(); await listed(['MacBook', 'Device 1', 'Device 3', 'Device 4', 'Device 2']);
-    assert.equal(await page.locator('[data-tailscale-open]').innerText(), 'Open the device list');
+    assert.equal(await page.locator('[data-tailscale-all]').count(), 0);
     state.tailnet.peers = peers(11); await go(); await listed(['MacBook', 'Device 1', 'Device 3', 'Device 4', 'Device 6']);
-    assert.equal(await page.locator('[data-tailscale-open]').innerText(), 'View all 12 devices');
     assert.equal(await card.locator('.btn-primary').count(), 0);
+    assert.equal(await page.locator('[data-tailscale-all]').innerText(), 'View all 12 devices');
+    await page.locator('[data-tailscale-all]').click(); await home().waitFor(); await close();
+    await page.waitForFunction(() => document.activeElement?.hasAttribute('data-tailscale-all'));
     await openPanel();
     assert.deepEqual(await panel().locator('[data-tailnet-peer]').evaluateAll((rows) => rows.map((r) => r.title)), [1, 3, 4, 6, 7, 9, 10, 2, 5, 8, 11].map((n) => `Device ${n}`));
     await close();
@@ -460,7 +538,7 @@ async function run(browser, engine) {
       await go(); await listed(['MacBook', 'Device 3', 'Device 1', 'Device 2']);
       change(); await tick(); await list.waitFor({ state: 'detached', timeout: 8000 });
       assert.match(await card.innerText(), text); assert.doesNotMatch(await card.innerText(), /Online|Device 3/);
-      assert.equal(await card.locator('.btn-primary').count(), 1);
+      assert.equal(await card.locator('.btn-primary').count(), 0);
       undo();
     };
     await gone(() => { state.statusError = true; }, () => { state.statusError = false; }, /Could not read the current connection state/);
@@ -468,11 +546,11 @@ async function run(browser, engine) {
     await gone(() => { state.tailnet.running = false; state.status.running = false; }, () => { state.tailnet.running = true; state.status.running = true; }, /Connection paused/);
     await gone(() => { state.tailnet.state = 'Starting'; }, () => { state.tailnet.state = 'Running'; }, /Connecting to the tailnet/);
     await gone(() => { state.tailnet.state = 'NeedsMachineAuth'; }, () => { state.tailnet.state = 'Running'; }, /Waiting for administrator approval/);
-    await gone(() => { state.tailnet.state = 'NeedsLogin'; state.tailnet.joined = false; }, () => { state.tailnet.state = 'Running'; state.tailnet.joined = true; }, /Log in to Tailscale/);
-    await gone(() => { state.tailnet.configured = false; }, () => { state.tailnet.configured = true; }, /Not enabled/);
+    await gone(() => { state.tailnet.state = 'NeedsLogin'; state.tailnet.joined = false; }, () => { state.tailnet.state = 'Running'; state.tailnet.joined = true; }, /Not logged in[\s\S]*Log in/);
+    await gone(() => { state.tailnet.configured = false; }, () => { state.tailnet.configured = true; }, /Linker doesn't use Tailscale/);
     // Managed by the external client: its devices are not ours to show.
     state.tailnet.configured = false; state.settings.tun_preserve_tailscale = true; await go();
-    await page.locator('[data-tailscale-summary]', { hasText: 'Managed by external client' }).waitFor(); assert.equal(await list.count(), 0);
+    await modeIs('External app'); assert.equal(await list.count(), 0);
     state.tailnet.configured = true; state.settings.tun_preserve_tailscale = false;
     check(`${engine}: a connection that drops, or an answer that stops coming, takes the devices away`);
     assert.equal(state.mutations.length, listStart);
@@ -488,12 +566,53 @@ async function run(browser, engine) {
       // The mark stays when the name is cut short.
       const mark = { en: 'This device', zh: '此设备', 'zh-TW': '此裝置' }[lang];
       assert(await list.locator('[data-tailnet-self]').getByText(mark).evaluate((e) => e.scrollWidth <= e.clientWidth + 1 && e.getBoundingClientRect().width > 0));
-      // The menu of the last card on the page opens in view.
-      await card.getByRole('button', { name: lang === 'en' ? 'More actions' : '更多操作', exact: true }).click();
-      assert(await page.getByRole('menu').evaluate((m) => m.getBoundingClientRect().bottom <= innerHeight + 1)); await page.keyboard.press('Escape');
+      // The control and the button stay whole beside a long account name.
+      const owner = state.tailnet.self.owner; state.tailnet.self.owner = `${'a-very-long-account-name'.repeat(5)}@example.test`;
+      await tick(); await page.locator('[data-tailscale-summary]', { hasText: 'a-very-long' }).waitFor(); await fits();
+      const box = await card.boundingBox();
+      for (const el of [...await card.locator('button').all(), page.locator('[data-tailscale-summary]')]) { const r = await el.boundingBox(); assert(r.x >= box.x && r.x + r.width <= box.x + box.width + 1, `${lang} ${width}`); }
+      assert.equal(new Set(await card.getByRole('group').getByRole('button').evaluateAll((b) => b.map((e) => e.getBoundingClientRect().top))).size, 1);
+      state.tailnet.self.owner = owner;
     }
     await page.evaluate(() => localStorage.setItem('linker.lang', 'en')); await page.setViewportSize({ width: 860, height: 600 }); state.tailnet.self.host_name = selfName;
     check(`${engine}: long names are cut inside their row in three languages at 1100 and 860`);
+
+    // Every state the card can be in, in the narrowest window.
+    const saved = { tailnet: state.tailnet, status: { ...state.status }, settings: { ...state.settings } };
+    const on = { ...state.tailnet, self: undefined, peers: [] };
+    const states = {
+      off: { tailnet: { configured: false, running: false } },
+      external: { tailnet: { configured: false, running: false }, settings: { tun_preserve_tailscale: true } },
+      'external, no Helper': { tailnet: { configured: false, running: false }, settings: { tun_preserve_tailscale: true }, status: { helper: 'missing' } },
+      'logged out, old Helper': { tailnet: { state: 'NeedsLogin', joined: false }, status: { helper: 'outdated' } },
+      approval: { tailnet: { state: 'NeedsMachineAuth' } },
+      connecting: { tailnet: { state: 'Starting' } },
+      stopped: { tailnet: { running: false }, status: { running: false } },
+      'status error': { tailnet: { error: 'gone' } },
+      'failed read': { fails: true },
+    };
+    for (const lang of ['en', 'zh', 'zh-TW']) {
+      await page.evaluate((l) => localStorage.setItem('linker.lang', l), lang);
+      for (const [name, v] of Object.entries(states)) {
+        state.tailnet = { ...on, ...v.tailnet }; state.status = { ...saved.status, helper: 'ready', ...v.status }; state.settings = { ...saved.settings, ...v.settings }; state.statusError = !!v.fails;
+        await go(); await card.locator('[data-tailscale-hint], [data-tailscale-problem]').first().waitFor(); await fits();
+        const wrong = await card.evaluate((root) => {
+          const out = []; const box = root.getBoundingClientRect();
+          for (const el of root.querySelectorAll('*')) {
+            const r = el.getBoundingClientRect(); const css = getComputedStyle(el);
+            if (!r.width || el.closest('svg') || ![...el.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim())) continue;
+            if (r.right > box.right || r.left < box.left) out.push(`outside: ${el.textContent}`);
+            if (el.scrollWidth > el.clientWidth + 1 && css.display !== 'inline') out.push(`cut: ${el.textContent}`);
+            if (![10, 11, 12, 13, 14, 18, 24].includes(parseFloat(css.fontSize))) out.push(`${css.fontSize}: ${el.textContent}`);
+          }
+          if (new Set([...root.querySelectorAll('[aria-pressed]')].map((e) => Math.round(e.getBoundingClientRect().top))).size !== 1) out.push('the control takes two rows');
+          return out;
+        });
+        assert.deepEqual(wrong, [], `${name} ${lang}`);
+      }
+    }
+    Object.assign(state, saved); state.statusError = false; await page.evaluate(() => localStorage.setItem('linker.lang', 'en'));
+    check(`${engine}: every state of the card fits 860 in three languages, on one row and in the seven font sizes`);
 
     state.tailnet.peers = [{ id: 'p1', host_name: 'Exit one', ips: ['100.64.0.2'], online: true, exit_node_option: true }];
     for (const lang of ['en', 'zh', 'zh-TW']) for (const theme of ['light', 'dark']) {

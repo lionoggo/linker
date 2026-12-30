@@ -6171,7 +6171,7 @@ async function settingsTabs(browser, base, api, shots) {
       await landed(page, "helper", "connection");
       // The dialog that is blocked by it points there too, and closes.
       await settingsTab(page, "sharing");
-      await page.locator("[data-tailscale-open]:enabled").click();
+      await card.getByRole("button", { name: "Built-in", exact: true }).click();
       const dialog = page.getByRole("dialog");
       await dialog.getByText("Settings › Connection › Enhanced mode", { exact: false }).waitFor();
       await dialog.locator("[data-helper-link]").click();

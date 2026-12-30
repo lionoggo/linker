@@ -39,7 +39,7 @@ Linker brings desktop controls and agent automation to the same proxy engine. Se
 | **Bring your own configuration** | Import share links, subscriptions (base64, Clash and sing-box JSON), Clash/mihomo configurations and Surge profiles (`.conf`) and modules (`.sgmodule`). Manage rule subscriptions and readable YAML profiles. |
 | **Let an agent help** | Use the same engine through the CLI, local HTTP API, MCP server and installable skill, with structured output and dry-run support. Or ask the [built-in AI assistant](docs/assistant.md) with your own API key: it explains routes and suggests changes you apply. |
 | **Separate browser profiles** | An optional Dia/Chromium extension pins an independent profile to a node and checks a website before opening it. |
-| **Be a tailnet node** | Log in from Settings → Sharing → Tailscale, then view devices and copy their addresses. Ordinary bidirectional access needs no inbound/outbound setup. Optional internet exits and subnet sharing live under this device's Network options. A `tailscale` profile block also supports Headscale and Taildrop through the CLI and API. No Tailscale app needed. |
+| **Be a tailnet node** | Choose Built-in in Settings → Sharing → Tailscale and log in, then view devices and copy their addresses. Ordinary bidirectional access needs no inbound/outbound setup. Optional internet exits and subnet sharing live under this device's Network options. A `tailscale` profile block also supports Headscale and Taildrop through the CLI and API. No Tailscale app needed. |
 
 On macOS, closing the window keeps Linker running in the menu bar. Quit and
 Cmd+Q finish Linker's proxy and DNS recovery before termination. Failed
