@@ -3585,16 +3585,24 @@ async function interactions(browser, base, api, shots) {
       try {
         await go("policies");
         const card = page.locator('main [data-group="Proxy"]');
-        const members = card.locator("[data-member]");
-        const next = card.locator("[data-group-more]");
-        await next.waitFor({ state: "attached" });
-        // The end of the first page may already have been in view while the
-        // page settled, and asked for the second; never all at once.
-        const first = await members.count();
-        if (first !== 120 && first !== 240) throw new Error(`${first} members drawn at first`);
-        if (!(await next.textContent()).includes(String(300 - first))) throw new Error(`${first} members drawn, ${await next.textContent()}`);
-        await next.scrollIntoViewIfNeeded();
-        await until(async () => (await members.count()) > first, "more members drawn");
+        await card.locator("[data-group-more]").waitFor({ state: "attached" });
+        // How many are drawn and how many are said to be left, in one look:
+        // the page may draw the next ones between two. They add up to 300 at
+        // every look.
+        const look = async () => {
+          const [drawn, more] = await card.evaluate((c) => [c.querySelectorAll("[data-member]").length, c.querySelector("[data-group-more]")?.textContent ?? ""]);
+          if (more !== (drawn < 300 ? `Show more (${300 - drawn} left)` : "")) throw new Error(`${drawn} members drawn, ${more || "nothing more offered"}`);
+          return drawn;
+        };
+        // go() opens the folded group below, which can scroll the end of the
+        // first page into view and ask for the second; never all at once.
+        let drawn = await look();
+        if (drawn !== 120 && drawn !== 240) throw new Error(`${drawn} members drawn at first`);
+        while (drawn < 300) {
+          const was = drawn;
+          await card.evaluate((c) => c.querySelector("[data-group-more]")?.scrollIntoView({ block: "center" }));
+          await until(async () => (drawn = await look()) > was, "more members drawn");
+        }
       } finally {
         await page.unroute("**/v1/status", many);
       }
