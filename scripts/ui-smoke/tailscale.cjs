@@ -108,7 +108,9 @@ async function fixture(browser, options = {}) {
   const go = async (hash = "settings") => {
     await page.goto(`http://linker-fixture.test/?fixture=${++navigation}#${hash}`);
     await page.locator(hash === "settings" ? "[data-accent-choice]" : "[data-rules-table]").first().waitFor();
+    if (hash === "settings") await tab("sharing"); // where the Tailscale card is
   };
+  const tab = (id) => page.locator(`[data-settings-tab="${id}"]`).click();
   // The page can show what follows a request before the request is made (the
   // login button reads "Reopen login page" while the browser is still being
   // asked for): wait for the requests themselves, then compare.
@@ -118,11 +120,11 @@ async function fixture(browser, options = {}) {
   };
   const open = async () => { await page.getByRole("button", { name: "Manage Tailscale", exact: true }).click(); await page.locator("[data-tailscale-editor]").waitFor(); };
   const check = (name) => { assert.deepEqual(errors, []); console.log(`PASS ${name}`); pass++; };
-  return { context, page, state, go, open, check, sent };
+  return { context, page, state, go, tab, open, check, sent };
 }
 
 async function run(browser, engine) {
-  const { context, page, state, go, check, sent } = await fixture(browser);
+  const { context, page, state, go, tab, check, sent } = await fixture(browser);
   const home = () => page.locator('[data-tailnet-view="home"]');
   const panel = () => page.locator('[data-tailscale-panel]');
   const editor = () => page.locator('[data-tailscale-editor]');
@@ -304,8 +306,11 @@ async function run(browser, engine) {
     state.tailnet.running = true; state.statusError = true; state.status.helper = 'outdated';
     // Linker's own proxy (owned): an upgrade never takes over another app's.
     state.status.running = true; state.status.system_proxy = { enabled: true, owned: true }; await go();
-    assert(await page.locator('[data-tailscale-open]').isDisabled()); assert(!(await page.getByRole('button', { name: 'Upgrade Helper', exact: true }).isDisabled()));
-    state.statusError = false; await go();
+    assert(await page.locator('[data-tailscale-open]').isDisabled());
+    assert.equal(await page.locator('[data-tailscale-settings]').getByRole('button', { name: 'Upgrade Helper' }).count(), 0);
+    await page.locator('[data-helper-needed] [data-helper-link]').click(); await page.locator('[data-anchor="helper"].anchor-flash').waitFor();
+    assert(!(await page.getByRole('button', { name: 'Upgrade Helper', exact: true }).isDisabled()));
+    state.statusError = false; await go(); await tab('connection');
     const beforeRunningUpgrade = state.mutations.length;
     await page.getByRole('button', { name: 'Upgrade Helper', exact: true }).click();
     await page.getByRole('button', { name: 'Confirm installation / upgrade', exact: true }).click();
@@ -313,7 +318,7 @@ async function run(browser, engine) {
     await sent(beforeRunningUpgrade, ['/v1/helper/install', '/v1/core/start']);
     assert.equal(state.mutations.at(-1).input.system_proxy, true);
     check(`${engine}: Helper upgrade restores a core that was running and its system proxy`);
-    state.status.helper = 'outdated'; state.status.running = false; state.tailnet.running = false; await go();
+    state.status.helper = 'outdated'; state.status.running = false; state.tailnet.running = false; await go(); await tab('connection');
     const beforeStoppedUpgrade = state.mutations.length;
     await page.getByRole('button', { name: 'Upgrade Helper', exact: true }).click();
     await page.getByRole('button', { name: 'Confirm installation / upgrade', exact: true }).click();
@@ -324,6 +329,7 @@ async function run(browser, engine) {
     state.status.helper = 'ready'; state.status.running = true; state.status.system_proxy = { enabled: false };
     state.status.features.tailscale = false; await go();
     assert.equal(await page.locator('[data-tailscale-settings]').count(), 0);
+    await tab('connection');
     assert.equal(await page.getByRole('switch', { name: 'Preserve Tailscale networking', exact: true }).count(), 1);
     check(`${engine}: stale Running is not shown as connected, failed reads keep repair available and old builds retain their controls`);
 
