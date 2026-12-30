@@ -512,6 +512,34 @@ async function run(browser, engine) {
     await openPanel(); await close();
     check(`${engine}: a row opens its device from the keyboard, focus comes back and this device keeps More`);
 
+    // Escape closes the menu, not the panel, however the menu was opened:
+    // Safari gives a clicked button no focus.
+    const menu = page.getByRole('menu', { name: 'More actions', exact: true });
+    const moreButton = page.getByRole('dialog').getByRole('button', { name: 'More actions', exact: true });
+    const at = () => page.evaluate(() => { const e = document.activeElement; return `${e.getAttribute('role') || e.tagName.toLowerCase()} ${e.getAttribute('aria-label') || e.textContent}`; });
+    // The panel closed above gives the focus back a frame later.
+    await page.waitForFunction(() => document.activeElement?.hasAttribute('data-tailscale-open'));
+    for (const [how, openMenu] of Object.entries({ mouse: more, keyboard: async () => { await moreButton.focus(); await page.keyboard.press('Enter'); } })) {
+      const panelStays = async (what) => { await menu.waitFor({ state: 'detached' }); await page.waitForTimeout(100); assert.equal(await page.locator('[data-tailnet-view="peer"]').count(), 1, `${what} closed the panel too (${how})`); };
+      await list.locator('[data-tailnet-self]').focus(); await page.keyboard.press('Enter'); await page.locator('[data-tailnet-view="peer"]').waitFor();
+      await openMenu(); await menu.waitFor();
+      // A ring shows a keyboard user where the focus is; a click draws none.
+      assert.equal(await menu.evaluate((e) => { const c = getComputedStyle(e); return c.outlineStyle !== 'none' && c.outlineColor !== 'rgba(0, 0, 0, 0)'; }), how === 'keyboard', `ring (${how})`);
+      await page.keyboard.press('Escape'); await panelStays('Escape');
+      assert.equal(await at(), 'button More actions', how);
+      await openMenu(); await menu.waitFor(); assert.equal(await at(), 'menu More actions', how);
+      // Tab goes through the items and out, which closes the menu.
+      const stops = []; for (let i = 0; i < 3; i++) { await page.keyboard.press('Tab'); stops.push(await at()); }
+      assert.deepEqual(stops, ['menuitem Network options', 'menuitem Log out of tailnet', 'button Close'], how); await panelStays('Tab');
+      await openMenu(); await menu.waitFor(); await page.keyboard.press('Shift+Tab'); assert.equal(await at(), 'button Back to tailnet', how); await panelStays('Shift+Tab');
+      // More again and a click beside the menu close it as well.
+      await openMenu(); await menu.waitFor(); await moreButton.click(); await panelStays('More');
+      await openMenu(); await menu.waitFor(); await page.locator('[data-tailscale-panel] h3').last().click(); await panelStays('A click outside');
+      await page.keyboard.press('Escape'); await page.getByRole('dialog').waitFor({ state: 'detached' });
+      await page.waitForFunction(() => document.activeElement?.hasAttribute('data-tailnet-self'));
+    }
+    check(`${engine}: Escape closes only the More menu, opened with the mouse or the keyboard, and then the panel`);
+
     // The page's other visits below must not have been needed to refresh.
     state.tailnet.peers = peers(3); await listed(['MacBook', 'Device 1', 'Device 3', 'Device 2']);
     state.tailnet.peers[0].online = false; await listed(['MacBook', 'Device 3', 'Device 1', 'Device 2']);

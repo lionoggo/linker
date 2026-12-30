@@ -68,6 +68,8 @@ stand-in (`LINKER_UPDATE_API`). It does not touch your real profile.
   search finds it in every mode; every state at 860 px in three languages.
 - Built-in Tailscale controls: an Account row with one button, one
   read-only device panel, copied-address feedback and local-only More actions.
+  Escape closes only the More menu, opened with the mouse or the keyboard
+  (`UI_SMOKE_ENGINES=webkit` checks it as in the Mac app), then the panel.
   Login opens the native browser once, reuses its URL for QR and copy, shows
   failures, and transitions directly to devices. Machine approval does not
   trigger another login. Optional network functions replace inbound/outbound
