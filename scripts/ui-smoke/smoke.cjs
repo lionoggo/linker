@@ -6193,6 +6193,43 @@ async function settingsTabs(browser, base, api, shots) {
     });
   }
 
+  // Who can use the extra ports, as the compiler opens them (loopback only,
+  // to the network, to the network with the password, or not without it).
+  const extraPorts = {
+    en: ["Only this computer can use it while “Allow devices on your network” is off.", "Devices on your network can use it too, without a password.", "Devices on your network can use it too, with the username and password set in Sharing; this computer needs none.", "Devices on your network can't connect: the password in Sharing is missing."],
+    zh: ["「允许局域网设备连接」关闭时，只有这台电脑能用。", "局域网里的设备也能用，无需密码。", "局域网里的设备也能用，但要输入「共享」里设置的用户名和密码；这台电脑不需要。", "「共享」里的密码缺失，局域网里的设备无法连接。"],
+    "zh-TW": ["「允許區域網路裝置連線」關閉時，只有這台電腦能用。", "區域網路裡的裝置也能用，無需密碼。", "區域網路裡的裝置也能用，但要輸入「共享」裡設定的使用者名稱和密碼；這台電腦不需要。", "「共享」裡的密碼缺失，區域網路裡的裝置無法連線。"],
+  };
+  const lanCases = [{ allow_lan: false }, { lan_user: "", lan_password_set: false }, {}, { lan_password_set: false }];
+  for (const [lang, texts] of Object.entries(extraPorts))
+    await check(`Settings tabs: the SOCKS and HTTP ports say who can use them (${lang})`, 860, { lang }, async ({ page, view }) => {
+      const says = async (i) => {
+        for (const anchor of ["socks-port", "http-port"]) {
+          const row = page.locator(`main [data-anchor="${anchor}"]`);
+          await row.getByText(texts[i], { exact: false }).waitFor({ timeout: 5000 });
+          const all = await row.textContent();
+          for (const [j, other] of texts.entries()) if (j !== i && all.includes(other)) throw new Error(`${anchor} also says: ${other}`);
+        }
+      };
+      for (const [i, settings] of lanCases.entries()) {
+        view.settings = settings;
+        await page.reload();
+        await settingsTab(page, "ports");
+        await says(i);
+        const found = [...(await overflow(page)), ...(await clipped(page))];
+        if (found.length) throw new Error(found.join("; "));
+      }
+      // Turning the password off in Sharing changes the texts at once.
+      view.settings = {};
+      await page.reload();
+      await settingsTab(page, "ports");
+      await says(2);
+      await settingsTab(page, "sharing");
+      await page.locator('[data-anchor="lan-password"]').getByRole("switch").click();
+      await settingsTab(page, "ports");
+      await says(1);
+    });
+
   await check("Settings tabs: typed text survives another tab, a search and a link", 1100, {}, async ({ page, seen }) => {
     await settingsTab(page, "dns");
     await page.locator("[data-fake-ip-filter] textarea").fill("+.draft.example");

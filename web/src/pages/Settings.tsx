@@ -423,6 +423,11 @@ export default function Settings() {
   const list = (v: string[]) => v.join(", ");
   const parse = (v: string) => v.split(/[,\s]+/).filter(Boolean);
 
+  // Who can use the extra SOCKS and HTTP ports: the compiler opens them like
+  // the proxy port, to the network only with LAN access on, and then with the
+  // LAN password when there is one (not at all while it is missing).
+  const extraPortWho = t(!s.allow_lan ? "set.extraPort.local" : !s.lan_user ? "set.extraPort.open" : s.lan_password_set ? "set.extraPort.auth" : "set.extraPort.missing");
+
   // Which row is where. Every setting is in one tab only.
   const tabs: SettingsTab[] = [
     {
@@ -833,10 +838,10 @@ export default function Settings() {
             <Row anchor="browser-port" find={words.ports} title={t("set.browser")} hint={t("set.browser.hint")}>
               <Field value={s.browser_listen} label={t("set.browser")} onCommit={(v) => save({ browser_listen: v })} />
             </Row>,
-            <Row anchor="socks-port" find={words.ports} title={t("set.socks")} hint={t("set.socks.hint")}>
+            <Row anchor="socks-port" find={words.ports} title={t("set.socks")} hint={t("set.socks.hint", { who: extraPortWho })}>
               <Field value={s.socks_listen ?? ""} label={t("set.socks")} placeholder="127.0.0.1:7892" onCommit={(v) => save({ socks_listen: v })} />
             </Row>,
-            <Row anchor="http-port" find={words.ports} title={t("set.http")} hint={t("set.http.hint")}>
+            <Row anchor="http-port" find={words.ports} title={t("set.http")} hint={t("set.http.hint", { who: extraPortWho })}>
               <Field value={s.http_listen ?? ""} label={t("set.http")} placeholder="127.0.0.1:7893" onCommit={(v) => save({ http_listen: v })} />
             </Row>,
           ],
