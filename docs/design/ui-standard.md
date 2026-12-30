@@ -547,6 +547,8 @@ The settings are split over seven tabs, a `Segmented` under the header:
 - All tabs stay mounted, so text typed in a field is still there after a
   change of tab. Settings opens on General after a start; until Linker's
   window is closed or reloaded it comes back to the last tab.
+- A part that grows by itself (Tailscale's devices, in Sharing) comes last in
+  its tab, so it moves nothing.
 - Search covers all tabs: the tab bar gives way to the results, grouped under
   each tab's name. Clearing the search returns to the tab from before.
 - Left and Right change tabs, Tab enters the tab's content.
