@@ -5,7 +5,6 @@
 // words are those other names, by row.
 export const words = {
   account: "sign out log out logout password 退出登录 登出 密码 密碼",
-  backup: "restore export import webdav icloud 恢复 恢復 还原 還原 导出 匯出 导入 匯入 同步",
   guide: "onboarding tutorial welcome help 引导 引導 教程 教學 新手 帮助 說明",
   update: "version upgrade release changelog 版本 升级 升級 更新",
   lang: "language english chinese 语言 語言 中文 英文 繁体 繁體 简体 簡體",

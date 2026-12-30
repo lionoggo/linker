@@ -17,7 +17,7 @@ linker listener remove --name magpie
 2. Paste the address, e.g. `http://127.0.0.1:7930`, into the proxy setting of a
    provider or key in Magpie.
 
-Listeners can also be added under **Settings › Advanced › Listeners**. Before
+Listeners can also be added under **Settings › Ports › Listeners**. Before
 you remove the port, clear the address in Magpie, or its requests fail. The
 port works while Linker is on, and its line applies in rule mode. If you send
 your AI rules to another group or line later, change the listener too.

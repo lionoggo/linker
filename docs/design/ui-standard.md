@@ -530,10 +530,28 @@ pausable.
 ![Desktop Settings](img/desktop-settings-light.png)
 
 Header "Settings" with a subtitle. Cards of `Row`s: title + hint, control on
-the right (ghost button, switch, segmented, swatches). A card may start with
-an uppercase section label (General, …). Rare and risky settings sit in a
-folded "Advanced network" card. Rows can be reached by an anchor from Home,
-and flash when they are.
+the right (ghost button, switch, segmented, swatches). An uppercase section
+label may sit above a card (Global shortcuts, …).
+
+The settings are split over seven tabs, a `Segmented` under the header:
+**General · Desktop · Connection · DNS · Sharing · Ports · Notifications**.
+
+- Each setting is in one tab only. Nothing is folded, and no tab is called
+  Advanced. A tab without a setting on this computer is not shown (Desktop on
+  a server's web page, for example).
+- A tab whose changes make the core reload says so in one line under the
+  tabs. Connection, DNS and Ports add that a wrong value can cut the network.
+- Every row has an anchor (`data-anchor`). A link from another page calls
+  `showAnchor`: it opens the row's tab, scrolls to the row and marks it, and
+  keeps it in place while content above it loads.
+- All tabs stay mounted, so text typed in a field is still there after a
+  change of tab. Settings opens on General after a start; until Linker's
+  window is closed or reloaded it comes back to the last tab.
+- A part that grows by itself (Tailscale's devices, in Sharing) comes last in
+  its tab, so it moves nothing.
+- Search covers all tabs: the tab bar gives way to the results, grouped under
+  each tab's name. Clearing the search returns to the tab from before.
+- Left and Right change tabs, Tab enters the tab's content.
 
 ---
 

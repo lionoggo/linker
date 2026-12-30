@@ -1,6 +1,9 @@
 # Design: advanced network settings (LNK-83)
 
 Status: approved (with the additions under "Review decisions"); built in three PRs.
+The collapsed section this page describes is gone since 2026-12-30: its
+settings are in the Connection, DNS and Ports tabs of Settings
+([design/ui-standard.md](design/ui-standard.md) §4.6).
 
 Linker's everyday settings stay as they are. A collapsed **Advanced network**
 section in Settings adds what Clash Verge Rev users look for:

@@ -1,6 +1,6 @@
 # Global shortcuts
 
-In the desktop app, open **Settings › Global shortcuts**. All bindings start
+In the desktop app, open **Settings › Desktop › Global shortcuts**. All bindings start
 empty. Type a combination and click **Apply** (or press Enter in the field).
 **Clear** releases that action's shortcut. Escape restores the saved text.
 

@@ -33,7 +33,7 @@ a standby proxy.
 
 ## 2. Set up the resolver and its domain policies
 
-In **Settings → Advanced · DNS → Named DNS resolvers**, add an entry:
+In **Settings → DNS → Named DNS resolvers**, add an entry:
 
 - Resolver name: `claude-doh`
 - DNS server: `https://1.1.1.1/dns-query`

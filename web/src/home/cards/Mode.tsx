@@ -63,7 +63,7 @@ function Mode(_: CardProps) {
       </div>
       <p className="mt-1.5 text-[11px] leading-snug text-muted">{mode.body}</p>
       {status.network_policy && (
-        <button className="mt-1 text-left text-[11px] leading-snug text-accent2 hover:underline" onClick={() => goTo("settings")}>
+        <button className="mt-1 text-left text-[11px] leading-snug text-accent2 hover:underline" onClick={() => goTo("settings", "networks")}>
           {t("home.byNetwork", { name: status.network_policy })}
         </button>
       )}
@@ -72,7 +72,7 @@ function Mode(_: CardProps) {
           <div className="min-w-0">
             <div className="text-[12px] font-medium">{t("tun.title")}</div>
             {needsManualHelper(status) && (
-              <button className="block max-w-full text-left text-[11px] leading-snug text-accent2 hover:underline" onClick={() => goTo("settings")}>
+              <button className="block max-w-full text-left text-[11px] leading-snug text-accent2 hover:underline" onClick={() => goTo("settings", "enhanced")}>
                 {t("tun.manualShort")}
               </button>
             )}

@@ -221,9 +221,9 @@ html[data-glass] [data-sidebar] :is(.bg-good, .bg-warn, .bg-bad) {
 }
 
 @layer components {
-  /* Settings while its search is on: cards without a row it found go, and
-     so do intros. */
-  [data-finding] > :is(.card, section):not(:has([data-find-row]:not(.hidden))),
+  /* Settings while its search is on: tabs, groups and cards without a row
+     it found go, and so do intros. */
+  [data-finding] :is(.card, section, [data-settings-panel]):not(:has([data-find-row]:not(.hidden, :empty))):not([data-find-row] *),
   [data-finding] [data-find-hide] {
     display: none;
   }

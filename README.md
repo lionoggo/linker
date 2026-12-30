@@ -39,7 +39,7 @@ Linker brings desktop controls and agent automation to the same proxy engine. Se
 | **Bring your own configuration** | Import share links, subscriptions (base64, Clash and sing-box JSON), Clash/mihomo configurations and Surge profiles (`.conf`) and modules (`.sgmodule`). Manage rule subscriptions and readable YAML profiles. |
 | **Let an agent help** | Use the same engine through the CLI, local HTTP API, MCP server and installable skill, with structured output and dry-run support. Or ask the [built-in AI assistant](docs/assistant.md) with your own API key: it explains routes and suggests changes you apply. |
 | **Separate browser profiles** | An optional Dia/Chromium extension pins an independent profile to a node and checks a website before opening it. |
-| **Be a tailnet node** | Log in from Settings → Tailscale, then view devices and copy their addresses. Ordinary bidirectional access needs no inbound/outbound setup. Optional internet exits and subnet sharing live under this device's Network options. A `tailscale` profile block also supports Headscale and Taildrop through the CLI and API. No Tailscale app needed. |
+| **Be a tailnet node** | Log in from Settings → Sharing → Tailscale, then view devices and copy their addresses. Ordinary bidirectional access needs no inbound/outbound setup. Optional internet exits and subnet sharing live under this device's Network options. A `tailscale` profile block also supports Headscale and Taildrop through the CLI and API. No Tailscale app needed. |
 
 On macOS, closing the window keeps Linker running in the menu bar. Quit and
 Cmd+Q finish Linker's proxy and DNS recovery before termination. Failed
@@ -77,7 +77,7 @@ Some release builds use ad-hoc signing on macOS or are unsigned on Windows. Chec
 
 ## Quick start
 
-1. Open Linker. On first run a three-step guide walks you through it: import lines (migrating from Surge / Clash first when one is found, or a subscription or share link), check the line Linker picked with a speed test, then turn on the system proxy or enhanced mode with a connection check. Skip it at any time; **Settings → Getting started guide** opens it again.
+1. Open Linker. On first run a three-step guide walks you through it: import lines (migrating from Surge / Clash first when one is found, or a subscription or share link), check the line Linker picked with a speed test, then turn on the system proxy or enhanced mode with a connection check. Skip it at any time; **Settings → General → Getting started guide** opens it again.
 2. To do it by hand: import a node link or subscription, choose a line, then enable the system proxy. Use **Rule** mode for per-app and per-site routing.
 3. Open Rules to configure where traffic goes. Its compact table keeps rule types visible and its test bar stays above the list. Form and text editing are both directly available. New rules go before the final fallback; editing an existing condition keeps its position. Review the preview, then Save and apply. Open Requests to inspect the actual route and jump to its matched rule. Apps and Sites are no longer separate desktop pages.
 
@@ -115,9 +115,9 @@ Set `LINKER_HOME` or pass `--home` to use a different directory. The desktop app
 
 The system proxy covers apps that honor it (on Linux, Linker sets it on GNOME-family desktops and KDE Plasma; elsewhere set it by hand or use enhanced mode). On a Mac where only an administrator may change it, Linker says so and suggests enhanced mode, which needs no system proxy. The [macOS enhanced mode on main](docs/enhanced-mode.md) uses a virtual network interface (TUN) to route traffic from apps that ignore the system proxy; it installs a privileged helper and requires administrator approval. This is separate from the browser extension's profile routing.
 
-Global shortcuts are optional and unbound by default. Set or clear them in **Settings › Global shortcuts**; see [shortcuts and platform support](docs/hotkeys.md).
+Global shortcuts are optional and unbound by default. Set or clear them in **Settings › Desktop › Global shortcuts**; see [shortcuts and platform support](docs/hotkeys.md).
 
-This fork does not update itself: it does not look for, offer or install upstream releases. Build and install a new version by hand; **Settings › Version** shows the one you run.
+This fork does not update itself: it does not look for, offer or install upstream releases. Build and install a new version by hand; **Settings › General › Version** shows the one you run.
 
 </details>
 
@@ -227,7 +227,7 @@ Unknown identities fall back to IP; private Wi-Fi MACs can rotate. See
 
 ### Configuration backups
 
-Open Settings → Backup & restore to export a file, inspect changes before
+Open Backup & restore in the sidebar to export a file, inspect changes before
 importing, or roll back through the ten retained local recovery points.
 Exports omit credentials by default; a full export can be encrypted with a
 passphrase. See [Backup and restore](docs/backups.md)

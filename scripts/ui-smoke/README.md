@@ -57,6 +57,10 @@ stand-in (`LINKER_UPDATE_API`). It does not touch your real profile.
 - Real wheel input reaches both ends of a 300-rule list while the rule
   tester stays visible. The focused `tailscale.cjs` suite covers the same
   regression at 1100×800 and 860×600.
+- Tailscale's devices in its card (`tailscale.cjs`): their order, five at most,
+  1, 3, 5 and 12 devices, offline ones, long names, opening one from the
+  keyboard, none after a dropped connection or an answer that stops coming,
+  none in the other states, and no reads on another tab or in a hidden window.
 - Built-in Tailscale controls: compact card with one primary action, one
   read-only device panel, copied-address feedback and local-only More actions.
   Login opens the native browser once, reuses its URL for QR and copy, shows
@@ -131,8 +135,17 @@ stand-in (`LINKER_UPDATE_API`). It does not touch your real profile.
 - The dot on Lines in the sidebar, for subscriptions: data running low,
   expiring soon, three failed updates in a row, each with its reason, gone
   with the problem or the subscription (`subscription-dot-*.png`).
-- Search in Settings by Ctrl+F: names, other words for them, the folded
-  section, nothing found (`settings-search-*.png`).
+- Search in Settings by Ctrl+F: names, other words for them, which tab
+  a result is in, no empty groups, nothing found (`settings-search-*.png`).
+- Settings tabs: every setting appears exactly once, on a Mac, on Windows,
+  without Tailscale and on a server's web page, and a tab without settings is
+  not offered; links from Overview, the update card, a notification, Devices
+  and Tailscale open the right tab and end on the right row at both widths,
+  also when content above loads late; typed text survives a change of tab;
+  the arrow keys; who can use the SOCKS and HTTP ports with LAN access off, on,
+  with a password and with a missing one; the local network above Tailscale
+  and no devices among search results; and no clipped text or sideways scroll in any tab, in three
+  languages at both widths, with the Helper ready and missing.
 - Checkboxes and drop-downs are drawn by the app, not the system: the line
   group dialog in light and dark at both widths, by label click, Space and
   focus ring (`group-dialog-<theme>-<width>.png`, always kept).

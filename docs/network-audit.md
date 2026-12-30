@@ -1,6 +1,6 @@
 # Tunnel and route audit (macOS)
 
-Open **Tunnel audit** in the sidebar (under Tools), or **Settings → Tunnel audit**.
+Open **Tunnel audit** in the sidebar (under Tools).
 The page runs a read-only check when opened; use **Check again** to refresh it. It does not stop another VPN, change routes,
 change DNS, resolve names, ping devices, or certify that every app is conflict-free.
 The page shows local addresses; use **Copy redacted report** before sharing it.
@@ -41,7 +41,7 @@ policy, firewalls, app proxies, and app DNS may produce a different path.
 
 ## Optional Tailscale bypass
 
-**Settings → Preserve Tailscale networking** is off by default. Agents can preview
+**Settings → Connection → Preserve Tailscale networking** is off by default. Agents can preview
 and apply it without turning on enhanced mode:
 
 ```sh

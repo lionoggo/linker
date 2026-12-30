@@ -301,6 +301,7 @@ rules:
       await homeCards(browser, base, api, shots);
       await overviewText(browser, base, api, shots);
       await interactions(browser, base, api, shots);
+      await settingsTabs(browser, base, api, shots);
       await languageAndKeys(browser, base, api, shots);
       await ruleSets(browser, base, api, shots);
       await listenersAndSubRules(browser, base, api, shots);
@@ -343,7 +344,8 @@ async function namedDNS(browser, base, api, shots) {
     const page = await ctx.newPage();
     const problems = watch(page, () => "named DNS");
     await page.goto(`${base}/#settings`);
-    const settings = page.locator("main section").filter({ hasText: "Advanced · DNS" });
+    await settingsTab(page, "dns");
+    const settings = settingsPanel(page, "dns");
     const form = settings.locator("form");
     const editor = (name) => form.getByRole("textbox", { name, exact: true });
     const add = settings.getByRole("button", { name: "Add", exact: true });
@@ -541,6 +543,10 @@ async function newPage(browser, base, theme, width, where) {
   await page.waitForSelector("main");
   return { ctx, page, problems };
 }
+
+// settingsTab opens a tab of Settings, on a page that shows Settings.
+const settingsTab = (page, id) => page.locator(`[data-settings-tab="${id}"]`).click({ timeout: 8000 });
+const settingsPanel = (page, id) => page.locator(`main [data-settings-panel="${id}"]`);
 
 // overflow lists elements that scroll sideways: the page itself, or any
 // element whose content is wider than it and may scroll.
@@ -764,6 +770,7 @@ async function sweep(browser, base, theme, width, shots) {
       try {
         await page.goto(`${base}/#settings`);
         await page.reload();
+        await settingsTab(page, "desktop");
         const sw = page.getByRole("switch", { name: "Hide the Dock icon when the window is closed", exact: true });
         await sw.waitFor();
         // Next to the lightweight window option, after it.
@@ -783,7 +790,8 @@ async function sweep(browser, base, theme, width, shots) {
       }
       // The real daemon (not macOS): no such row.
       await page.reload();
-      await page.getByRole("switch").first().waitFor();
+      await settingsTab(page, "desktop");
+      await page.getByRole("switch", { name: "Open at login", exact: true }).waitFor();
       if (await page.getByRole("switch", { name: "Hide the Dock icon when the window is closed", exact: true }).count()) throw new Error("shown off macOS");
     });
     current = "Toasts stand out over the lines";
@@ -892,6 +900,7 @@ async function sweep(browser, base, theme, width, shots) {
       });
       await page.goto(`${base}/#settings`);
       await page.reload();
+      await settingsTab(page, "desktop");
       const section = page.getByRole("region", { name: "Global shortcuts", exact: true });
       await section.waitFor();
       if (await section.locator("input").count() !== 6) throw new Error("missing shortcut actions");
@@ -930,12 +939,14 @@ async function sweep(browser, base, theme, width, shots) {
       await window.getByRole("button", { name: "Clear Show / hide window shortcut", exact: true }).click();
       await until(async () => !view.bindings.window && await window.locator("input").inputValue() === "", "shortcut cleared");
       await page.reload();
+      await settingsTab(page, "desktop");
       await section.waitFor();
       if (await window.locator("input").inputValue() !== "") throw new Error("clear did not survive reload");
       supported = false;
       await page.reload();
       await page.waitForLoadState("networkidle");
-      if (await section.count()) throw new Error("unsupported platform exposed shortcut settings");
+      await settingsTab(page, "desktop");
+      if (await page.getByRole("region", { name: "Global shortcuts", exact: true, includeHidden: true }).count()) throw new Error("unsupported platform exposed shortcut settings");
       // Keep the app fixture until this context closes: QuickLinkConfirm
       // continues polling while the desktop page is mounted.
     });
@@ -1662,7 +1673,7 @@ async function interactions(browser, base, api, shots) {
         await until(async () => (await page.evaluate(() => location.hash)) === "#settings", `Settings from the ${key} chip`);
         const row = page.locator(`main [data-anchor="${key}"]`);
         await until(async () => (await row.getAttribute("class").catch(() => ""))?.includes("anchor-flash"), `the ${key} row flashing`);
-        // IPv6 lives in the folded Advanced section: it must be opened.
+        // It is in another tab than the first: that one must be opened.
         await until(async () => row.isVisible(), `the ${key} row visible`);
         await until(async () => row.evaluate((el) => {
           const r = el.getBoundingClientRect();
@@ -4368,6 +4379,7 @@ async function interactions(browser, base, api, shots) {
 
     await step(page, problems, shots, "Settings: notification switches show the defaults and save", async () => {
       await go("settings");
+      await settingsTab(page, "notifications");
       const sw = (name) => page.locator(`section[aria-label="Notifications"] [role=switch][aria-label="${name}"]`);
       await sw("Subscription plans").waitFor();
       await until(async () => !(await sw("Subscription plans").isDisabled()), "switches loaded");
@@ -4378,6 +4390,7 @@ async function interactions(browser, base, api, shots) {
       await sw("Line failovers").click();
       await until(async () => (await api("GET", "/v1/notifications")).settings.failover === true, "failover saved");
       await go("settings");
+      await settingsTab(page, "notifications");
       await until(async () => (await sw("Line failovers").getAttribute("aria-checked")) === "true", "failover still on after reload");
       await sw("Line failovers").click();
       await until(async () => (await api("GET", "/v1/notifications")).settings.failover === false, "failover off again");
@@ -4411,6 +4424,7 @@ async function interactions(browser, base, api, shots) {
       const profileYAML = async () => (await api("GET", "/v1/profile")).yaml || JSON.stringify(await api("GET", "/v1/profile"));
       try {
         await go("settings");
+        await settingsTab(page, "dns");
         const row = page.locator("[data-dns-remote-detour]");
         await row.waitFor();
         const pressed = async () => (await row.locator("button[aria-pressed=true]").textContent())?.trim();
@@ -4426,6 +4440,7 @@ async function interactions(browser, base, api, shots) {
             try {
               await shot.page.evaluate(() => (location.hash = "settings"));
               await shot.page.reload();
+              await settingsTab(shot.page, "dns");
               const r = shot.page.locator("[data-dns-remote-detour]");
               await r.waitFor();
               await until(async () => (await r.locator("button[aria-pressed=true]").textContent())?.trim() === "Direct", `Direct shown (${theme} ${width})`);
@@ -4448,19 +4463,20 @@ async function interactions(browser, base, api, shots) {
       }
     });
 
-    await step(page, problems, shots, "Settings › Advanced network: folded by default; a SOCKS port saves, a clash is refused in words, empty turns it off", async () => {
+    await step(page, problems, shots, "Settings › Ports: a SOCKS port saves, a clash is refused in words, empty turns it off", async () => {
       await go("settings");
-      const adv = page.locator("[data-advanced-network]");
-      await adv.waitFor();
-      if (await adv.evaluate((d) => d.open)) throw new Error("the advanced section is open by default");
-      await adv.locator("summary").click();
+      if (await page.getByLabel("SOCKS port").isVisible()) throw new Error("the ports show on the first tab");
+      await settingsTab(page, "ports");
+      const adv = settingsPanel(page, "ports");
       const socks = adv.getByLabel("SOCKS port");
       await socks.waitFor();
       const port = `127.0.0.1:${await freePort()}`;
       await socks.fill(port);
       await socks.press("Enter");
       await until(async () => (await api("GET", "/v1/settings")).socks_listen === port, "socks_listen saved");
+      await settingsTab(page, "sharing");
       await page.locator("[data-lan-extra-ports]").waitFor();
+      await settingsTab(page, "ports");
       // The HTTP port on the same number: refused, with a readable reason.
       const httpField = adv.getByLabel("HTTP port");
       await httpField.fill(port.replace("127.0.0.1", "0.0.0.0"));
@@ -4476,10 +4492,10 @@ async function interactions(browser, base, api, shots) {
       await until(async () => (await api("GET", "/v1/settings")).socks_listen === "", "socks_listen off");
     });
 
-    await step(page, problems, shots, "Settings › Advanced network: IPv6 off and on, enhanced-mode stack and MTU save; a bad MTU is refused in words", async () => {
+    await step(page, problems, shots, "Settings › Connection: IPv6 off and on, enhanced-mode stack and MTU save; a bad MTU is refused in words", async () => {
       await go("settings");
-      const adv = page.locator("[data-advanced-network]");
-      if (!(await adv.evaluate((d) => d.open))) await adv.locator("summary").click();
+      await settingsTab(page, "connection");
+      const adv = settingsPanel(page, "connection");
       const ipv6 = adv.locator('[role=switch][aria-label="IPv6"]');
       const ula = adv.locator('[role=switch][aria-label="Allow private ULA IPv6"]');
       await ipv6.click();
@@ -4514,10 +4530,10 @@ async function interactions(browser, base, api, shots) {
       problems.push(...rest);
     });
 
-    await step(page, problems, shots, "Settings › Advanced network: the Fake IP filter saves one entry per line; a bad line or an unknown rule list is refused in words", async () => {
+    await step(page, problems, shots, "Settings › DNS: the Fake IP filter saves one entry per line; a bad line or an unknown rule list is refused in words", async () => {
       await go("settings");
-      const adv = page.locator("[data-advanced-network]");
-      if (!(await adv.evaluate((d) => d.open))) await adv.locator("summary").click();
+      await settingsTab(page, "dns");
+      const adv = settingsPanel(page, "dns");
       const box = adv.locator("[data-fake-ip-filter] textarea");
       const saveBtn = adv.locator("[data-fake-ip-filter-save]");
       await box.fill("+.corp.example\n\ntime.apple.com\n");
@@ -4661,6 +4677,7 @@ async function interactions(browser, base, api, shots) {
       try {
         await api("PATCH", "/v1/settings", { allow_lan: true });
         await go("settings");
+        await settingsTab(page, "sharing");
         const sw = page.getByRole("switch", { name: "Require a password" });
         await sw.waitFor();
         await sw.click();
@@ -4681,6 +4698,7 @@ async function interactions(browser, base, api, shots) {
             try {
               await shot.page.evaluate(() => (location.hash = "settings"));
               await shot.page.reload();
+              await settingsTab(shot.page, "sharing");
               const row = shot.page.locator("[data-anchor=lan]");
               await row.waitFor();
               await shot.page.getByRole("switch", { name: "Require a password" }).waitFor();
@@ -4726,6 +4744,7 @@ async function interactions(browser, base, api, shots) {
           }
         // A new password from its row; the username stays.
         await go("settings");
+        await settingsTab(page, "sharing");
         const change = page.locator("[data-lan-password-change]");
         await change.fill("another-pw");
         await change.press("Enter");
@@ -4760,7 +4779,7 @@ async function interactions(browser, base, api, shots) {
       }
     });
 
-    await step(page, problems, shots, "Settings: search by Ctrl+F finds rows by name and by other words, in the folded section too", async () => {
+    await step(page, problems, shots, "Settings: search by Ctrl+F finds rows in every tab by name and by other words, says which tab, and goes back to it", async () => {
       for (const theme of THEMES)
         for (const width of WIDTHS) {
           const at = `${theme} ${width}`;
@@ -4769,7 +4788,7 @@ async function interactions(browser, base, api, shots) {
             await p.page.goto(`${base}/#settings`);
             await p.page.reload();
             await p.page.locator("[data-find-row]").first().waitFor();
-            const adv = p.page.locator("[data-advanced-network]");
+            await settingsTab(p.page, "sharing");
             const shown = () => p.page.evaluate(() => [...document.querySelectorAll("[data-find-row]")].filter((e) => e.offsetHeight > 0).map((e) => e.innerText.split("\n")[0]));
             const all = (await shown()).length;
             await p.page.keyboard.press("Control+f");
@@ -4781,8 +4800,11 @@ async function interactions(browser, base, api, shots) {
               const got = await shown();
               for (const w of want) if (!got.includes(w)) throw new Error(`${at}: "${q}" misses ${w}: ${got.join(", ")}`);
               for (const w of not) if (got.includes(w)) throw new Error(`${at}: "${q}" shows ${w}`);
-              const empty = await p.page.evaluate(() => [...document.querySelectorAll("[data-finding] > .card")].filter((c) => c.offsetHeight > 0 && ![...c.querySelectorAll("[data-find-row]")].some((r) => r.offsetHeight > 0)).length);
-              if (empty) throw new Error(`${at}: "${q}" leaves ${empty} empty cards`);
+              const empty = await p.page.evaluate(() => [...document.querySelectorAll("[data-finding] .card, [data-finding] section, [data-finding] [data-settings-panel]")].filter((c) => !c.parentElement.closest("[data-find-row]")).filter((c) => c.offsetHeight > 0 && ![...c.querySelectorAll("[data-find-row]")].some((r) => r.offsetHeight > 0)).length);
+              if (empty) throw new Error(`${at}: "${q}" leaves ${empty} empty groups`);
+              // Each result is under the name of its tab.
+              const lost = await p.page.evaluate(() => [...document.querySelectorAll("[data-find-row]")].filter((e) => e.offsetHeight > 0 && !(e.closest("[data-settings-panel]")?.querySelector("h2")?.offsetHeight > 0)).length);
+              if (lost) throw new Error(`${at}: "${q}": ${lost} rows without their tab's name`);
               const wide = await overflow(p.page);
               if (wide.length) throw new Error(`${at}: "${q}": ${wide.join(", ")}`);
             };
@@ -4794,7 +4816,7 @@ async function interactions(browser, base, api, shots) {
             await p.page.locator("[data-find-none]", { hasText: "no such setting" }).waitFor();
             await p.page.keyboard.press("Escape");
             await until(async () => (await shown()).length === all, `${at}: Esc shows every row again`);
-            if (await adv.evaluate((e) => e.open)) throw new Error(`${at}: Advanced network stays open after the search`);
+            if ((await p.page.locator("[data-settings-tab][aria-selected=true]").getAttribute("data-settings-tab")) !== "sharing") throw new Error(`${at}: not back on the tab from before the search`);
             if (p.problems.length) throw new Error(`${at}: ${p.problems.join("; ")}`);
           } finally {
             await p.ctx.close();
@@ -5254,6 +5276,7 @@ rules:
 
     await step(page, problems, shots, "enhanced mode where the helper is not running: clear hint, switch stays off, page responsive", async () => {
       await go("settings");
+      await settingsTab(page, "connection");
       const status = await api("GET", "/v1/status");
       const sw = page.locator("button[role=switch][aria-label='Enhanced mode']").first();
       await sw.waitFor();
@@ -5770,7 +5793,7 @@ async function desktopGateway(browser, base, api, shots) {
 }
 
 // listenersAndSubRules: a sub-rule table made on the Rules page, checked
-// before it is saved; a listener on it made in Settings › Advanced, with
+// before it is saved; a listener on it made in Settings › Ports, with
 // the warning for a port open to other devices without a password, and
 // its password never shown.
 async function listenersAndSubRules(browser, base, api, shots) {
@@ -5782,11 +5805,6 @@ async function listenersAndSubRules(browser, base, api, shots) {
     await page.evaluate((h) => (location.hash = h), hash);
     await page.reload();
     await page.waitForSelector("main h1");
-  };
-  // Settings loads before it shows the Advanced section: wait for it.
-  const openAdvanced = async (pg = page) => {
-    await pg.waitForSelector("[data-advanced-network]", { state: "attached", timeout: 8000 });
-    await pg.evaluate(() => document.querySelector("[data-advanced-network]")?.setAttribute("open", ""));
   };
   // The tables are in the Rules page's source manager, on a tab of their own.
   const openSubRules = async (pg = page) => {
@@ -5825,7 +5843,7 @@ async function listenersAndSubRules(browser, base, api, shots) {
     const sec = page.locator("main [data-listeners]");
     await step(page, problems, shots, "listeners: open without a password warns; saved on the sub-rule table", async () => {
       await go("settings");
-      await openAdvanced();
+      await settingsTab(page, "ports");
       await sec.locator("[data-listener-add]").click();
       const form = sec.locator("[data-listener-form]");
       await form.getByLabel("Name").fill("smoke-lis");
@@ -5896,7 +5914,7 @@ async function listenersAndSubRules(browser, base, api, shots) {
             await p2.page.evaluate(() => (location.hash = "settings"));
             await p2.page.reload();
             await p2.page.waitForSelector("main h1");
-            await openAdvanced(p2.page);
+            await settingsTab(p2.page, "ports");
             const s2 = p2.page.locator("main [data-listeners]");
             await s2.locator('[data-listener="smoke-lis"]').waitFor({ timeout: 8000 });
             await s2.locator("[data-listener-add]").click();
@@ -5920,7 +5938,7 @@ async function listenersAndSubRules(browser, base, api, shots) {
     });
     await step(page, problems, shots, "sub-rules: a table a listener uses is not deleted", async () => {
       await go("settings");
-      await openAdvanced();
+      await settingsTab(page, "ports");
       await sec.getByRole("button", { name: "Edit smoke-lis" }).click();
       const form = sec.locator("[data-listener-form]");
       await form.getByRole("button", { name: "Sub-rule table" }).or(form.getByRole("radio", { name: "Sub-rule table" })).first().click();
@@ -5943,6 +5961,374 @@ async function listenersAndSubRules(browser, base, api, shots) {
     const now = await api("GET", "/v1/profile?secrets=true").catch(() => undefined);
     if (now) await api("PUT", "/v1/profile", { yaml: saved.yaml, revision: now.revision }).catch(() => {});
   }
+}
+
+// macApp answers as the macOS app does, with everything Settings can show
+// there; what the page changes stays in view (nothing reaches the daemon).
+async function macApp(page, view) {
+  const seen = { patches: [], installs: 0 };
+  await page.route("**/v1/app", (r) => r.fulfill({ json: { app: true, restart: true, hotkeys: true, ...view.app } }));
+  await page.route("**/v1/app/action", (r) => r.fulfill({ status: 204, body: "" }));
+  await page.route("**/v1/app/clash-links", (r) => r.fulfill({ json: { supported: true, on: false } }));
+  await page.route("**/v1/app/hotkeys", async (r) => {
+    if (view.slow) await sleep(view.slow);
+    return r.fulfill({ json: { supported: true, ready: true, bindings: { system_proxy: "Cmd+Shift+P" }, active: { system_proxy: "Cmd+Shift+P" }, errors: {} } });
+  });
+  await page.route("**/v1/update", (r) => r.fulfill({ json: { current: "0.7.23", latest: "0.7.23", newer: false, can_install: true, checked_at: new Date().toISOString() } }));
+  await page.route("**/v1/network", (r) => r.fulfill({ json: { known: true, network: { interface: "en0", type: "wifi", gateway: "192.0.2.1", router_mac: "00:00:5e:00:53:01" }, policies: [{ name: "Office", match: { router: ["00:00:5e:00:53:02"] }, mode: "rule" }] } }));
+  await page.route("**/v1/tailscale", async (r) => {
+    if (view.slow) await sleep(view.slow);
+    return r.fulfill({ json: view.tailnet ?? { configured: false, running: false, profile_revision: "r1" } });
+  });
+  await page.route("**/v1/helper/install", async (r) => {
+    seen.installs++;
+    view.status = { ...view.status, helper: "ready" };
+    const res = await r.fetch({ url: r.request().url().replace("/v1/helper/install", "/v1/status"), method: "GET" });
+    return r.fulfill({ response: res, json: { ...(await res.json()), ...view.status, helper_setup: undefined } });
+  });
+  await page.route("**/v1/status", async (r) => {
+    const res = await r.fetch();
+    const json = await res.json();
+    delete json.helper_setup;
+    return r.fulfill({ response: res, json: { ...json, version: "0.7.23", helper: "ready", ...view.status, features: { ...json.features, tailscale: true, network_audit: true, ...view.features } } });
+  });
+  await page.route("**/v1/settings", async (r) => {
+    if (r.request().method() !== "GET") {
+      const patch = r.request().postDataJSON();
+      seen.patches.push(patch);
+      view.settings = { ...view.settings, ...patch };
+      return r.fulfill({ json: { changed: true, applied: true, summary: "settings saved", summary_code: "settings.saved" } });
+    }
+    const res = await r.fetch();
+    const app = { launch_at_login_supported: true, launch_at_login: true, launch_silently: true, lightweight_window: false, hide_dock_icon: false, menu_bar_speed: true, update_reminders: true, quick_links_trusted: ["mode"], allow_lan: true, lan_user: "home", lan_password_set: true, dns_remote_detour: "proxy", profile_revision: "r1" };
+    return r.fulfill({ response: res, json: { ...(await res.json()), ...app, ...view.settings } });
+  });
+  return seen;
+}
+
+// Which row is in which tab, with everything shown.
+const SETTINGS_ROWS = {
+  general: ["version", "update-reminders", "language", "appearance", "glass", "accent", "guide"],
+  desktop: ["login", "silent", "free-window", "dock", "menu-speed", "hotkeys", "clash-links", "trusted-links"],
+  connection: ["enhanced", "tun-stack", "mtu", "strict-route", "ipv6", "ipv6-ula", "test-url", "networks"],
+  dns: ["dns", "dns-detour", "dns-direct", "hosts", "dns-resolvers", "dns-policy", "dns-lookup", "fake-ip"],
+  sharing: ["lan", "lan-password", "lan-user", "lan-password-change", "tailscale"],
+  ports: ["port", "browser-port", "socks-port", "http-port", "listeners"],
+  notifications: ["note-subscription", "note-enhanced", "note-update", "note-failover", "note-network", "note-temporary", "note-performance"],
+};
+
+// clipped lists texts of Settings that are cut off, and tabs on two rows.
+const clipped = (page) => page.evaluate(() => {
+  const out = [];
+  const box = document.querySelector("main").getBoundingClientRect();
+  for (const el of document.querySelectorAll("[data-settings-tab], [data-settings-panel] *")) {
+    const r = el.getBoundingClientRect();
+    if (!r.width || !r.height || el.closest("svg")) continue;
+    const css = getComputedStyle(el);
+    const text = [...el.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim());
+    if (r.right > box.right + 1 || r.left < box.left - 1) out.push(`outside: ${el.textContent.slice(0, 40)}`);
+    // sr-only texts are cut on purpose; a text field scrolls.
+    if (text && css.position !== "absolute" && !["TEXTAREA", "SELECT", "INPUT"].includes(el.tagName) && css.overflowX !== "visible" && el.scrollWidth > el.clientWidth + 1) out.push(`cut: ${el.textContent.slice(0, 40)}`);
+    if (text && ![10, 11, 12, 13, 14, 18, 24].includes(parseFloat(css.fontSize))) out.push(`${css.fontSize}: ${el.textContent.slice(0, 40)}`);
+  }
+  const tabs = [...document.querySelectorAll("[data-settings-tab]")];
+  if (new Set(tabs.map((e) => Math.round(e.getBoundingClientRect().top))).size > 1) out.push("the tabs take two rows");
+  return out;
+});
+
+// settingsTabs: Settings' tabs, with the macOS app's answers simulated.
+async function settingsTabs(browser, base, api, shots) {
+  const open = async (width, { theme = "dark", lang = "en", hash = "settings", ...view } = {}) => {
+    const p = await newPage(browser, base, theme, width, () => `settings tabs ${lang} ${theme} ${width}`);
+    p.seen = await macApp(p.page, view);
+    p.view = view;
+    await p.page.addInitScript((l) => {
+      localStorage.setItem("linker.lang", l);
+      localStorage.setItem("linker.onboarding", "done");
+      // The macOS 26 app says it can show glass (glass.ts).
+      const answer = () => window.dispatchEvent(new CustomEvent("linker-glass", { detail: { available: true, clear: false, held: "" } }));
+      window.webkit = { messageHandlers: { external: { postMessage: (m) => String(m).startsWith("linker-glass:") && setTimeout(answer, 0) } } };
+    }, lang);
+    await p.page.goto(`${base}/#${hash}`);
+    await p.page.reload();
+    if (hash === "settings") await p.page.locator("[data-settings-tab]").first().waitFor();
+    else await p.page.locator("main h1").waitFor();
+    return p;
+  };
+  const current = (page) => page.locator("[data-settings-tab][aria-selected=true]").getAttribute("data-settings-tab");
+  const rowsIn = (page) => page.evaluate(() => {
+    const out = {};
+    for (const panel of document.querySelectorAll("[data-settings-panel]")) out[panel.dataset.settingsPanel] = [...panel.querySelectorAll("[data-find-row]")].filter((e) => e.childNodes.length).map((e) => e.dataset.anchor);
+    return out;
+  });
+  const same = (got, want, what) => {
+    if (JSON.stringify(got) !== JSON.stringify(want)) throw new Error(`${what}: ${JSON.stringify(got)}, want ${JSON.stringify(want)}`);
+  };
+  // landed: the row is flashing, in the window, on its tab, and stays there.
+  const landed = async (page, anchor, tab) => {
+    const row = page.locator(`main [data-anchor="${anchor}"]`);
+    await until(async () => (await row.getAttribute("class").catch(() => ""))?.includes("anchor-flash"), `the ${anchor} row flashing`);
+    const inView = () => row.evaluate((el) => {
+      const r = el.getBoundingClientRect();
+      const box = el.closest("[data-settings-panel]").parentElement.getBoundingClientRect();
+      return r.height > 0 && r.top >= box.top - 1 && (r.bottom <= box.bottom + 1 || r.top <= box.top + 40);
+    });
+    await until(inView, `the ${anchor} row in view`);
+    await sleep(1600);
+    if (!(await inView())) throw new Error(`the ${anchor} row moved out of view`);
+    same(await current(page), tab, `tab of ${anchor}`);
+  };
+  // Runs like the others, on a page of its own.
+  const check = async (name, width, view, fn) => {
+    if (ONLY && !name.toLowerCase().includes(ONLY)) return;
+    const p = await open(width, view);
+    try {
+      await step(p.page, p.problems, shots, name, () => fn(p));
+    } finally {
+      await p.ctx.close();
+    }
+  };
+
+  await check("Settings tabs: every setting is there once, in its tab", 1100, {}, async ({ page }) => {
+    await until(async () => (await rowsIn(page)).desktop?.includes("hotkeys") && (await rowsIn(page)).general.includes("glass"), "the rows the app adds");
+    same(await rowsIn(page), SETTINGS_ROWS, "rows");
+    // What the sidebar offers is not repeated here.
+    for (const name of ["Manage backups", "Open audit"]) if (await page.getByRole("button", { name, exact: true, includeHidden: true }).count()) throw new Error(`${name} is still in Settings`);
+    for (const name of ["Backup & restore", "Tunnel audit"]) if (!(await page.locator("aside button", { hasText: name }).count())) throw new Error(`the sidebar has no ${name}`);
+    if (await page.locator("main details").count()) throw new Error("something is folded away");
+    if (/advanced/i.test(await page.locator("main").evaluate((e) => e.textContent))) throw new Error("something is called Advanced");
+    // Only the tabs whose changes reload the core say so.
+    const notes = await page.evaluate(() => [...document.querySelectorAll("[data-settings-panel]")].filter((p) => /interrupt connections/.test(p.querySelector("[data-settings-note]")?.textContent ?? "")).map((p) => p.dataset.settingsPanel));
+    same(notes, ["connection", "dns", "sharing", "ports"], "tabs that warn");
+  });
+  const without = (tab, ...rows) => SETTINGS_ROWS[tab].filter((r) => !rows.includes(r));
+  await check("Settings tabs: Windows without administrator rights, an old build without Tailscale", 1100, { status: { helper: undefined, tun: true, tun_needs_admin: true, admin_supported: true }, features: { tailscale: false }, settings: { hide_dock_icon: undefined } }, async ({ page }) => {
+    const rows = await rowsIn(page);
+    same(rows.connection, ["enhanced", "preserve-tailscale", ...without("connection", "enhanced")], "connection");
+    same(rows.sharing, without("sharing", "tailscale"), "sharing");
+    if (rows.desktop.includes("dock")) throw new Error("the Dock icon off macOS");
+    await settingsTab(page, "connection");
+    await page.getByText("Windows only lets an elevated process", { exact: false }).waitFor();
+  });
+  await check("Settings tabs: a server's web page: account, no desktop or enhanced mode, no empty tab", 860, { app: { app: false, web: true, server: true, hotkeys: false }, status: { helper: "missing" }, settings: { launch_silently: undefined, lightweight_window: undefined, hide_dock_icon: undefined, menu_bar_speed: undefined, quick_links_trusted: undefined } }, async ({ page }) => {
+    await until(async () => (await rowsIn(page)).desktop?.includes("server"), "the server's note");
+    const rows = await rowsIn(page);
+    same(rows.general[0], "account", "first row");
+    same(rows.desktop, ["server"], "desktop");
+    same(rows.connection, ["helper", "ipv6", "test-url", "networks"], "connection");
+    for (const [tab, list] of Object.entries(rows)) if (!list.length) throw new Error(`${tab} is empty`);
+    same(await page.locator("[data-settings-tab]").count(), Object.keys(rows).length, "tabs");
+    for (const name of ["Backup & restore", "Tunnel audit"]) if (!(await page.locator("aside button", { hasText: name }).first().isVisible())) throw new Error(`the sidebar has no ${name}`);
+    await page.getByRole("button", { name: "Sign out" }).waitFor();
+  });
+
+  for (const width of WIDTHS) {
+    await check(`Settings tabs: links from Overview land on their row (${width})`, width, { hash: "home", slow: 900, status: { network_policy: "Office" }, settings: { home_layout: { version: 1, cards: [{ id: "connection", size: "twoThirds" }, { id: "mode", size: "third" }, { id: "overview", size: "full" }] } } }, async ({ page }) => {
+      const home = async () => {
+        await page.locator("aside button", { hasText: "Overview" }).first().click();
+        await page.locator("main [data-status-chip]").first().waitFor();
+      };
+      for (const [key, tab] of [["dns", "dns"], ["ipv6", "connection"], ["lan", "sharing"]]) {
+        // Afresh: the cards above (Tailscale, shortcuts) come late.
+        await page.goto(`${base}/#home`);
+        await page.reload();
+        await page.locator(`main [data-status-chip="${key}"]`).click();
+        await landed(page, key, tab);
+      }
+      await home();
+      await page.locator("main button", { hasText: "Office" }).first().click();
+      await landed(page, "networks", "connection");
+    });
+    await check(`Settings tabs: the update card, an update notification and Devices land on their row (${width})`, width, { hash: "home" }, async ({ page }) => {
+      await page.route("**/v1/update", (r) => r.fulfill({ json: { current: "0.7.23", latest: "0.7.24", newer: true, reminders: true, can_install: false, notes: "Fixes", url: "http://127.0.0.1/", checked_at: new Date().toISOString() } }));
+      await page.reload();
+      // From another tab: the version is on the first.
+      await page.locator("aside button", { hasText: "Settings" }).first().click();
+      await settingsTab(page, "ports");
+      await page.locator("[data-update-notice]").getByRole("button", { name: "How to update" }).click();
+      await landed(page, "version", "general");
+      await settingsTab(page, "ports");
+      await page.evaluate(() => window.dispatchEvent(new CustomEvent("linker-go", { detail: "whats-new" })));
+      await page.getByRole("dialog").waitFor();
+      await landed(page, "version", "general");
+      await page.keyboard.press("Escape");
+      await page.route(/\/v1\/lan(\?|$)/, async (r) => {
+        const res = await r.fetch();
+        return r.fulfill({ response: res, json: { ...(await res.json()), allow_lan: true, auth: { username: "home", password_set: false }, addresses: [{ ip: "192.0.2.20", interface: "en0" }] } });
+      });
+      await page.locator("aside button", { hasText: "Devices" }).first().click();
+      await page.locator("[data-lan-auth-missing] button").click();
+      await landed(page, "lan", "sharing");
+      // linker://open?page=settings and the tray name only the page.
+      await page.evaluate(() => window.dispatchEvent(new CustomEvent("linker-go", { detail: "settings" })));
+      await page.locator("[data-settings-tab]").first().waitFor();
+    });
+    await check(`Settings tabs: Tailscale sends to the Helper in Connection; installing it there works (${width})`, width, { status: { helper: "missing", tun: true, running: false } }, async ({ page, seen }) => {
+      await settingsTab(page, "sharing");
+      const card = page.locator("[data-tailscale-settings]");
+      if (await card.getByRole("button", { name: "Install Helper" }).count()) throw new Error("the install button is still in the Tailscale card");
+      await card.locator("[data-helper-needed] [data-helper-link]").click();
+      await landed(page, "helper", "connection");
+      // The dialog that is blocked by it points there too, and closes.
+      await settingsTab(page, "sharing");
+      await page.locator("[data-tailscale-open]:enabled").click();
+      const dialog = page.getByRole("dialog");
+      await dialog.getByText("Settings › Connection › Enhanced mode", { exact: false }).waitFor();
+      await dialog.locator("[data-helper-link]").click();
+      await dialog.waitFor({ state: "detached" });
+      await landed(page, "helper", "connection");
+      await page.locator("[data-helper-setup]").getByRole("button", { name: "Install Helper", exact: true }).click();
+      same(seen.installs, 0, "installs before the confirmation");
+      await page.getByRole("dialog").getByRole("button", { name: "Confirm installation / upgrade", exact: true }).click();
+      await until(async () => seen.installs === 1 && !(await page.locator("[data-helper-setup]").count()), "the Helper installed");
+    });
+    await check(`Settings tabs: a Helper started by hand: Overview and Tailscale send to the enhanced mode row (${width})`, width, { hash: "home", status: { helper: "missing", helper_setup: { mode: "run", command: "sudo linker helper run" } } }, async ({ page }) => {
+      await page.locator("main button", { hasText: "Start the Linker Helper first" }).first().click();
+      await landed(page, "enhanced", "connection");
+      if (await page.locator("[data-helper-setup]").count()) throw new Error("the command is there twice");
+      await page.locator('[data-anchor="enhanced"] code', { hasText: "sudo linker helper run" }).waitFor();
+      await settingsTab(page, "sharing");
+      await page.locator("[data-helper-needed] [data-helper-link]").click();
+      await landed(page, "enhanced", "connection");
+    });
+  }
+
+  const tailnet = (n) => ({ configured: true, running: true, state: "Running", joined: true, exit_node_want: "", exit_node_from: "profile", profile_revision: "r1", config: {}, self: { id: "self", host_name: "MacBook", ips: ["100.64.0.10"], owner: "self@example.test", online: true }, peers: Array.from({ length: n }, (_, i) => ({ id: `p${i}`, host_name: `Device ${i + 1}`, ips: [`100.64.0.${20 + i}`], online: i % 2 === 0 })) });
+  for (const width of WIDTHS)
+    await check(`Settings tabs: Sharing has the local network first, Tailscale and its devices last (${width})`, width, { hash: "home", slow: 900, tailnet: tailnet(11) }, async ({ page }) => {
+      const lan = page.locator('main [data-anchor="lan"]');
+      // A link lands on its row, also with the list still loading below it.
+      await page.evaluate(() => window.dispatchEvent(new CustomEvent("linker-go", { detail: "settings" })));
+      await settingsTab(page, "sharing");
+      const before = await lan.boundingBox();
+      await page.locator("[data-tailscale-devices] [data-tailnet-self]").waitFor();
+      same(await lan.boundingBox(), before, "place of the first row");
+      same((await rowsIn(page)).sharing, SETTINGS_ROWS.sharing, "order");
+      same(await page.locator("[data-tailscale-devices] [data-tailnet-self], [data-tailscale-devices] [data-tailnet-peer]").count(), 5, "devices");
+      await page.getByRole("button", { name: "View all 12 devices" }).waitFor();
+      const found = [...(await overflow(page)), ...(await clipped(page))];
+      if (found.length) throw new Error(found.join("; "));
+      // A search is for settings: the card is found, its devices are not.
+      await page.keyboard.press("Control+f");
+      await page.locator("[data-search]").fill("tailscale");
+      await page.locator("[data-tailscale-settings]").waitFor();
+      if (await page.locator("[data-tailscale-devices] [data-tailnet-peer]").first().isVisible()) throw new Error("devices among the settings found");
+      await page.locator("[data-search]").fill("Device 3");
+      await page.locator("[data-find-none]").waitFor();
+      await page.keyboard.press("Escape");
+      await page.locator("[data-tailscale-devices] [data-tailnet-self]").waitFor();
+    });
+
+  // Who can use the extra ports, as the compiler opens them (loopback only,
+  // to the network, to the network with the password, or not without it).
+  const extraPorts = {
+    en: ["Only this computer can use it while “Allow devices on your network” is off.", "Devices on your network can use it too, without a password.", "Devices on your network can use it too, with the username and password set in Sharing; this computer needs none.", "Devices on your network can't connect: the password in Sharing is missing."],
+    zh: ["「允许局域网设备连接」关闭时，只有这台电脑能用。", "局域网里的设备也能用，无需密码。", "局域网里的设备也能用，但要输入「共享」里设置的用户名和密码；这台电脑不需要。", "「共享」里的密码缺失，局域网里的设备无法连接。"],
+    "zh-TW": ["「允許區域網路裝置連線」關閉時，只有這台電腦能用。", "區域網路裡的裝置也能用，無需密碼。", "區域網路裡的裝置也能用，但要輸入「共享」裡設定的使用者名稱和密碼；這台電腦不需要。", "「共享」裡的密碼缺失，區域網路裡的裝置無法連線。"],
+  };
+  const lanCases = [{ allow_lan: false }, { lan_user: "", lan_password_set: false }, {}, { lan_password_set: false }];
+  for (const [lang, texts] of Object.entries(extraPorts))
+    await check(`Settings tabs: the SOCKS and HTTP ports say who can use them (${lang})`, 860, { lang }, async ({ page, view }) => {
+      const says = async (i) => {
+        for (const anchor of ["socks-port", "http-port"]) {
+          const row = page.locator(`main [data-anchor="${anchor}"]`);
+          await row.getByText(texts[i], { exact: false }).waitFor({ timeout: 5000 });
+          const all = await row.textContent();
+          for (const [j, other] of texts.entries()) if (j !== i && all.includes(other)) throw new Error(`${anchor} also says: ${other}`);
+        }
+      };
+      for (const [i, settings] of lanCases.entries()) {
+        view.settings = settings;
+        await page.reload();
+        await settingsTab(page, "ports");
+        await says(i);
+        const found = [...(await overflow(page)), ...(await clipped(page))];
+        if (found.length) throw new Error(found.join("; "));
+      }
+      // Turning the password off in Sharing changes the texts at once.
+      view.settings = {};
+      await page.reload();
+      await settingsTab(page, "ports");
+      await says(2);
+      await settingsTab(page, "sharing");
+      await page.locator('[data-anchor="lan-password"]').getByRole("switch").click();
+      await settingsTab(page, "ports");
+      await says(1);
+    });
+
+  await check("Settings tabs: typed text survives another tab, a search and a link", 1100, {}, async ({ page, seen }) => {
+    await settingsTab(page, "dns");
+    await page.locator("[data-fake-ip-filter] textarea").fill("+.draft.example");
+    await page.locator('[data-anchor="hosts"] button[aria-expanded]').click();
+    await page.locator('[data-anchor="hosts"] input').first().fill("draft.lan");
+    await settingsTab(page, "connection");
+    await page.getByRole("button", { name: "Add this network" }).click();
+    await page.locator("#np-name").fill("Draft office");
+    await settingsTab(page, "ports");
+    await page.locator("[data-listener-add]").click();
+    await page.locator("#lis-name").fill("draft-port");
+    await settingsTab(page, "desktop");
+    await page.locator("#hotkey-window").fill("Cmd+Shift+L");
+    await settingsTab(page, "general");
+    await page.keyboard.press("Control+f");
+    await page.locator("[data-search]").fill("mtu");
+    await page.keyboard.press("Escape");
+    same(await current(page), "general", "tab after the search");
+    await settingsTab(page, "sharing");
+    const want = { "[data-fake-ip-filter] textarea": "+.draft.example", '[data-anchor="hosts"] input >> nth=0': "draft.lan", "#np-name": "Draft office", "#lis-name": "draft-port", "#hotkey-window": "Cmd+Shift+L" };
+    for (const [sel, value] of Object.entries(want)) same(await page.locator(sel).inputValue(), value, sel);
+    same(seen.patches, [], "saved meanwhile");
+    // A field that saves when it is left does so, also by choosing a tab.
+    await settingsTab(page, "ports");
+    await page.getByLabel("Proxy port").fill("127.0.0.1:27123");
+    await settingsTab(page, "general");
+    await until(async () => seen.patches.length === 1, "the port saved");
+    same(seen.patches, [{ listen: "127.0.0.1:27123" }], "patches");
+    // The tab is kept while the app is open, not after.
+    await settingsTab(page, "dns");
+    await page.locator("aside button", { hasText: "Logs" }).first().click();
+    await page.locator("aside button", { hasText: "Settings" }).first().click();
+    same(await current(page), "dns", "tab when back on the page");
+    await page.reload();
+    await page.locator("[data-settings-tab]").first().waitFor();
+    same(await current(page), "general", "tab after a new start");
+  });
+  await check("Settings tabs: arrows, Home and End change the tab, Tab enters it, focus shows", 1100, {}, async ({ page }) => {
+    const ids = Object.keys(SETTINGS_ROWS);
+    await page.locator("[data-settings-tab=general]").focus();
+    const focused = () => page.evaluate(() => document.activeElement?.dataset.settingsTab);
+    const press = async (key, want) => {
+      await page.keyboard.press(key);
+      await until(async () => (await focused()) === want, `${key} to ${want}`);
+      same(await current(page), want, key);
+      const ring = await page.evaluate(() => getComputedStyle(document.activeElement).outlineStyle);
+      if (ring !== "solid") throw new Error(`no focus ring on ${want}`);
+    };
+    for (const id of ids.slice(1)) await press("ArrowRight", id);
+    await press("ArrowRight", "general");
+    await press("End", "notifications");
+    await press("ArrowLeft", "ports");
+    await press("Home", "general");
+    await press("ArrowRight", "desktop");
+    await page.keyboard.press("Tab");
+    if (!(await page.evaluate(() => !!document.activeElement.closest('[data-settings-panel="desktop"]')))) throw new Error("Tab does not enter the tab's content");
+    await page.keyboard.press("Shift+Tab");
+    same(await focused(), "desktop", "Shift+Tab");
+    if ((await page.locator('[role=tablist][aria-label="Settings tabs"] [role=tab]').count()) !== ids.length) throw new Error("not a list of tabs");
+    same(await page.locator("main [role=tabpanel]:visible").count(), 1, "panels shown");
+  });
+  for (const width of WIDTHS)
+    for (const lang of ["en", "zh", "zh-TW"])
+      for (const [state, view] of [["ready", {}], ["Helper missing", { status: { helper: "missing", tun: false } }]])
+        await check(`Settings tabs: nothing cut off or scrolling sideways (${lang}, ${width}, ${state})`, width, { lang, theme: state === "ready" ? "dark" : "light", ...view }, async ({ page }) => {
+          for (const id of Object.keys(SETTINGS_ROWS)) {
+            await settingsTab(page, id);
+            await sleep(80);
+            const found = [...(await overflow(page)), ...(await clipped(page)), ...(await windowScroll(page))];
+            if (found.length) throw new Error(`${id}: ${found.join("; ")}`);
+            if (ALL_SHOTS) await page.screenshot({ path: path.join(shots, `settings-tab-${id}-${lang}-${width}-${slug(state)}.png`) });
+          }
+        });
 }
 
 async function languageAndKeys(browser, base, api, shots) {
@@ -6166,6 +6552,7 @@ async function languageAndKeys(browser, base, api, shots) {
         await page.getByText("Restarting Linker as administrator…").first().waitFor({ timeout: 5000 });
         if (restarts !== 1) throw new Error(`restart-as-admin called ${restarts} times, want 1`);
         await page.locator("aside button", { hasText: "Settings" }).first().click();
+        await settingsTab(page, "connection");
         await page.getByText("Windows only lets an elevated process create the virtual network interface", { exact: false }).first().waitFor({ timeout: 10000 });
         await page.screenshot({ path: path.join(shots, "tun-needs-admin-settings.png") });
       } finally {
@@ -6192,8 +6579,7 @@ async function languageAndKeys(browser, base, api, shots) {
       try {
         await page.goto(`${base}/#settings`);
         await page.reload();
-        // The enhanced mode row's own; the Tailscale section, which needs the
-        // Helper too, says it as well.
+        await settingsTab(page, "connection");
         const line = page.locator('main [data-anchor="enhanced"] [data-testid=helper-approval]');
         await line.getByText("Login Items & Extensions", { exact: false }).waitFor({ timeout: 10000 });
         await line.scrollIntoViewIfNeeded();
@@ -6279,6 +6665,7 @@ async function languageAndKeys(browser, base, api, shots) {
       await page.route("**/v1/settings", settings);
       await page.goto(`${base}/#settings`);
       await page.reload();
+      await settingsTab(page, "desktop");
       await page.getByText("Links that run without asking", { exact: true }).waitFor();
       await page.getByRole("button", { name: "Ask again", exact: true }).click();
       await until(async () => puts.length > 0, "the settings to be saved");
@@ -6349,6 +6736,7 @@ async function languageAndKeys(browser, base, api, shots) {
       });
       await page.goto(`${base}/#settings`);
       await page.reload();
+      await settingsTab(page, "desktop");
       const sw = page.getByRole("switch", { name: "Open clash:// links" });
       await sw.waitFor({ timeout: 8000 });
       if ((await sw.getAttribute("aria-checked")) !== "false") throw new Error("the takeover starts on");
@@ -6362,7 +6750,8 @@ async function languageAndKeys(browser, base, api, shots) {
       await page.unroute("**/v1/app");
       // Outside the desktop app the row is not there (and nothing asks for it).
       await page.reload();
-      await page.getByRole("switch").first().waitFor();
+      await settingsTab(page, "desktop");
+      await page.getByRole("switch", { name: "Open at login", exact: true }).waitFor();
       if (await page.getByRole("switch", { name: "Open clash:// links" }).count()) throw new Error("the switch shows without the app");
     });
     await step(page, problems, shots, "a server's service (linker server install): desktop-only items give way to a note", async () => {
@@ -6375,16 +6764,18 @@ async function languageAndKeys(browser, base, api, shots) {
       await until(async () => page.url().includes("#devices"), "Devices opened");
       await page.goto(`${base}/#settings`);
       await page.reload();
+      await settingsTab(page, "desktop");
       await page.locator("[data-server-note]").waitFor({ timeout: 8000 });
       for (const name of ["Open at login", "Enhanced mode"]) {
-        if (await page.getByRole("switch", { name, exact: true }).count()) throw new Error(`${name} shows on a server`);
+        if (await page.getByRole("switch", { name, exact: true, includeHidden: true }).count()) throw new Error(`${name} shows on a server`);
       }
-      if (await page.locator("[data-advanced-tun]").count()) throw new Error("the TUN settings show on a server");
+      if (await page.locator('[data-anchor="tun-stack"], [data-anchor="mtu"], [data-anchor="strict-route"], [data-anchor="ipv6-ula"]').count()) throw new Error("the TUN settings show on a server");
       await page.locator("[data-server-note]").scrollIntoViewIfNeeded();
       await page.screenshot({ path: path.join(shots, "settings-server.png") });
       await page.unroute("**/v1/app");
       // Not a server: the switches are back.
       await page.reload();
+      await settingsTab(page, "desktop");
       await page.getByRole("switch", { name: "Open at login" }).waitFor({ timeout: 8000 });
     });
 
@@ -6583,7 +6974,7 @@ async function accentChecks(browser, base, api, shots) {
         await page.locator('main [data-accent-choice="clay"]').click();
         await until(async () => (await api("GET", "/v1/status")).accent === "clay", "Linker to have clay", 3000);
         await api("PATCH", "/v1/settings", { update_reminders: !before.update_reminders });
-        await page.locator("main details").evaluateAll((ds) => ds.forEach((d) => (d.open = true)));
+        await settingsTab(page, "connection");
         await ipv6.click();
         await until(async () => ((await api("GET", "/v1/settings")).ipv6 !== false) !== (before.ipv6 !== false), "IPv6 saved", 5000);
         await sleep(2500); // a status poll

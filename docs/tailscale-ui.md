@@ -1,9 +1,10 @@
 # Tailscale desktop controls
 
-Open **Settings → Tailscale**. The compact card shows the connection state
-and one primary action: **Log in to Tailscale**, or **View devices** once
-connected. Authentication and any required administrator approval complete
-joining the tailnet; there is no further inbound/outbound setup step.
+Open **Settings → Sharing → Tailscale**. The card is the last one there, below
+the local network settings. It shows the connection state and, until it is
+connected, one primary action such as **Log in to Tailscale**. Authentication
+and any required administrator approval complete joining the tailnet; there is
+no further inbound/outbound setup step.
 
 ## Login and devices
 
@@ -19,6 +20,16 @@ It shows the live connection and account, this device, and other devices
 with both text and dot online states. A configured profile or saved identity
 alone is not treated as connected. An empty list means no other devices
 have joined; this device's address remains available.
+
+Once connected, the card itself lists up to five devices: this one first and
+marked, then those online, then those offline, each with its state in words
+and a dot, in the panel's order. A row opens the panel on that device's
+details. Below them, **View all N devices** (when there are more) or **Open
+the device list** opens the panel's list. The card shows devices only while
+the tailnet is connected and was read in the last ten seconds; otherwise it
+shows the state alone. It is read every three seconds while the Sharing tab
+and the window can be seen, and never starts the core or a login. A search in
+Settings finds the card, but not its devices.
 
 Select a device to view its IPv4 and device DNS name, each with Copy and
 short copy feedback. Additional addresses are collapsed. Use an address in
@@ -84,8 +95,9 @@ Enhanced mode requires a Helper with a compatible core and RPC protocol; a
 different application release alone does not require upgrading it. It also
 requires a disconnected external
 Tailscale client. Quitting that application can leave its VPN connected.
-Helper installation and upgrade remain explicit Settings actions; they never
-enable enhanced mode automatically. Builds without embedded Tailscale retain
+Installing or upgrading the Helper remains an explicit action, under
+**Settings → Connection → Enhanced mode**; the Tailscale card links there when
+the Helper is needed. It never enables enhanced mode automatically. Builds without embedded Tailscale retain
 their existing external-client controls. Headscale, ephemeral mode, ACL tags,
 short-name resolution and Taildrop settings remain available in the profile,
 CLI and API. Taildrop transfers remain in the CLI, API and MCP.

@@ -429,7 +429,7 @@ rules:
   set-based policy Linker cannot rule out overlap. Use a fixed hosts IP
   or remove the alias before installing that policy.
 
-Edit named servers in **Settings → Advanced · DNS → Named DNS resolvers**,
+Edit named servers in **Settings → DNS → Named DNS resolvers**,
 then select one in **DNS by domain**, or use
 `linker dns resolver-set --name claude-doh --url https://1.1.1.1/dns-query --via Claude`
 and `linker dns policy-add --match anthropic.com --resolver claude-doh`.
@@ -456,7 +456,7 @@ core's answer when available. It reports the configured `via`, not a
 measurement of the actual member. `GEOSITE` and `RULE-SET` entries cannot
 be checked by the offline explanation, which lists them under `uncertain`.
 
-Edit these in the app (Settings → Advanced · DNS) or with `linker dns host-set`, `dns host-remove`, `dns policy-add` and `dns policy-remove`.
+Edit these in the app (Settings → DNS) or with `linker dns host-set`, `dns host-remove`, `dns policy-add` and `dns policy-remove`.
 
 ## Rules
 
@@ -670,7 +670,7 @@ while `IN-NAME` rules name it); MCP `list_listeners`, `set_listener`, `remove_li
 `sub_rules` with `linker subrule list`, `linker subrule set --name work --rule ... --rule MATCH,Proxy
 --dry-run` (or `--file`, one rule per line) and `linker subrule remove --name work` (refused while a
 listener or a `SUB-RULE` uses it); MCP `list_sub_rules`, `set_sub_rules`, `remove_sub_rules`. In the
-app: Settings › Advanced › Listeners, and the sub-rule tables on the Rules page.
+app: Settings › Ports › Listeners, and the sub-rule tables on the Rules page.
 
 Clash Meta (mihomo) `listeners` of type `mixed`, `socks` and `http` import with their port, `listen`
 (default `0.0.0.0`, as in Clash Meta), `users`, `rule` (a sub-rule) and `proxy`; `sub-rules` import
@@ -889,7 +889,7 @@ that, see the next section. The two cannot be combined.
 
 The tailnet runs in normal and enhanced mode (macOS and Linux) and has API,
 CLI and MCP commands. On supported desktop builds, open **Settings →
-Tailscale** to log in, then select **View devices**. Authentication and any
+Sharing → Tailscale** to log in, then select **View devices**. Authentication and any
 required device approval complete joining; ordinary bidirectional access
 needs no additional inbound/outbound setup. See [desktop controls](tailscale-ui.md).
 

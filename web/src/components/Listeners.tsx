@@ -38,7 +38,7 @@ function routeText(l: Listener, t: T): string {
 }
 
 // Listeners: extra local proxy ports, each with its own routing (a
-// sub-rule table, one policy, or the main rules). Settings › Advanced.
+// sub-rule table, one policy, or the main rules). Settings › Ports.
 export function Listeners() {
   const { t } = useT();
   const toast = useToast();
@@ -70,7 +70,7 @@ export function Listeners() {
   const list = data?.listeners ?? [];
   return (
     <div data-listeners>
-      <div className="label flex items-center gap-2 border-y border-line px-5 py-2">
+      <div className="label flex items-center gap-2 border-b border-line px-5 py-2">
         <span className="flex-1">{t("lis.title")}</span>
         {!editing && (
           <button className="btn-ghost h-7 px-2.5 text-[12px] normal-case tracking-normal" disabled={busy} onClick={() => setEditing("new")} data-listener-add>

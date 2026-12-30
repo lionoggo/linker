@@ -128,31 +128,60 @@ export function useApp() {
 const anchorPages: Record<string, string> = { sysproxy: "diagnostics" };
 
 // goTo opens a page. With an anchor it then brings the element marked
-// data-anchor="<anchor>" into view (opening a folded section around it) and
-// flashes it, so a link from Home lands on the setting it names.
+// data-anchor="<anchor>" into view (opening the Settings tab or the folded
+// section around it) and flashes it, so a link from Home lands on the
+// setting it names.
 export function goTo(page: string, anchor?: string) {
   window.dispatchEvent(new CustomEvent("linker-go", { detail: (anchor && anchorPages[anchor]) || page }));
   if (anchor) showAnchor(anchor);
 }
 
-let anchorTimer: number | undefined;
+// scrollerOf is what scrolls around an element.
+function scrollerOf(el: HTMLElement): HTMLElement | null {
+  for (let p = el.parentElement; p; p = p.parentElement) if (/auto|scroll/.test(getComputedStyle(p).overflowY)) return p;
+  return null;
+}
 
-function showAnchor(anchor: string) {
-  window.clearTimeout(anchorTimer);
+let stopAnchor = () => {};
+
+export function showAnchor(anchor: string) {
+  stopAnchor();
+  let timer: number | undefined;
+  let top: number | undefined; // where it was in the page when scrolled to
   // The page may still be loading its data: look again for a few seconds.
-  const deadline = Date.now() + 4000;
-  const look = () => {
-    const el = document.querySelector<HTMLElement>(`[data-anchor="${CSS.escape(anchor)}"]`);
-    if (!el) {
-      if (Date.now() < deadline) anchorTimer = window.setTimeout(look, 80);
-      return;
-    }
-    for (let d = el.closest("details"); d; d = d.parentElement?.closest("details") ?? null) d.open = true;
-    el.scrollIntoView({ block: "center", behavior: "smooth" });
-    el.classList.remove("anchor-flash");
-    void el.offsetWidth; // restart the animation when it is already running
-    el.classList.add("anchor-flash");
-    window.setTimeout(() => el.classList.remove("anchor-flash"), 2000);
+  let deadline = Date.now() + 8000;
+  const taken = ["wheel", "touchstart", "pointerdown", "keydown"];
+  const stop = () => {
+    window.clearTimeout(timer);
+    for (const e of taken) window.removeEventListener(e, stop, true);
   };
-  anchorTimer = window.setTimeout(look, 0);
+  stopAnchor = stop;
+  const look = () => {
+    if (Date.now() > deadline) return stop();
+    timer = window.setTimeout(look, 80);
+    const el = document.querySelector<HTMLElement>(`[data-anchor="${CSS.escape(anchor)}"]`);
+    if (!el) return;
+    if (top === undefined) {
+      const tab = el.closest<HTMLElement>("[data-settings-panel]")?.dataset.settingsPanel;
+      if (tab) window.dispatchEvent(new CustomEvent("linker-settings-tab", { detail: tab }));
+      for (let d = el.closest("details"); d; d = d.parentElement?.closest("details") ?? null) d.open = true;
+    }
+    if (!el.offsetHeight) return; // its tab is about to show
+    const scroller = scrollerOf(el);
+    const now = el.getBoundingClientRect().top + (scroller?.scrollTop ?? 0);
+    if (top !== undefined && Math.abs(now - top) < 1) return;
+    el.scrollIntoView({ block: "center", behavior: "smooth" });
+    if (top === undefined) {
+      el.classList.remove("anchor-flash");
+      void el.offsetWidth; // restart the animation when it is already running
+      el.classList.add("anchor-flash");
+      window.setTimeout(() => el.classList.remove("anchor-flash"), 2000);
+      // What loads late above it (a card that asks first) pushes it away:
+      // follow it for a while, until the person takes over.
+      deadline = Date.now() + 6000;
+      for (const e of taken) window.addEventListener(e, stop, true);
+    }
+    top = now;
+  };
+  timer = window.setTimeout(look, 0);
 }
