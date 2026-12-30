@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -226,12 +227,37 @@ func TestChangedRuleSetsAreLoadedInPlace(t *testing.T) {
 func TestRuleSetReplacedDuringItsDelivery(t *testing.T) {
 	r := newInPlaceRig(t, "Ads")
 	path := ruleListFile(r.ruleListBase("Ads"), "binary")
-	r.h.update = func(context.Context, string, string) error { return writeFileSynced(path, []byte("newer")) }
+	written := make(chan error, 1)
+	r.h.update = func(_ context.Context, _, body string) error {
+		if b, err := os.ReadFile(path); err != nil || string(b) != body {
+			return fmt.Errorf("delivered %q, stored %q %v", body, b, err)
+		}
+		replace := func() { written <- writeFileSynced(path, []byte("newer")) }
+		if runtime.GOOS == "windows" {
+			// Windows replaces no file that is open, and the delivery reads
+			// it until this returns: the writer waits for it (replaceFile),
+			// so the delivery must not wait for the writer.
+			go replace()
+		} else {
+			replace()
+		}
+		return nil
+	}
 	r.serve("Ads", "v2.example")
 	r.update("replaced meanwhile", false, 0, "set-Ads binary")
 	r.h.update = nil
+	if err := <-written; err != nil {
+		t.Fatalf("the newer file is lost: %v", err)
+	}
+	if b, err := os.ReadFile(path); err != nil || string(b) != "newer" {
+		t.Fatalf("stored %q %v, want the newer file", b, err)
+	}
 	if !r.staleSets(r.ruleSetFiles(r.prof))["Ads"] {
 		t.Fatal("the newer file counts as loaded")
+	}
+	r.update("the next update", false, 0, "set-Ads binary")
+	if b, err := os.ReadFile(path); err != nil || r.h.content["set-Ads"] != string(b) {
+		t.Fatalf("delivered %q, stored %q %v", r.h.content["set-Ads"], b, err)
 	}
 }
 
