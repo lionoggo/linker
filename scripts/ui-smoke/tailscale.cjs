@@ -420,6 +420,8 @@ async function run(browser, engine) {
     check(`${engine}: the card lists this device, then online, then offline, five at most, in the panel's order`);
 
     const row = list.locator('[data-tailnet-peer=d3]');
+    // The panel closed above gives the focus back a frame later.
+    await page.waitForFunction(() => document.activeElement?.hasAttribute('data-tailscale-open'));
     await row.focus(); await page.keyboard.press('Enter');
     await page.locator('[data-tailnet-view="peer"]').waitFor();
     assert.match(await page.getByRole('dialog').innerText(), /Device 3[\s\S]*Online[\s\S]*100\.64\.2\.3/);
