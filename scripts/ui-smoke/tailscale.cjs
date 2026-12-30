@@ -26,7 +26,7 @@ async function fixture(browser, options = {}) {
     status: { version: "fixture", core: "sing-box", running: true, mode: "rule", groups: [], revision: "r1", features: { tailscale: true, network_audit: false }, accent: "mist", accent_chosen: true },
     settings: { listen: "127.0.0.1:17890", browser_listen: "", test_url: "http://127.0.0.1/", dns_remote: [], dns_direct: [], fake_ip_filter: [], allow_lan: false },
     tailnet: { configured: true, running: true, state: "Running", joined: true, key_saved: false, exit_node_want: "", exit_node_from: "profile", profile_revision: "r1", self: { id: "self", host_name: "MacBook", dns_name: "macbook.fixture.ts.net", ips: ["100.64.0.10", "fd7a:115c:a1e0::10"], owner: "self@example.test", os: "macOS", online: true }, config: { name: "PRIVATE", hostname: "fixture", advertise_tags: ["tag:fixture"], ephemeral: true, taildrop_dir: "/tmp/fixture", future_option: true }, peers: [{ id: "p1", host_name: "Exit one", owner: "self@example.test", ips: ["100.64.0.2"], online: true, exit_node_option: true }, { id: "p2", host_name: "Offline exit", owner: "other@example.test", ips: ["100.64.0.3"], online: false, exit_node_option: true }] },
-    mutations: [], conflict: false, statusError: false, helperFailure: false, loginFailure: false, browserFailure: false, nativeBrowser: true, browserSupported: true, loginURL: "https://login.example.test/fixture",
+    mutations: [], reads: 0, conflict: false, statusError: false, helperFailure: false, loginFailure: false, browserFailure: false, nativeBrowser: true, browserSupported: true, loginURL: "https://login.example.test/fixture",
   };
   await page.route("**/*", async (route) => {
     const req = route.request();
@@ -83,6 +83,8 @@ async function fixture(browser, options = {}) {
         case "/v1/status": body = state.status; break;
         case "/v1/settings": body = state.settings; break;
         case "/v1/tailscale":
+          state.reads++;
+          if (state.hold) await state.hold;
           if (state.statusError) return route.fulfill({ status: 503, json: { error: "unavailable", message: "fixture unavailable", retryable: true } });
           body = state.tailnet; break;
         case "/v1/rules": body = { revision: "r1", rules: [...Array.from({ length: 300 }, (_, i) => ({ type: "DOMAIN", value: `large-${i}.test`, line: `DOMAIN,large-${i}.test,REJECT`, policy: "REJECT" })), { type: "MATCH", line: "MATCH,DIRECT", policy: "DIRECT" }] }; break;
@@ -140,7 +142,7 @@ async function run(browser, engine) {
     await page.getByRole('dialog').waitFor({ state: 'detached' });
   };
   const back = async () => { await page.getByRole('button', { name: 'Back to tailnet', exact: true }).click(); await home().waitFor(); };
-  const self = async () => { await page.getByRole('button', { name: 'This device MacBook', exact: true }).click(); await page.locator('[data-tailnet-view="peer"]').waitFor(); };
+  const self = async () => { await page.getByRole('dialog').getByRole('button', { name: 'This device MacBook', exact: true }).click(); await page.locator('[data-tailnet-view="peer"]').waitFor(); };
   const more = async () => { await page.getByRole('dialog').getByRole('button', { name: 'More actions', exact: true }).click(); };
   const options = async () => { if (!(await panel().count())) await openPanel(); await self(); await more(); await page.getByRole('menuitem', { name: 'Network options', exact: true }).click(); await editor().waitFor(); };
   const apply = async () => { await page.locator('[data-tailscale-save]:enabled').click(); await home().waitFor(); };
@@ -149,7 +151,7 @@ async function run(browser, engine) {
     await go(); await page.locator('[data-tailscale-open]:enabled').waitFor();
     assert.equal(await page.locator('[data-tailscale-settings]').getByRole('radio').count(), 0);
     assert.equal(await page.locator('[data-tailscale-settings] input, [data-tailscale-settings] select').count(), 0);
-    assert.equal(await page.locator('[data-tailscale-open]').innerText(), 'View devices');
+    assert.equal(await page.locator('[data-tailscale-open]').innerText(), 'Open the device list');
     await openPanel(); assert.equal(state.mutations.length, 0);
     assert.equal(await page.getByRole('dialog').count(), 1);
     assert.equal(await panel().getByRole('button', { name: 'Tailnet settings', exact: true }).count(), 0);
@@ -162,7 +164,7 @@ async function run(browser, engine) {
     assert.match(await panel().innerText(), /Copied/);
     await more(); assert.equal(await page.getByRole('menuitem', { name: 'Log out of tailnet', exact: true }).count(), 1);
     await page.getByRole('button', { name: 'More actions', exact: true }).last().click(); await back();
-    await page.getByRole('button', { name: 'View device Exit one', exact: true }).click();
+    await page.getByRole('dialog').getByRole('button', { name: 'View device Exit one', exact: true }).click();
     assert.equal(await page.getByRole('dialog').getByRole('button', { name: 'More actions', exact: true }).count(), 0);
     assert.equal(await page.getByRole('button', { name: 'Copy IPv4', exact: true }).count(), 1);
     await back(); await close();
@@ -251,7 +253,7 @@ async function run(browser, engine) {
     assert.equal(await panel().getByRole('button', { name: 'Log in to Tailscale', exact: true }).count(), 0);
     assert.equal(await page.getByRole('button', { name: 'Open management console', exact: true }).count(), 1);
     assert.equal(state.mutations.length, beforeApproval);
-    await page.getByRole('button', { name: 'This device MacBook', exact: true }).click();
+    await page.getByRole('dialog').getByRole('button', { name: 'This device MacBook', exact: true }).click();
     await page.locator('[data-tailnet-view="peer"]').waitFor(); await more();
     await page.getByRole('menuitem', { name: 'Log out of tailnet', exact: true }).click();
     await page.getByRole('button', { name: 'Confirm logout', exact: true }).click(); await home().waitFor();
@@ -380,13 +382,114 @@ async function run(browser, engine) {
     assert.equal(await panel().evaluate((el) => el.parentElement.scrollTop), scroll); await close();
     check(`${engine}: device details restore list scroll while the header stays fixed`);
 
+    // The devices in the card.
+    const card = page.locator('[data-tailscale-settings]');
+    const list = page.locator('[data-tailscale-devices]');
+    const names = () => list.locator('[data-tailnet-self], [data-tailnet-peer]').evaluateAll((rows) => rows.map((r) => r.title));
+    const listed = async (want) => { for (let i = 0; i < 200 && JSON.stringify(await names()) !== JSON.stringify(want); i++) await page.waitForTimeout(25); assert.deepEqual(await names(), want); };
+    const peers = (n) => Array.from({ length: n }, (_, i) => ({ id: `d${i + 1}`, host_name: `Device ${i + 1}`, ips: [`100.64.2.${i + 1}`], online: i % 3 !== 1 }));
+    const fits = async () => { assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth || [...document.querySelectorAll('main *')].some((e) => e.scrollWidth > e.clientWidth + 1 && getComputedStyle(e).overflowX === 'auto')), false); };
+    await page.setViewportSize({ width: 1100, height: 800 });
+    const listStart = state.mutations.length;
+    state.tailnet.peers = []; await go(); await listed(['MacBook']);
+    assert.match(await list.innerText(), /This device[\s\S]*Online[\s\S]*Other devices appear here after joining/);
+    assert.equal(await page.locator('[data-tailscale-open]').innerText(), 'Open the device list');
+    state.tailnet.peers = peers(2); await go(); await listed(['MacBook', 'Device 1', 'Device 2']);
+    assert.equal(await page.locator('[data-tailscale-open]').innerText(), 'Open the device list');
+    assert.match(await list.locator('[data-tailnet-peer=d1]').innerText(), /100\.64\.2\.1\s+Online/);
+    assert.match(await list.locator('[data-tailnet-peer=d2]').innerText(), /100\.64\.2\.2\s+Offline/);
+    assert.equal(await list.locator('[data-tailnet-peer=d2] .bg-good').count(), 0);
+    state.tailnet.peers = peers(4); await go(); await listed(['MacBook', 'Device 1', 'Device 3', 'Device 4', 'Device 2']);
+    assert.equal(await page.locator('[data-tailscale-open]').innerText(), 'Open the device list');
+    state.tailnet.peers = peers(11); await go(); await listed(['MacBook', 'Device 1', 'Device 3', 'Device 4', 'Device 6']);
+    assert.equal(await page.locator('[data-tailscale-open]').innerText(), 'View all 12 devices');
+    assert.equal(await card.locator('.btn-primary').count(), 0);
+    await openPanel();
+    assert.deepEqual(await panel().locator('[data-tailnet-peer]').evaluateAll((rows) => rows.map((r) => r.title)), [1, 3, 4, 6, 7, 9, 10, 2, 5, 8, 11].map((n) => `Device ${n}`));
+    await close();
+    check(`${engine}: the card lists this device, then online, then offline, five at most, in the panel's order`);
+
+    const row = list.locator('[data-tailnet-peer=d3]');
+    await row.focus(); await page.keyboard.press('Enter');
+    await page.locator('[data-tailnet-view="peer"]').waitFor();
+    assert.match(await page.getByRole('dialog').innerText(), /Device 3[\s\S]*Online[\s\S]*100\.64\.2\.3/);
+    await close(); await page.waitForFunction(() => document.activeElement?.dataset.tailnetPeer === 'd3');
+    await list.locator('[data-tailnet-self]').click(); await page.locator('[data-tailnet-view="peer"]').waitFor(); await more();
+    assert.equal(await page.getByRole('menuitem', { name: 'Network options', exact: true }).isDisabled(), false);
+    assert.equal(await page.getByRole('menuitem', { name: 'Log out of tailnet', exact: true }).count(), 1);
+    await page.keyboard.press('Escape'); await back(); await close();
+    // Opened by its own button again, the panel starts with the list.
+    await openPanel(); await close();
+    check(`${engine}: a row opens its device from the keyboard, focus comes back and this device keeps More`);
+
+    // The page's other visits below must not have been needed to refresh.
+    state.tailnet.peers = peers(3); await listed(['MacBook', 'Device 1', 'Device 3', 'Device 2']);
+    state.tailnet.peers[0].online = false; await listed(['MacBook', 'Device 3', 'Device 1', 'Device 2']);
+    const quiet = async (what) => { await page.waitForTimeout(200); const before = state.reads; await page.waitForTimeout(3600); assert.equal(state.reads, before, what); };
+    await tab('general'); await quiet('reads on another tab');
+    await tab('sharing'); const back1 = state.reads; await page.waitForTimeout(300); assert(state.reads >= back1);
+    await page.evaluate(() => Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' }));
+    await quiet('reads with the window hidden');
+    const hidden = state.reads;
+    await page.evaluate(() => { delete document.visibilityState; document.dispatchEvent(new Event('visibilitychange')); });
+    for (let i = 0; i < 40 && state.reads === hidden; i++) await page.waitForTimeout(25);
+    assert(state.reads > hidden);
+    await page.goto(`http://linker-fixture.test/?fixture=general#settings`); await page.locator('[data-accent-choice]').first().waitFor();
+    await quiet('reads before Sharing was opened');
+    check(`${engine}: devices are read only while Sharing and the window can be seen`);
+
+    // An answer that does not come: what was read before is no longer now.
+    await go(); await listed(['MacBook', 'Device 3', 'Device 1', 'Device 2']);
+    let release; state.hold = new Promise((r) => { release = r; });
+    await list.getByText('Loading…', { exact: true }).waitFor({ timeout: 16000 }); await listed([]);
+    state.hold = undefined; release(); await tick(); await listed(['MacBook', 'Device 3', 'Device 1', 'Device 2']);
+    // Dropped connections, one after the other, on the open page.
+    const gone = async (change, undo, text) => {
+      await go(); await listed(['MacBook', 'Device 3', 'Device 1', 'Device 2']);
+      change(); await tick(); await list.waitFor({ state: 'detached', timeout: 8000 });
+      assert.match(await card.innerText(), text); assert.doesNotMatch(await card.innerText(), /Online|Device 3/);
+      assert.equal(await card.locator('.btn-primary').count(), 1);
+      undo();
+    };
+    await gone(() => { state.statusError = true; }, () => { state.statusError = false; }, /Could not read the current connection state/);
+    await gone(() => { state.tailnet.error = 'gone'; }, () => { delete state.tailnet.error; }, /Could not read the current connection state/);
+    await gone(() => { state.tailnet.running = false; state.status.running = false; }, () => { state.tailnet.running = true; state.status.running = true; }, /Connection paused/);
+    await gone(() => { state.tailnet.state = 'Starting'; }, () => { state.tailnet.state = 'Running'; }, /Connecting to the tailnet/);
+    await gone(() => { state.tailnet.state = 'NeedsMachineAuth'; }, () => { state.tailnet.state = 'Running'; }, /Waiting for administrator approval/);
+    await gone(() => { state.tailnet.state = 'NeedsLogin'; state.tailnet.joined = false; }, () => { state.tailnet.state = 'Running'; state.tailnet.joined = true; }, /Log in to Tailscale/);
+    await gone(() => { state.tailnet.configured = false; }, () => { state.tailnet.configured = true; }, /Not enabled/);
+    // Managed by the external client: its devices are not ours to show.
+    state.tailnet.configured = false; state.settings.tun_preserve_tailscale = true; await go();
+    await page.locator('[data-tailscale-summary]', { hasText: 'Managed by external client' }).waitFor(); assert.equal(await list.count(), 0);
+    state.tailnet.configured = true; state.settings.tun_preserve_tailscale = false;
+    check(`${engine}: a connection that drops, or an answer that stops coming, takes the devices away`);
+    assert.equal(state.mutations.length, listStart);
+    check(`${engine}: showing the devices changes nothing: no core start, no login`);
+
+    state.tailnet.peers = [{ id: 'long', host_name: 'a-very-long-device-name-'.repeat(6), ips: ['100.64.2.9'], online: true }, ...peers(9)];
+    const selfName = state.tailnet.self.host_name; state.tailnet.self.host_name = 'the-name-of-this-computer-'.repeat(6);
+    for (const [width, height] of [[1100, 800], [860, 600]]) for (const lang of ['en', 'zh', 'zh-TW']) {
+      await page.setViewportSize({ width, height }); await page.evaluate((l) => localStorage.setItem('linker.lang', l), lang);
+      await go(); await list.locator('[data-tailnet-peer=long]').waitFor(); await fits();
+      const inside = await list.locator('button').evaluateAll((rows) => rows.every((r) => r.scrollWidth <= r.clientWidth + 1 && [...r.children].every((c) => c.getBoundingClientRect().right <= r.getBoundingClientRect().right)));
+      assert(inside, `${lang} ${width}`);
+      // The mark stays when the name is cut short.
+      const mark = { en: 'This device', zh: '此设备', 'zh-TW': '此裝置' }[lang];
+      assert(await list.locator('[data-tailnet-self]').getByText(mark).evaluate((e) => e.scrollWidth <= e.clientWidth + 1 && e.getBoundingClientRect().width > 0));
+      // The menu of the last card on the page opens in view.
+      await card.getByRole('button', { name: lang === 'en' ? 'More actions' : '更多操作', exact: true }).click();
+      assert(await page.getByRole('menu').evaluate((m) => m.getBoundingClientRect().bottom <= innerHeight + 1)); await page.keyboard.press('Escape');
+    }
+    await page.evaluate(() => localStorage.setItem('linker.lang', 'en')); await page.setViewportSize({ width: 860, height: 600 }); state.tailnet.self.host_name = selfName;
+    check(`${engine}: long names are cut inside their row in three languages at 1100 and 860`);
+
     state.tailnet.peers = [{ id: 'p1', host_name: 'Exit one', ips: ['100.64.0.2'], online: true, exit_node_option: true }];
     for (const lang of ['en', 'zh', 'zh-TW']) for (const theme of ['light', 'dark']) {
       await page.evaluate(([lang, theme]) => { localStorage.setItem('linker.lang', lang); localStorage.setItem('linker.theme', theme); }, [lang, theme]);
       await go(); await page.screenshot({ path: path.join(OUT, `${engine}-${lang}-${theme}-card.png`) });
       await openPanel(); await page.screenshot({ path: path.join(OUT, `${engine}-${lang}-${theme}-devices.png`) });
       const selfNames = { en: 'This device MacBook', zh: '此设备 MacBook', 'zh-TW': '此裝置 MacBook' };
-      await page.getByRole('button', { name: selfNames[lang], exact: true }).click(); await page.screenshot({ path: path.join(OUT, `${engine}-${lang}-${theme}-details.png`) });
+      await page.getByRole('dialog').getByRole('button', { name: selfNames[lang], exact: true }).click(); await page.screenshot({ path: path.join(OUT, `${engine}-${lang}-${theme}-details.png`) });
       const moreNames = { en: 'More actions', zh: '更多操作', 'zh-TW': '更多操作' };
       await page.getByRole('dialog').getByRole('button', { name: moreNames[lang], exact: true }).click();
       await page.getByRole('menuitem', { name: { en: 'Network options', zh: '网络选项', 'zh-TW': '網路選項' }[lang], exact: true }).click();

@@ -6012,7 +6012,7 @@ const SETTINGS_ROWS = {
   desktop: ["login", "silent", "free-window", "dock", "menu-speed", "hotkeys", "clash-links", "trusted-links"],
   connection: ["enhanced", "tun-stack", "mtu", "strict-route", "ipv6", "ipv6-ula", "test-url", "networks"],
   dns: ["dns", "dns-detour", "dns-direct", "hosts", "dns-resolvers", "dns-policy", "dns-lookup", "fake-ip"],
-  sharing: ["tailscale", "lan", "lan-password", "lan-user", "lan-password-change"],
+  sharing: ["lan", "lan-password", "lan-user", "lan-password-change", "tailscale"],
   ports: ["port", "browser-port", "socks-port", "http-port", "listeners"],
   notifications: ["note-subscription", "note-enhanced", "note-update", "note-failover", "note-network", "note-temporary", "note-performance"],
 };
@@ -6192,6 +6192,32 @@ async function settingsTabs(browser, base, api, shots) {
       await landed(page, "enhanced", "connection");
     });
   }
+
+  const tailnet = (n) => ({ configured: true, running: true, state: "Running", joined: true, exit_node_want: "", exit_node_from: "profile", profile_revision: "r1", config: {}, self: { id: "self", host_name: "MacBook", ips: ["100.64.0.10"], owner: "self@example.test", online: true }, peers: Array.from({ length: n }, (_, i) => ({ id: `p${i}`, host_name: `Device ${i + 1}`, ips: [`100.64.0.${20 + i}`], online: i % 2 === 0 })) });
+  for (const width of WIDTHS)
+    await check(`Settings tabs: Sharing has the local network first, Tailscale and its devices last (${width})`, width, { hash: "home", slow: 900, tailnet: tailnet(11) }, async ({ page }) => {
+      const lan = page.locator('main [data-anchor="lan"]');
+      // A link lands on its row, also with the list still loading below it.
+      await page.evaluate(() => window.dispatchEvent(new CustomEvent("linker-go", { detail: "settings" })));
+      await settingsTab(page, "sharing");
+      const before = await lan.boundingBox();
+      await page.locator("[data-tailscale-devices] [data-tailnet-self]").waitFor();
+      same(await lan.boundingBox(), before, "place of the first row");
+      same((await rowsIn(page)).sharing, SETTINGS_ROWS.sharing, "order");
+      same(await page.locator("[data-tailscale-devices] [data-tailnet-self], [data-tailscale-devices] [data-tailnet-peer]").count(), 5, "devices");
+      await page.getByRole("button", { name: "View all 12 devices" }).waitFor();
+      const found = [...(await overflow(page)), ...(await clipped(page))];
+      if (found.length) throw new Error(found.join("; "));
+      // A search is for settings: the card is found, its devices are not.
+      await page.keyboard.press("Control+f");
+      await page.locator("[data-search]").fill("tailscale");
+      await page.locator("[data-tailscale-settings]").waitFor();
+      if (await page.locator("[data-tailscale-devices] [data-tailnet-peer]").first().isVisible()) throw new Error("devices among the settings found");
+      await page.locator("[data-search]").fill("Device 3");
+      await page.locator("[data-find-none]").waitFor();
+      await page.keyboard.press("Escape");
+      await page.locator("[data-tailscale-devices] [data-tailnet-self]").waitFor();
+    });
 
   // Who can use the extra ports, as the compiler opens them (loopback only,
   // to the network, to the network with the password, or not without it).
