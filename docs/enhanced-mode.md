@@ -70,9 +70,9 @@ with the administrator password:
 
 1. The first time, macOS asks you to allow it: the app opens **System
    Settings › General › Login Items & Extensions**, where you switch on
-   Linker (under "Allow in the Background"). Settings › Enhanced mode says
-   the Helper waits for approval and has an **Open System Settings** button;
-   `linker status` says `helper_registration: requires_approval`, and
+   Linker (under "Allow in the Background"). Settings › Connection
+   › Enhanced mode says the Helper waits for approval and has an **Open
+   System Settings** button; `linker status` says `helper_registration: requires_approval`, and
    `linker helper approve` opens the page. Then turn enhanced mode on again.
 2. From then on launchd runs the Helper from the app. Updating Linker
    updates it: when the new version's Helper differs (see below), the app
@@ -148,8 +148,8 @@ ID signed and notarized; a local `make preview-app` is signed ad hoc, which
 macOS may refuse to register):
 
 1. **First approval.** A Mac with no Linker Helper: turn enhanced mode on.
-   System Settings opens at Login Items & Extensions; Settings › Enhanced
-   mode says it waits for approval. Allow Linker, turn enhanced mode on
+   System Settings opens at Login Items & Extensions; Settings ›
+   Connection › Enhanced mode says it waits for approval. Allow Linker, turn enhanced mode on
    again: it works, without a password prompt. `sudo launchctl print
    system/dev.linker.helper.preview.daemon` shows it running from the app;
    `/Library/Application Support/dev.linker.helper.preview/helper.log` says

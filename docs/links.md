@@ -30,7 +30,7 @@ did. So:
   replaces it.
 - **Don't ask again** is per kind of action, each on its own: mode changes,
   line choices (any group and line, not just the one in that link), or
-  temporary routes. **Settings → Links that run
+  temporary routes. **Settings → Desktop → Links that run
   without asking** lists them, and **Ask again** undoes it.
 - **Adding a subscription always asks**, with no **Don't ask again**. The
   dialog shows the subscription's name and the provider's domain, never the
@@ -57,7 +57,7 @@ did. So:
 ### clash:// links
 
 Providers' "one-click import" buttons open `clash://install-config?url=…`.
-**Settings → Open clash:// links** (off by default) makes
+**Settings → Desktop → Open clash:// links** (off by default) makes
 Linker take them: they work exactly like `linker://install-config` (the
 same checks, always asking first), and every other `clash://` action only
 brings the window up. Linker never claims `clash://` when it is installed,

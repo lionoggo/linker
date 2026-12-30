@@ -1,6 +1,6 @@
 # Configuration backup and restore
 
-Open **Settings → Backup & restore** to download one `.linker-backup.json`
+Open **Backup & restore** in the sidebar (under Configuration) to download one `.linker-backup.json`
 file, preview a file, or return to a local recovery point. The file contains
 profile settings, nodes, subscription definitions, site/app/device rules,
 groups, nicknames, network policies and your personal group choices.

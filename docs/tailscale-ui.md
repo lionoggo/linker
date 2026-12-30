@@ -1,6 +1,6 @@
 # Tailscale desktop controls
 
-Open **Settings → Tailscale**. The compact card shows the connection state
+Open **Settings → Sharing → Tailscale**. The compact card shows the connection state
 and one primary action: **Log in to Tailscale**, or **View devices** once
 connected. Authentication and any required administrator approval complete
 joining the tailnet; there is no further inbound/outbound setup step.
@@ -84,8 +84,9 @@ Enhanced mode requires a Helper with a compatible core and RPC protocol; a
 different application release alone does not require upgrading it. It also
 requires a disconnected external
 Tailscale client. Quitting that application can leave its VPN connected.
-Helper installation and upgrade remain explicit Settings actions; they never
-enable enhanced mode automatically. Builds without embedded Tailscale retain
+Installing or upgrading the Helper remains an explicit action, under
+**Settings → Connection → Enhanced mode**; the Tailscale card links there when
+the Helper is needed. It never enables enhanced mode automatically. Builds without embedded Tailscale retain
 their existing external-client controls. Headscale, ephemeral mode, ACL tags,
 short-name resolution and Taildrop settings remain available in the profile,
 CLI and API. Taildrop transfers remain in the CLI, API and MCP.

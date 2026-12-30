@@ -59,7 +59,7 @@ the ports take any source that gives it, as before.
 
 ### A password for devices on the network
 
-Settings → **Allow devices on your network** → **Require a password** (or
+Settings → Sharing → **Allow devices on your network** → **Require a password** (or
 `linker settings set --lan-user phone --lan-password -`) asks devices on the
 network for a username and password on every proxy port opened to them: the
 main port and the extra SOCKS and HTTP ports. The profile keeps it as

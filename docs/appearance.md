@@ -4,7 +4,7 @@ The colour tokens below are one part of the design standard for every
 Linker client; type, spacing, components, page layouts and the rules the
 phone apps follow are in [design/ui-standard.md](design/ui-standard.md).
 
-Settings → **Appearance** sets light, dark or the computer's choice, and the
+Settings → General → **Appearance** sets light, dark or the computer's choice, and the
 **Accent colour**: the one colour on top of black, white and grey. It colours
 primary buttons, links, switches, the current item and the keyboard focus
 ring.
@@ -148,7 +148,7 @@ MCP: `get_settings` and `set_settings` with `accent`. API: `accent` in
 
 ## Glass sidebar (macOS)
 
-Settings → **Glass sidebar**, next to Appearance: the sidebar and the title
+Settings → General → **Glass sidebar**, next to Appearance: the sidebar and the title
 bar strip above it show Liquid Glass, so the desktop's colours come through.
 It is off by default, takes effect at once, and off is the ordinary opaque
 window. The content to the right is always solid.

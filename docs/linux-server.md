@@ -101,7 +101,7 @@ sudo -u linker linker --home /var/lib/linker web password
 Other devices can use the server as their proxy: in the web UI open
 **Devices** and turn on **Allow LAN access**. Devices then set their HTTP/SOCKS proxy
 to `<server address>:<mixed port>` (shown on that page; 7890 unless changed in
-Settings › Network). Open that port in the server's firewall only for networks
+Settings › Ports). Open that port in the server's firewall only for networks
 you trust: anyone who reaches it can use your lines.
 
 Enhanced mode (TUN) is not available for the service: it runs as an
