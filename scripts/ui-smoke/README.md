@@ -61,7 +61,12 @@ stand-in (`LINKER_UPDATE_API`). It does not touch your real profile.
   1, 3, 5 and 12 devices, offline ones, long names, opening one from the
   keyboard, none after a dropped connection or an answer that stops coming,
   none in the other states, and no reads on another tab or in a hidden window.
-- Built-in Tailscale controls: compact card with one primary action, one
+- The Tailscale mode (`tailscale.cjs`): Off, External app and Built-in, each
+  chosen from another; Cancel, Escape and a refused change leave it as it was;
+  the keyboard changes it only through the confirmation; with the settings read
+  late it shows no mode nobody chose; no account or devices in external mode; a
+  search finds it in every mode; every state at 860 px in three languages.
+- Built-in Tailscale controls: an Account row with one button, one
   read-only device panel, copied-address feedback and local-only More actions.
   Login opens the native browser once, reuses its URL for QR and copy, shows
   failures, and transitions directly to devices. Machine approval does not

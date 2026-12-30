@@ -3,7 +3,7 @@ import { Info } from "lucide-react";
 import { Listeners } from "../components/Listeners";
 import { hotkeyActions, HotkeySettings } from "../components/HotkeySettings";
 import { NetworkPolicies } from "../components/NetworkPolicies";
-import { TailscaleSettings } from "../components/TailscaleSettings";
+import { tailscaleFind, TailscaleSettings } from "../components/TailscaleSettings";
 import { api, proxyFailure, signedOut, type Settings as S } from "../api";
 import { goTo, useApp } from "../state";
 import { words } from "../settingsFind";
@@ -817,8 +817,8 @@ export default function Settings() {
           own: true,
           rows: [
             status?.features?.tailscale === true && (
-              <Findable anchor="tailscale" text={["Tailscale", words.tailscale]}>
-                <TailscaleSettings visible={finding || tab === "sharing"} preserve={!!s.tun_preserve_tailscale} settingsBusy={busy || helperBusy} server={server} onChanged={() => { void load(); refresh(); }} />
+              <Findable anchor="tailscale" text={tailscaleFind(t)}>
+                <TailscaleSettings visible={finding || tab === "sharing"} preserve={!!s.tun_preserve_tailscale} settingsBusy={busy || helperBusy} server={server} onChanged={load} />
               </Findable>
             ),
           ],
