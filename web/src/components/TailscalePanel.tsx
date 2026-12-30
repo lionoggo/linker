@@ -70,7 +70,7 @@ export function TailscalePanel({ device, server, data, error, preserve, reload, 
     if (data?.state === "NeedsLogin" && (view === "peer" || view === "logout")) setView("home");
   }, [connected, needsApproval, data?.state, view]);
   const go = (next: typeof view) => { if (!busy) { if (view === "home") homeScroll.current = body.current?.scrollTop ?? 0; setFailure(undefined); setView(next); } };
-  const back = () => { if (!busy) { go("home"); setEditor(undefined); requestAnimationFrame(() => document.querySelector<HTMLElement>("[data-tailnet-state]")?.focus()); } };
+  const back = () => { if (!busy) { go("home"); setEditor(undefined); requestAnimationFrame(() => document.querySelector<HTMLElement>("[data-tailnet-state]")?.focus({ preventScroll: true })); } };
   const close = () => { if (!busy) onClose(); };
   const copy = async (value: string) => { try { await navigator.clipboard.writeText(value); if (active.current) setCopied(value); } catch (e) { if (active.current) setFailure(errorMessage(e, t)); } };
   const act = async (op: "login" | "qr" | "copy" | "logout") => {

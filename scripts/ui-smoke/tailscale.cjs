@@ -377,9 +377,19 @@ async function run(browser, engine) {
     state.tailnet.peers = Array.from({ length: 30 }, (_, i) => ({ id: `long${i}`, host_name: `Device ${i}`, ips: [`100.64.1.${i + 1}`], online: true }));
     await go(); await openPanel();
     await panel().getByRole('button', { name: 'View device Device 29', exact: true }).scrollIntoViewIfNeeded();
-    const scroll = await panel().evaluate((el) => el.parentElement.scrollTop); assert(scroll > 0);
-    await panel().getByRole('button', { name: 'View device Device 29', exact: true }).click(); await back();
-    assert.equal(await panel().evaluate((el) => el.parentElement.scrollTop), scroll); await close();
+    const scrolled = () => panel().evaluate((el) => el.parentElement.scrollTop);
+    // Going back moves the focus to the top of the list, a frame after the
+    // list is there: only then is its place settled.
+    const refocused = () => page.waitForFunction(() => document.activeElement?.hasAttribute('data-tailnet-state'));
+    const scroll = await scrolled(); assert(scroll > 0);
+    await panel().getByRole('button', { name: 'View device Device 29', exact: true }).click();
+    await page.locator('[data-tailnet-view="peer"]').waitFor(); assert.equal(await scrolled(), 0);
+    await back(); await refocused(); assert.equal(await scrolled(), scroll);
+    // From the top of the list it comes back to the top.
+    await panel().evaluate((el) => { el.parentElement.scrollTop = 0; });
+    await panel().getByRole('button', { name: 'View device Device 0', exact: true }).click();
+    await page.locator('[data-tailnet-view="peer"]').waitFor(); assert.equal(await scrolled(), 0);
+    await back(); await refocused(); assert.equal(await scrolled(), 0); await close();
     check(`${engine}: device details restore list scroll while the header stays fixed`);
 
     // The devices in the card.
