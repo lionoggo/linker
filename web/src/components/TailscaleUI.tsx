@@ -1,4 +1,4 @@
-import { useRef, useState, type ReactNode } from "react";
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { ChevronRight, MoreHorizontal } from "lucide-react";
 import type { TailnetPeer } from "../api";
 import { useT } from "../i18n";
@@ -57,10 +57,27 @@ export function TailnetList({ children }: { children: ReactNode }) {
 
 export function TailnetMenu({ items, disabled }: { items: { label: string; icon: ReactNode; onClick: () => void; disabled?: boolean; danger?: boolean }[]; disabled?: boolean }) {
   const { t } = useT();
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState<"mouse" | "keyboard">();
   const box = useRef<HTMLDivElement>(null);
-  return <div className="relative shrink-0" ref={box} onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setOpen(false); }} onKeyDown={(e) => {
-    if (e.key === "Escape" && open) { e.stopPropagation(); setOpen(false); box.current?.querySelector<HTMLButtonElement>("button")?.focus(); }
+  const more = useRef<HTMLButtonElement>(null);
+  const menu = useRef<HTMLDivElement>(null);
+  // The mouse went down on More, with the menu open or not: in Safari that
+  // already takes the focus out of an open menu and closes it, and the click
+  // must not open it again. A click from the keyboard has no press before it.
+  const press = useRef<{ open: boolean }>();
+  const toggle = () => {
+    const by = press.current;
+    press.current = undefined;
+    setOpen((by ? by.open : open) ? undefined : by ? "mouse" : "keyboard");
+  };
+  // Safari does not focus a button that is clicked, and Escape outside the
+  // menu closes the whole panel: the open menu takes the focus itself. A press
+  // on an item then leaves it there, on Safari too, so the click still counts.
+  useLayoutEffect(() => { if (open) menu.current?.focus({ preventScroll: true }); }, [open]);
+  return <div className="relative shrink-0" ref={box} onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setOpen(undefined); }} onKeyDown={(e) => {
+    if (e.key === "Escape" && open) { e.stopPropagation(); setOpen(undefined); more.current?.focus(); }
+    // The menu itself is no tab stop: Shift+Tab goes on from the button.
+    if (e.key === "Tab" && e.shiftKey && e.target === menu.current) more.current?.focus();
     if (["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key) && open) {
       const buttons = [...(box.current?.querySelectorAll<HTMLButtonElement>("[role=menuitem]:not(:disabled)") ?? [])];
       if (!buttons.length) return;
@@ -68,9 +85,9 @@ export function TailnetMenu({ items, disabled }: { items: { label: string; icon:
       buttons[e.key === "Home" ? 0 : e.key === "End" ? buttons.length - 1 : (at + (e.key === "ArrowUp" ? -1 : 1) + buttons.length) % buttons.length]?.focus();
     }
   }}>
-    <button className="btn-icon" aria-label={t("ts.more")} aria-expanded={open} aria-haspopup="menu" disabled={disabled} onClick={() => setOpen(!open)}><MoreHorizontal size={18} /></button>
-    {open && <div role="menu" aria-label={t("ts.more")} className="absolute right-0 top-full z-10 mt-1 min-w-56 rounded-xl border border-line bg-panel p-1 shadow-lg">
-      {items.map((item) => <button key={item.label} role="menuitem" disabled={item.disabled} className={`flex min-h-11 w-full items-center gap-3 rounded-lg px-3 py-2 text-left text-[13px] hover:bg-fg/[0.04] disabled:opacity-50 ${item.danger ? "text-bad" : "text-fg"}`} onClick={() => { setOpen(false); item.onClick(); }}>{item.icon}{item.label}</button>)}
+    <button className="btn-icon" aria-label={t("ts.more")} aria-expanded={!!open} aria-haspopup="menu" disabled={disabled} ref={more} onMouseDown={() => { press.current = { open: !!open }; }} onKeyDown={() => { press.current = undefined; }} onClick={toggle}><MoreHorizontal size={18} /></button>
+    {open && <div role="menu" aria-label={t("ts.more")} ref={menu} tabIndex={-1} className={`absolute right-0 top-full z-10 mt-1 min-w-56 rounded-xl border border-line bg-panel p-1 shadow-lg ${open === "mouse" ? "focus-visible:outline-none" : ""}`}>
+      {items.map((item) => <button key={item.label} role="menuitem" disabled={item.disabled} className={`flex min-h-11 w-full items-center gap-3 rounded-lg px-3 py-2 text-left text-[13px] hover:bg-fg/[0.04] disabled:opacity-50 ${item.danger ? "text-bad" : "text-fg"}`} onClick={() => { setOpen(undefined); item.onClick(); }}>{item.icon}{item.label}</button>)}
     </div>}
   </div>;
 }
